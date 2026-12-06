@@ -95,6 +95,79 @@ static void flush(void) {
     nrects = 0;
 }
 
+/* Write-through tile cache for single-pixel readback (PIXEL(x, y)):
+ * turns per-pixel read/modify loops (such as XOR/save-under overlays)
+ * from hundreds of synchronous X11 GetImage round-trips into a handful
+ * of tile fetches, with zero bytes allocated until a read occurs. */
+#define RCACHE_TILE_W 64
+#define RCACHE_TILE_H 64
+#define RCACHE_SLOTS 8
+
+typedef struct {
+    bool valid;
+    uint32_t target_id;
+    int x, y, w, h; /* logical coordinates */
+    uint32_t used;
+    uint32_t * px; /* RCACHE_TILE_W * RCACHE_TILE_H, allocated lazily */
+} rcache_slot;
+
+static rcache_slot rcache[RCACHE_SLOTS];
+static int rcache_active;
+static uint32_t rcache_tick;
+
+static void rcache_invalidate_all(bool free_mem) {
+    for (int i = 0; i < RCACHE_SLOTS; i++) {
+        rcache[i].valid = false;
+        if (free_mem) {
+            free(rcache[i].px);
+            rcache[i].px = NULL;
+        }
+    }
+    rcache_active = 0;
+}
+
+static void rcache_invalidate_target(xl_target t) {
+    if (rcache_active == 0 || t.bitmap || t.id == 0) return;
+    for (int i = 0; i < RCACHE_SLOTS; i++) {
+        if (rcache[i].valid && rcache[i].target_id == t.id) {
+            rcache[i].valid = false;
+            rcache_active--;
+        }
+    }
+}
+
+static void rcache_write_rect(xl_target t, uint32_t p, int px, int py, int pw, int ph) {
+    if (rcache_active == 0 || t.bitmap || t.id == 0 || pw <= 0 || ph <= 0) return;
+    int px0 = px < 0 ? 0 : px;
+    int py0 = py < 0 ? 0 : py;
+    int px1 = px + pw > win_width ? win_width : px + pw;
+    int py1 = py + ph > win_height ? win_height : py + ph;
+    if (px0 >= px1 || py0 >= py1) return;
+    int lx0 = px0 / pix_scale;
+    int ly0 = py0 / pix_scale;
+    int lx1 = (px1 - 1) / pix_scale;
+    int ly1 = (py1 - 1) / pix_scale;
+    uint32_t rgb = 0;
+    bool have_rgb = false;
+    for (int i = 0; i < RCACHE_SLOTS; i++) {
+        rcache_slot * s = &rcache[i];
+        if (!s->valid || s->target_id != t.id) continue;
+        int x0 = lx0 > s->x ? lx0 : s->x;
+        int y0 = ly0 > s->y ? ly0 : s->y;
+        int x1 = lx1 < s->x + s->w - 1 ? lx1 : s->x + s->w - 1;
+        int y1 = ly1 < s->y + s->h - 1 ? ly1 : s->y + s->h - 1;
+        if (x0 > x1 || y0 > y1) continue;
+        if (!have_rgb) {
+            rgb = xl_rgb(p);
+            have_rgb = true;
+        }
+        for (int r = y0; r <= y1; r++) {
+            uint32_t * dst = &s->px[(size_t)(r - s->y) * (size_t)s->w + (size_t)(x0 - s->x)];
+            for (int c = x0; c <= x1; c++) *dst++ = rgb;
+        }
+    }
+}
+
 static void notify_visibility(bool visible) {
     if (callbacks.on_visibility) callbacks.on_visibility(visible);
 }
@@ -102,6 +175,7 @@ static void notify_visibility(bool visible) {
 static void lost(void) {
     win = WIN_LOST;
     nrects = 0;
+    rcache_invalidate_all(true);
     notify_visibility(false);
 }
 
@@ -127,6 +201,7 @@ static bool open_window(void) {
         win_width = xl_width();
         win_height = xl_height();
         recompute_logical_size();
+        rcache_invalidate_all(false);
         if ((disp_width != old_w || disp_height != old_h) && callbacks.on_resize)
             callbacks.on_resize(disp_width, disp_height);
     }
@@ -211,6 +286,7 @@ static int16_t c16(double v) {
 
 static void queue_rect(xl_target t, uint32_t p, int x, int y, int w, int h) {
     int16_t * r;
+    rcache_write_rect(t, p, x, y, w, h);
     if (nrects > 0 && (t.id != rect_target.id || p != rect_pixel)) flush();
     if (nrects > 0) {
         /* the next pixel of a row: make the last rectangle longer */
@@ -232,6 +308,7 @@ static void queue_rect(xl_target t, uint32_t p, int x, int y, int w, int h) {
 
 /* Fill a whole target. */
 static void fill_all(xl_target t, uint32_t p) {
+    rcache_invalidate_target(t);
     queue_rect(t, p, 0, 0, win_width, win_height);
     touched(t);
 }
@@ -410,6 +487,7 @@ void x11_display_draw_bitmap(int x1, int y1, int width, int height, int scale, i
         return;
     }
     flush();
+    rcache_invalidate_target(t);
     xl_stipple(t, pixel(fc), g->pm, dx, dy, dw, dh);
 }
 
@@ -424,6 +502,7 @@ void x11_display_scroll_lcd(int lines) {
         fill_all(n, pixel(gui_bcolour));
         return;
     }
+    rcache_invalidate_target(n);
     int sl = lines * pix_scale;
     int sa = a * pix_scale;
     if (lines > 0) {
@@ -434,6 +513,79 @@ void x11_display_scroll_lcd(int lines) {
         queue_rect(n, pixel(gui_bcolour), 0, 0, win_width, sa);
     }
     dirty = true;
+}
+
+/* Fetch a single logical pixel through the tile cache. Returns true on
+ * success (either hit or freshly populated tile); false only if memory
+ * allocation or xl_read fails so read_from can fall back. */
+static bool rcache_get_pixel(xl_target t, int x, int y, uint32_t * out) {
+    int tx = (x / RCACHE_TILE_W) * RCACHE_TILE_W;
+    int ty = (y / RCACHE_TILE_H) * RCACHE_TILE_H;
+    int best = 0;
+
+    for (int i = 0; i < RCACHE_SLOTS; i++) {
+        rcache_slot * s = &rcache[i];
+        if (s->valid && s->target_id == t.id && s->x == tx && s->y == ty) {
+            s->used = ++rcache_tick;
+            *out = s->px[(size_t)(y - ty) * (size_t)s->w + (size_t)(x - tx)];
+            return true;
+        }
+    }
+
+    for (int i = 0; i < RCACHE_SLOTS; i++) {
+        if (!rcache[i].valid) {
+            best = i;
+            break;
+        }
+        if (rcache[i].used < rcache[best].used) best = i;
+    }
+
+    rcache_slot * s = &rcache[best];
+    if (s->px == NULL) {
+        s->px = malloc((size_t)RCACHE_TILE_W * (size_t)RCACHE_TILE_H * sizeof *s->px);
+        if (s->px == NULL) return false;
+    }
+    if (s->valid) {
+        s->valid = false;
+        rcache_active--;
+    }
+
+    int tw = disp_width - tx;
+    int th = disp_height - ty;
+    if (tw > RCACHE_TILE_W) tw = RCACHE_TILE_W;
+    if (th > RCACHE_TILE_H) th = RCACHE_TILE_H;
+    if (tw <= 0 || th <= 0) return false;
+
+    flush();
+    if (pix_scale == 1) {
+        if (xl_read(t, tx, ty, tw, th, s->px) != 0) return false;
+    } else {
+        int rw = tw * pix_scale;
+        int rh = th * pix_scale;
+        uint32_t * part = malloc((size_t)rw * (size_t)rh * sizeof *part);
+        if (part == NULL) return false;
+        if (xl_read(t, tx * pix_scale, ty * pix_scale, rw, rh, part) != 0) {
+            free(part);
+            return false;
+        }
+        for (int r = 0; r < th; r++) {
+            const uint32_t * src = &part[(size_t)r * (size_t)pix_scale * (size_t)rw];
+            uint32_t * dst = &s->px[(size_t)r * (size_t)tw];
+            for (int c = 0; c < tw; c++) dst[c] = src[(size_t)c * (size_t)pix_scale];
+        }
+        free(part);
+    }
+
+    s->valid = true;
+    s->target_id = t.id;
+    s->x = tx;
+    s->y = ty;
+    s->w = tw;
+    s->h = th;
+    s->used = ++rcache_tick;
+    rcache_active++;
+    *out = s->px[(size_t)(y - ty) * (size_t)tw + (size_t)(x - tx)];
+    return true;
 }
 
 /* The pixels of t (the screen when its id is 0) in x, y, w, h (outside it:
@@ -447,10 +599,13 @@ static void read_from(xl_target t, int x, int y, int w, int h, uint32_t * out) {
 
     for (int i = 0; i < w * h; i++) out[i] = win == WIN_NONE ? start_colour : 0;
     if (win != WIN_OPEN || ix >= ex || iy >= ey) return;
-    flush();
     if (t.id == 0) t = xl_frame();
     iw = ex - ix;
     ih = ey - iy;
+    if (iw == 1 && ih == 1) {
+        if (rcache_get_pixel(t, ix, iy, &out[(iy - y) * w + (ix - x)])) return;
+    }
+    flush();
     if (pix_scale == 1) {
         part = malloc((size_t)iw * (size_t)ih * sizeof *part);
         if (part == NULL) return;
@@ -567,6 +722,7 @@ void x11_display_draw_buffer(int x1, int y1, int x2, int y2, unsigned char * c) 
             memcpy(dst + (size_t)sy * (size_t)pw, dst, (size_t)pw * sizeof *px);
     }
     flush();
+    rcache_invalidate_target(t);
     xl_put(t, cx0 * pix_scale, cy0 * pix_scale, pw, ph, px);
     free(px);
     touched(t);
@@ -584,6 +740,7 @@ static int nibble_at(const unsigned char * p, size_t k) {
 static void nibble_row(xl_target t, const unsigned char * p, size_t k, int x, int y, int w, int skip,
                        uint32_t * px) {
     int run = 0, start = x;
+    rcache_invalidate_target(t);
     for (int i = 0; i <= w; i++, k++) {
         int n = i < w ? nibble_at(p, k) : -1;
         if (n >= 0 && n != skip) {
@@ -768,6 +925,7 @@ int hal_display_accel_blit_framebuffer(char src, char dst, int x1, int y1, int x
         mask = xl_pixmap(win_width, win_height, true);
         xl_mask_unlike(from, mask, pixel(colours[blank]), win_width, win_height);
     }
+    rcache_invalidate_target(to);
     xl_copy(from, to, x1 * pix_scale, y1 * pix_scale, w * pix_scale, h * pix_scale, x2 * pix_scale,
             y2 * pix_scale, mask);
     if (mask.id != 0) xl_free(mask);
@@ -781,6 +939,7 @@ bool hal_display_accel_blit_move(int x1, int y1, int x2, int y2, int w, int h) {
     ready();
     t = current();
     flush();
+    rcache_invalidate_target(t);
     xl_copy(t, t, x1 * pix_scale, y1 * pix_scale, w * pix_scale, h * pix_scale, x2 * pix_scale,
             y2 * pix_scale, (xl_target){0, false});
     touched(t);
@@ -814,6 +973,7 @@ bool hal_display_accel_line(int x1, int y1, int x2, int y2, int w, int c) {
     ready();
     t = current();
     flush();
+    rcache_invalidate_target(t);
     touched(t);
     if (w >= -1 && w <= 1) {
         int16_t s[4] = {c16(x1), c16(y1), c16(x2), c16(y2)};
@@ -856,6 +1016,7 @@ bool hal_display_accel_circle(int x, int y, int radius, int w, int c, int fill, 
     ready();
     t = current();
     flush();
+    rcache_invalidate_target(t);
     touched(t);
     if (w > 1 && fill >= 0) {
         /* Draw.c: the circle in the border colour, the inside over it */
@@ -880,6 +1041,7 @@ bool hal_display_accel_triangle(int x0, int y0, int x1, int y1, int x2, int y2, 
     ready();
     t = current();
     flush();
+    rcache_invalidate_target(t);
     touched(t);
     if (fill >= 0) {
         int16_t pts[6] = {s[0], s[1], s[4], s[5], s[8], s[9]};
@@ -904,6 +1066,7 @@ static void plane_new(plane * p) {
 static void plane_free(plane * p) {
     if (p->pm.id != 0 && win == WIN_OPEN) {
         flush();
+        rcache_invalidate_target(p->pm);
         xl_free(p->pm);
     }
     free(p->token);
@@ -939,6 +1102,7 @@ void x11_display_plane_shutdown(void) {
     stop_merging();
     plane_free(&frame_plane);
     layer_free();
+    rcache_invalidate_all(true);
     layer_transparent = 0;
     bind_display();
     FrameBuf = DisplayBuf;
@@ -1020,6 +1184,7 @@ static void merge_now(uint32_t transparent) {
     ready();
     flush();
     n = xl_frame();
+    rcache_invalidate_target(n);
     xl_copy(frame_plane.pm, n, 0, 0, win_width, win_height, 0, 0, none);
     xl_mask_unlike(layer_plane.pm, layer_mask, xl_pixel(transparent), win_width, win_height);
     xl_copy(layer_plane.pm, n, 0, 0, win_width, win_height, 0, 0, layer_mask);
@@ -1089,6 +1254,7 @@ void x11_display_plane_copy(char from, char to) {
     if (from == to) return;
     ready();
     flush();
+    rcache_invalidate_target(dst);
     xl_copy(src, dst, 0, 0, win_width, win_height, 0, 0, none);
     touched(dst);
 }
@@ -1124,6 +1290,7 @@ unsigned char * x11_display_fastgfx_create(void) {
     if (fast_plane.token == NULL) plane_new(&fast_plane);
     ready();
     flush();
+    rcache_invalidate_target(fast_plane.pm);
     /* it starts as the screen is, so what is there isn't lost */
     xl_copy(xl_frame(), fast_plane.pm, 0, 0, win_width, win_height, 0, 0, none);
     WriteBuf = fast_plane.token;
@@ -1135,6 +1302,7 @@ void x11_display_fastgfx_swap(int active) {
     if (!active || fast_plane.token == NULL) return;
     ready();
     flush();
+    rcache_invalidate_target(xl_frame());
     xl_copy(fast_plane.pm, xl_frame(), 0, 0, win_width, win_height, 0, 0, none);
     present();
 }
@@ -1192,6 +1360,7 @@ void x11_display_set_scale(int scale) {
     plane_free(&frame_plane);
     layer_free();
     plane_free(&fast_plane);
+    rcache_invalidate_all(true);
     layer_transparent = 0;
     bind_display();
     FrameBuf = DisplayBuf;
