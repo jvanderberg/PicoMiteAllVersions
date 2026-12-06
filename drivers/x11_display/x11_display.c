@@ -46,6 +46,7 @@ extern const int colours[16];
 static const char * title = "MMBasic";
 static int win_width = 640;
 static int win_height = 480;
+static int req_scale = 1;
 static int pix_scale = 1;
 static int disp_width = 640;
 static int disp_height = 480;
@@ -105,6 +106,11 @@ static void lost(void) {
 }
 
 static void recompute_logical_size(void) {
+    int s = req_scale;
+    /* Do not shrink below 320x240 when the physical window is already
+     * 320x240 (e.g. GLASS=320x240 with a program that also calls MODE 2). */
+    while (s > 1 && (win_width / s < 320 || win_height / s < 240)) s--;
+    pix_scale = s;
     int nw = win_width / pix_scale;
     int nh = win_height / pix_scale;
     if (nw < 1) nw = 1;
@@ -1191,7 +1197,7 @@ void x11_display_set_scale(int scale) {
     FrameBuf = DisplayBuf;
     LayerBuf = DisplayBuf;
     WriteBuf = NULL;
-    pix_scale = scale;
+    req_scale = scale;
     recompute_logical_size();
     CurrentX = 0;
     CurrentY = 0;
