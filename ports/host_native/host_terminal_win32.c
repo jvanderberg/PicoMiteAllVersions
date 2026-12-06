@@ -173,6 +173,10 @@ int host_raw_mode_is_active(void) {
     return host_raw_mode_active;
 }
 
+int host_input_is_raw(void) {
+    return host_raw_mode_active;
+}
+
 int host_read_byte_nonblock(void) {
     int pending = host_pending_pop_front();
     if (pending >= 0) {

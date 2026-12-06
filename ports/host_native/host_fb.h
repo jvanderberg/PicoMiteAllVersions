@@ -92,6 +92,14 @@ void host_framebuffer_service(void);
  * fun_pixel / fun_map / FRAMEBUFFER COPY N use to sample the visible
  * plane. It writes one 4-byte BGR-packed pixel per sample, matching
  * the device's uint32_t layout. */
+/* FASTGFX's back plane: CREATE points WriteBuf at it, SWAP copies it to
+ * the screen (when active), CLOSE copies it there and frees it, and
+ * release frees it. */
+void host_fb_fastgfx_create(void);
+void host_fb_fastgfx_swap(int active);
+void host_fb_fastgfx_close(void);
+void host_fb_fastgfx_release(void);
+
 void host_fb_draw_rectangle(int x1, int y1, int x2, int y2, int c);
 void host_fb_draw_bitmap(int x1, int y1, int width, int height, int scale,
                          int fc, int bc, unsigned char * bitmap);

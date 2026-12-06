@@ -92,6 +92,10 @@ int host_raw_mode_is_active(void) {
     return 1;
 }
 
+int host_input_is_raw(void) {
+    return 1;
+}
+
 int host_read_byte_nonblock(void) {
     if (wasm_pending_byte >= 0) {
         int c = wasm_pending_byte;

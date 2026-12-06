@@ -146,6 +146,7 @@ int MMInkey(void) {
     }
 
     if (console_repl_mode()) {
+        if (console_adapter && console_adapter->before_wait) console_adapter->before_wait();
         int c = fgetc(stdin);
         if (c == EOF) exit(0);
         if (c == '\n' &&

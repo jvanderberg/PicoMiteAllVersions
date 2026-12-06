@@ -13,6 +13,8 @@
  *   host_read_byte_blocking_ms(ms)
  *                              — read one byte, waiting up to ms millis
  *   host_push_back_byte(int)   — put a byte back for the next read
+ *   host_terminal_inject(s, n) — queue bytes as if typed (a window's keys)
+ *   host_input_is_raw()        — input comes byte by byte from here
  */
 
 #include <termios.h>
@@ -30,6 +32,9 @@
 static struct termios host_orig_termios;
 static int host_raw_mode_active = 0;
 static int host_stdin_saved_flags = 0;
+/* Keys have come from somewhere other than the terminal (an X window), so
+ * input is read from here even when stdin is not a terminal in raw mode. */
+static int host_input_injected = 0;
 
 #define HOST_PENDING_CAP 16384
 static unsigned char host_pending_bytes[HOST_PENDING_CAP];
@@ -68,6 +73,8 @@ static void host_pending_push_back(int c) {
 
 static int host_read_os_byte_nonblock(void) {
     unsigned char b;
+    /* Only a terminal in raw mode has stdin set not to block. */
+    if (!host_raw_mode_active) return -1;
     ssize_t n = read(STDIN_FILENO, &b, 1);
     if (n == 1) return (int)b;
     return -1;
@@ -140,6 +147,15 @@ void host_raw_mode_enter(void) {
 
 int host_raw_mode_is_active(void) {
     return host_raw_mode_active;
+}
+
+int host_input_is_raw(void) {
+    return host_raw_mode_active || host_input_injected;
+}
+
+void host_terminal_inject(const char * bytes, int n) {
+    for (int i = 0; i < n; i++) host_pending_push_back((unsigned char)bytes[i]);
+    host_input_injected = 1;
 }
 
 int host_read_byte_nonblock(void) {

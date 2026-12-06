@@ -213,9 +213,6 @@ volatile unsigned int WDTimer = 0;
 
 /* struct option_s Option lives in core/state/option_state.c. */
 
-/* PinDef array */
-const struct s_PinDef PinDef[NBRPINS + 1] = {{0}};
-
 /* CFunctionFlash / CFunctionLibrary are defined by FileIO.c now. We seed
  * CFunctionFlash from mmbasic_runtime_port_begin below so scan loops terminate
  * immediately (host_cfunction_flash_buf is pre-filled with 0xFF to match
@@ -330,13 +327,6 @@ bool screen320 = 0;
 /* g_myrand provided by MATHS.c */
 
 /* Function pointers for draw */
-
-/* PINMAP */
-#ifdef rp2350
-const uint8_t PINMAP[48] = {0};
-#else
-const uint8_t PINMAP[30] = {0};
-#endif
 
 /* PinFunction */
 const char * PinFunction[64] = {NULL};
@@ -520,7 +510,7 @@ static void host_runtime_service(void) {
     static int in_service;
     host_runtime_check_timeout();
     audio_runtime_service();
-    if (host_raw_mode_is_active() && host_poll_break_key(BreakKey)) {
+    if (host_input_is_raw() && host_poll_break_key(BreakKey)) {
         MMAbort = true;
     }
     if (host_runtime_poll_hook) host_runtime_poll_hook();
@@ -559,7 +549,6 @@ void cmd_ireturn(void) {
 int check_interrupt(void) {
     return mmbasic_runtime_check_interrupt(&host_interrupt_dispatch);
 }
-void ClearExternalIO(void) {}
 /* CloseAllFiles is provided by FileIO.c. */
 /* CloseAudio is provided by Audio.c host body. */
 void closeframebuffer(char layer) {
@@ -625,6 +614,13 @@ static void host_console_stdout_flush(void) {
     fflush(stdout);
 }
 
+/* host_runtime_wait_hook: what a port does before the console blocks on
+ * stdin (linux_rp2350 shows its X window's pending drawing). */
+void (*host_runtime_wait_hook)(void) = NULL;
+static void host_console_before_wait(void) {
+    if (host_runtime_wait_hook) host_runtime_wait_hook();
+}
+
 static void host_console_ctrl_d(void) {
     MMPrintString("\r\n");
     exit(0);
@@ -658,7 +654,7 @@ static const mm_runtime_console_adapter host_console_adapter = {
     .service = host_runtime_service,
     .scripted_key = host_runtime_keys_consume,
     .sim_key = host_console_sim_key,
-    .raw_mode_active = host_raw_mode_is_active,
+    .raw_mode_active = host_input_is_raw,
     .read_byte_nonblock = host_read_byte_nonblock,
     .read_byte_blocking_ms = host_read_byte_blocking_ms,
     .push_back_byte = host_push_back_byte,
@@ -670,6 +666,7 @@ static const mm_runtime_console_adapter host_console_adapter = {
     .telnet_putc = host_telnet_putc,
     .stdout_flush = host_console_stdout_flush,
     .raw_write = host_print,
+    .before_wait = host_console_before_wait,
 };
 
 /* PRet/PInt/PFlt/SRet/SInt/SIntComma/PIntComma/PIntH/PIntB/PIntHC/PIntBC/

@@ -135,7 +135,7 @@ BC_SRCS = runtime/vm/bc_alloc.c runtime/vm/bc_bridge.c runtime/vm/vm_host_fat.c 
 # the WASM-specific trio that replaces host_terminal.c / host_main.c
 # and adds the JS-facing canvas bridge.
 HOST_PORTABLE_SRCS = host_runtime.c host_fastgfx.c host_fs_shims.c \
-                     host_peripheral_stubs.c host_fs.c \
+                     host_peripheral_stubs.c host_pins_sim.c host_fs.c \
                      host_sim_emit_stub.c \
                      host_time.c host_fb.c host_keys.c host_bc_runtime_noop.c \
                      hal_flash_host.c hal_time_host.c hal_random_host.c hal_pin_host.c hal_pwm_host.c hal_storage_host.c hal_filesystem_host.c \
