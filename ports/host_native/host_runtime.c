@@ -838,15 +838,17 @@ void cmd_files_pump_console_key(int * c) {
  * runtime/runtime_cmd_load_post_cleanup.c (Finding 9). */
 
 extern volatile BYTE SDCardStat;
+extern const char * host_sd_root;
 
 int port_mount_sd_drive(void) {
-    /* Host FatFS is runtime/vm/vm_host_fat.c's in-memory disk (or the POSIX dir
-     * walker when host_sd_root is set). No SPI/SD pins to validate —
-     * just make sure the RAM disk is mounted. Also clear SDCardStat's
-     * "no disk / not initialised" bits: they block fun_dir and other
-     * callers that test them after a successful init (`SDCardStat &
-     * STA_NOINIT` → "SD card not found" on host). */
-    if (vm_host_fat_mount() != FR_OK) error("Host FAT init failed");
+    /* When host_sd_root is set (REPL, --sim, linux_rp2350, mmbasic_ansi,
+     * mmbasic_stdio), hal_filesystem_host.c and host_fs_shims.c dispatch
+     * straight to POSIX files under host_sd_root and never touch the
+     * 8 MiB vm_host_fat RAM disk. Only mount the RAM disk in test-harness
+     * mode (host_sd_root == NULL), avoiding an 8 MiB allocation that fails
+     * on low-RAM Linux targets such as RP2350. Always clear SDCardStat's
+     * "no disk / not initialised" bits so fun_dir / cmd_save proceed. */
+    if (!host_sd_root && vm_host_fat_mount() != FR_OK) error("Host FAT init failed");
     SDCardStat = 0;
     return 2;
 }
