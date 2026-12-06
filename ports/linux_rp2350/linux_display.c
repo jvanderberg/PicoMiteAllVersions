@@ -304,6 +304,11 @@ void linux_display_configure(const char * title, int width, int height) {
     ReadBufferFast = x11_display_read_buffer_fast;
 }
 
+void linux_display_set_mode(int mode) {
+    bc_fastgfx_reset();
+    x11_display_set_scale(mode == 2 ? 2 : 1);
+}
+
 bool linux_display_shown(void) {
     return x11_display_shown();
 }

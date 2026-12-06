@@ -39,6 +39,12 @@ typedef struct {
 void x11_display_configure(const char * title, int width, int height,
                            const x11_display_callbacks_t * cbs);
 
+/* Switch the integer pixel scale factor (1 = native window resolution, 2 = 2x
+ * pixel-doubled into the same window). Resets secondary planes and clears the
+ * screen to Option.DefaultBC. */
+void x11_display_set_scale(int scale);
+int x11_display_scale(void);
+
 /* Window state and lifecycle. */
 bool x11_display_shown(void);
 void x11_display_present(void);

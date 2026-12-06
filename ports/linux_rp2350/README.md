@@ -67,10 +67,12 @@ that only prints never opens it.
 - Anywhere else it opens on `$DISPLAY`, for example a Mac's XQuartz or
   crystalx over `ssh -Y`.
 
-The screen is 640x480, or the size in `$GLASS` (`WxH`, as crystalx takes
-it). On the HDMI display that is 16 colours (`GLASS=640x480x4`, the
-default) or 4 greys (`320x200x2`), and every colour is drawn as the
-nearest one it has. On a desktop X server the colours are exact.
+The screen is 640x480 (`MODE 1`, the default), or the size in `$GLASS`
+(`WxH`, as crystalx takes it). `MODE 2` switches to 320x240, pixel-doubled
+2x into the same 640x480 window. On the HDMI display that is 16 colours
+(`GLASS=640x480x4`, the default) or 4 greys (`320x200x2`), and every colour
+is drawn as the nearest one it has. On a desktop X server the colours are
+exact.
 
 The drawing is done in the X server, not in MMBasic's memory:
 

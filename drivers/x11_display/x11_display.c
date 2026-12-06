@@ -44,6 +44,9 @@ extern const int colours[16];
 #define POLL_US 10000
 
 static const char * title = "MMBasic";
+static int win_width = 640;
+static int win_height = 480;
+static int pix_scale = 1;
 static int disp_width = 640;
 static int disp_height = 480;
 static x11_display_callbacks_t callbacks;
@@ -101,16 +104,28 @@ static void lost(void) {
     notify_visibility(false);
 }
 
+static void recompute_logical_size(void) {
+    int nw = win_width / pix_scale;
+    int nh = win_height / pix_scale;
+    if (nw < 1) nw = 1;
+    if (nh < 1) nh = 1;
+    disp_width = nw;
+    disp_height = nh;
+}
+
 static bool open_window(void) {
-    if (xl_open(title, disp_width, disp_height) != 0) return false;
+    if (xl_open(title, win_width, win_height) != 0) return false;
     win = WIN_OPEN;
-    if (xl_width() != disp_width || xl_height() != disp_height) {
-        disp_width = xl_width();
-        disp_height = xl_height();
-        if (callbacks.on_resize) callbacks.on_resize(disp_width, disp_height);
+    if (xl_width() != win_width || xl_height() != win_height) {
+        int old_w = disp_width, old_h = disp_height;
+        win_width = xl_width();
+        win_height = xl_height();
+        recompute_logical_size();
+        if ((disp_width != old_w || disp_height != old_h) && callbacks.on_resize)
+            callbacks.on_resize(disp_width, disp_height);
     }
     if (start_colour != 0) {
-        int16_t all[4] = {0, 0, (int16_t)disp_width, (int16_t)disp_height};
+        int16_t all[4] = {0, 0, (int16_t)win_width, (int16_t)win_height};
         xl_fill_rects(xl_frame(), xl_pixel(start_colour), all, 1);
     }
     notify_visibility(true);
@@ -194,7 +209,7 @@ static void queue_rect(xl_target t, uint32_t p, int x, int y, int w, int h) {
     if (nrects > 0) {
         /* the next pixel of a row: make the last rectangle longer */
         r = &rects[(nrects - 1) * 4];
-        if (h == 1 && r[3] == 1 && r[1] == y && r[0] + r[2] == x && r[2] + w < 16000) {
+        if (h == r[3] && r[1] == y && r[0] + r[2] == x && r[2] + w < 16000) {
             r[2] = (int16_t)(r[2] + w);
             return;
         }
@@ -211,7 +226,7 @@ static void queue_rect(xl_target t, uint32_t p, int x, int y, int w, int h) {
 
 /* Fill a whole target. */
 static void fill_all(xl_target t, uint32_t p) {
-    queue_rect(t, p, 0, 0, disp_width, disp_height);
+    queue_rect(t, p, 0, 0, win_width, win_height);
     touched(t);
 }
 
@@ -253,7 +268,7 @@ void x11_display_put_pixel(int x, int y, int c) {
     if (x < 0 || y < 0 || x >= disp_width || y >= disp_height) return;
     ready();
     t = current();
-    queue_rect(t, pixel(c), x, y, 1, 1);
+    queue_rect(t, pixel(c), x * pix_scale, y * pix_scale, pix_scale, pix_scale);
     touched(t);
 }
 
@@ -287,7 +302,8 @@ void x11_display_draw_rectangle(int x1, int y1, int x2, int y2, int c) {
         ready();
     }
     t = current();
-    queue_rect(t, pixel(c), x1, y1, x2 - x1 + 1, y2 - y1 + 1);
+    queue_rect(t, pixel(c), x1 * pix_scale, y1 * pix_scale, (x2 - x1 + 1) * pix_scale,
+               (y2 - y1 + 1) * pix_scale);
     touched(t);
 }
 
@@ -355,7 +371,7 @@ static glyph * glyph_for(const unsigned char * bitmap, int width, int height, in
     g->nbytes = (uint16_t)nbytes;
     g->pm = xl_pixmap(width * scale, height * scale, true);
     flush();
-    fill_all(g->pm, 0); /* (bigger than it: clipped) */
+    queue_rect(g->pm, 0, 0, 0, width * scale, height * scale);
     bitmap_runs(g->pm, 1, 0, 0, width, height, scale, bitmap);
     flush();
     return g;
@@ -365,7 +381,7 @@ void x11_display_draw_bitmap(int x1, int y1, int width, int height, int scale, i
                              unsigned char * bitmap) {
     xl_target t;
     glyph * g;
-    int w, h;
+    int w, h, eff_scale, dx, dy, dw, dh;
 
     if (!bitmap || width <= 0 || height <= 0) return;
     if (scale < 1) scale = 1;
@@ -375,20 +391,25 @@ void x11_display_draw_bitmap(int x1, int y1, int width, int height, int scale, i
     ready();
     t = current();
     touched(t);
-    if (bc >= 0) queue_rect(t, pixel(bc), x1, y1, w, h);
+    eff_scale = scale * pix_scale;
+    dx = x1 * pix_scale;
+    dy = y1 * pix_scale;
+    dw = w * pix_scale;
+    dh = h * pix_scale;
+    if (bc >= 0) queue_rect(t, pixel(bc), dx, dy, dw, dh);
     if (fc < 0) return;
-    g = glyph_for(bitmap, width, height, scale);
+    g = glyph_for(bitmap, width, height, eff_scale);
     if (g == NULL) {
-        bitmap_runs(t, pixel(fc), x1, y1, width, height, scale, bitmap);
+        bitmap_runs(t, pixel(fc), dx, dy, width, height, eff_scale, bitmap);
         return;
     }
     flush();
-    xl_stipple(t, pixel(fc), g->pm, x1, y1, w, h);
+    xl_stipple(t, pixel(fc), g->pm, dx, dy, dw, dh);
 }
 
 void x11_display_scroll_lcd(int lines) {
     xl_target n;
-    int w = disp_width, h = disp_height, a = lines < 0 ? -lines : lines;
+    int h = disp_height, a = lines < 0 ? -lines : lines;
     if (lines == 0 || win == WIN_NONE) return; /* nothing there yet */
     ready();
     flush();
@@ -397,12 +418,14 @@ void x11_display_scroll_lcd(int lines) {
         fill_all(n, pixel(gui_bcolour));
         return;
     }
+    int sl = lines * pix_scale;
+    int sa = a * pix_scale;
     if (lines > 0) {
-        xl_copy(n, n, 0, lines, w, h - lines, 0, 0, (xl_target){0, false});
-        queue_rect(n, pixel(gui_bcolour), 0, h - lines, w, lines);
+        xl_copy(n, n, 0, sl, win_width, win_height - sl, 0, 0, (xl_target){0, false});
+        queue_rect(n, pixel(gui_bcolour), 0, win_height - sl, win_width, sl);
     } else {
-        xl_copy(n, n, 0, 0, w, h - a, 0, a, (xl_target){0, false});
-        queue_rect(n, pixel(gui_bcolour), 0, 0, w, a);
+        xl_copy(n, n, 0, 0, win_width, win_height - sa, 0, sa, (xl_target){0, false});
+        queue_rect(n, pixel(gui_bcolour), 0, 0, win_width, sa);
     }
     dirty = true;
 }
@@ -413,18 +436,42 @@ static void read_from(xl_target t, int x, int y, int w, int h, uint32_t * out) {
     int ix = x < 0 ? 0 : x, iy = y < 0 ? 0 : y;
     int ex = x + w > disp_width ? disp_width : x + w;
     int ey = y + h > disp_height ? disp_height : y + h;
+    int iw, ih;
     uint32_t * part;
 
     for (int i = 0; i < w * h; i++) out[i] = win == WIN_NONE ? start_colour : 0;
     if (win != WIN_OPEN || ix >= ex || iy >= ey) return;
     flush();
     if (t.id == 0) t = xl_frame();
-    part = malloc((size_t)(ex - ix) * (size_t)(ey - iy) * sizeof *part);
+    iw = ex - ix;
+    ih = ey - iy;
+    if (pix_scale == 1) {
+        part = malloc((size_t)iw * (size_t)ih * sizeof *part);
+        if (part == NULL) return;
+        if (xl_read(t, ix, iy, iw, ih, part) == 0) {
+            for (int r = iy; r < ey; r++)
+                memcpy(&out[(r - y) * w + (ix - x)], &part[(size_t)(r - iy) * (size_t)iw],
+                       (size_t)iw * sizeof *out);
+        }
+        free(part);
+        return;
+    }
+    if (iw == 1 && ih == 1) {
+        uint32_t one;
+        if (xl_read(t, ix * pix_scale, iy * pix_scale, 1, 1, &one) == 0)
+            out[(iy - y) * w + (ix - x)] = one;
+        return;
+    }
+    int rw = iw * pix_scale;
+    int rh = ih * pix_scale;
+    part = malloc((size_t)rw * (size_t)rh * sizeof *part);
     if (part == NULL) return;
-    if (xl_read(t, ix, iy, ex - ix, ey - iy, part) == 0) {
-        for (int r = iy; r < ey; r++)
-            memcpy(&out[(r - y) * w + (ix - x)], &part[(size_t)(r - iy) * (size_t)(ex - ix)],
-                   (size_t)(ex - ix) * sizeof *out);
+    if (xl_read(t, ix * pix_scale, iy * pix_scale, rw, rh, part) == 0) {
+        for (int r = 0; r < ih; r++) {
+            const uint32_t * src = &part[(size_t)r * (size_t)pix_scale * (size_t)rw];
+            uint32_t * dst = &out[(iy + r - y) * w + (ix - x)];
+            for (int c = 0; c < iw; c++) dst[c] = src[(size_t)c * (size_t)pix_scale];
+        }
     }
     free(part);
 }
@@ -468,7 +515,7 @@ uint32_t x11_display_get_pixel(int x, int y) {
 /* DrawBuffer: three bytes a pixel, B, G, R (BLIT WRITE, LOAD IMAGE and
  * the rest), as an image. */
 void x11_display_draw_buffer(int x1, int y1, int x2, int y2, unsigned char * c) {
-    int w, cx0, cy0, cx1, cy1, cw, ch;
+    int w, cx0, cy0, cx1, cy1, cw, ch, pw, ph;
     uint32_t * px;
     xl_target t;
     if (!c) return;
@@ -494,19 +541,27 @@ void x11_display_draw_buffer(int x1, int y1, int x2, int y2, unsigned char * c) 
     t = current();
     if (cw == 1 && ch == 1) { /* a line put back a pixel at a time */
         const unsigned char * s = c + ((size_t)(cy0 - y1) * (size_t)w + (size_t)(cx0 - x1)) * 3;
-        queue_rect(t, pixel(s[2] << 16 | s[1] << 8 | s[0]), cx0, cy0, 1, 1);
+        queue_rect(t, pixel(s[2] << 16 | s[1] << 8 | s[0]), cx0 * pix_scale, cy0 * pix_scale,
+                   pix_scale, pix_scale);
         touched(t);
         return;
     }
-    px = malloc((size_t)cw * (size_t)ch * sizeof *px);
+    pw = cw * pix_scale;
+    ph = ch * pix_scale;
+    px = malloc((size_t)pw * (size_t)ph * sizeof *px);
     if (px == NULL) error("Not enough memory");
     for (int r = 0; r < ch; r++) {
         const unsigned char * s = c + ((size_t)(cy0 - y1 + r) * (size_t)w + (size_t)(cx0 - x1)) * 3;
-        for (int i = 0; i < cw; i++, s += 3)
-            px[(size_t)r * (size_t)cw + (size_t)i] = pixel(s[2] << 16 | s[1] << 8 | s[0]);
+        uint32_t * dst = &px[(size_t)r * (size_t)pix_scale * (size_t)pw];
+        for (int i = 0; i < cw; i++, s += 3) {
+            uint32_t col = pixel(s[2] << 16 | s[1] << 8 | s[0]);
+            for (int sx = 0; sx < pix_scale; sx++) dst[(size_t)i * (size_t)pix_scale + (size_t)sx] = col;
+        }
+        for (int sy = 1; sy < pix_scale; sy++)
+            memcpy(dst + (size_t)sy * (size_t)pw, dst, (size_t)pw * sizeof *px);
     }
     flush();
-    xl_put(t, cx0, cy0, cw, ch, px);
+    xl_put(t, cx0 * pix_scale, cy0 * pix_scale, pw, ph, px);
     free(px);
     touched(t);
 }
@@ -518,7 +573,8 @@ static int nibble_at(const unsigned char * p, size_t k) {
 }
 
 /* w pixels from nibble k of p to (x, y), leaving out skip (or nothing, if
- * it is -1): an image of each run that isn't left out. px holds w. */
+ * it is -1): an image of each run that isn't left out. px holds
+ * w * pix_scale * pix_scale pixels. */
 static void nibble_row(xl_target t, const unsigned char * p, size_t k, int x, int y, int w, int skip,
                        uint32_t * px) {
     int run = 0, start = x;
@@ -526,9 +582,14 @@ static void nibble_row(xl_target t, const unsigned char * p, size_t k, int x, in
         int n = i < w ? nibble_at(p, k) : -1;
         if (n >= 0 && n != skip) {
             if (run == 0) start = x + i;
-            px[run++] = pixel(colours[n]);
+            uint32_t col = pixel(colours[n]);
+            for (int sx = 0; sx < pix_scale; sx++) px[(size_t)run * (size_t)pix_scale + (size_t)sx] = col;
+            run++;
         } else if (run > 0) {
-            xl_put(t, start, y, run, 1, px);
+            int pw = run * pix_scale;
+            for (int sy = 1; sy < pix_scale; sy++)
+                memcpy(&px[(size_t)sy * (size_t)pw], px, (size_t)pw * sizeof *px);
+            xl_put(t, start * pix_scale, y * pix_scale, pw, pix_scale, px);
             run = 0;
         }
     }
@@ -560,7 +621,7 @@ void x11_display_draw_buffer_fast(int x1, int y1, int x2, int y2, int blank, uns
     ready();
     t = current();
     flush();
-    px = malloc((size_t)(cx1 - cx0 + 1) * sizeof *px);
+    px = malloc((size_t)(cx1 - cx0 + 1) * (size_t)pix_scale * (size_t)pix_scale * sizeof *px);
     if (px == NULL) error("Not enough memory");
     for (int y = cy0; y <= cy1; y++)
         nibble_row(t, p, (size_t)(y - y1) * (size_t)w + (size_t)(cx0 - x1), cx0, y, cx1 - cx0 + 1,
@@ -614,7 +675,7 @@ bool hal_display_accel_copy_frame(unsigned char * s, int xstart, int xend, int y
     ready();
     t = current();
     flush();
-    px = malloc((size_t)(cx1 - cx0 + 1) * sizeof *px);
+    px = malloc((size_t)(cx1 - cx0 + 1) * (size_t)pix_scale * (size_t)pix_scale * sizeof *px);
     if (px == NULL) error("Not enough memory");
     for (int y = ystart; y <= yend; y++)
         if (y >= 0 && y < disp_height)
@@ -698,10 +759,11 @@ int hal_display_accel_blit_framebuffer(char src, char dst, int x1, int y1, int x
     to = target_for_plane(dst);
     flush();
     if (blank >= 0) {
-        mask = xl_pixmap(disp_width, disp_height, true);
-        xl_mask_unlike(from, mask, pixel(colours[blank]), disp_width, disp_height);
+        mask = xl_pixmap(win_width, win_height, true);
+        xl_mask_unlike(from, mask, pixel(colours[blank]), win_width, win_height);
     }
-    xl_copy(from, to, x1, y1, w, h, x2, y2, mask);
+    xl_copy(from, to, x1 * pix_scale, y1 * pix_scale, w * pix_scale, h * pix_scale, x2 * pix_scale,
+            y2 * pix_scale, mask);
     if (mask.id != 0) xl_free(mask);
     touched(to);
     return 1;
@@ -713,7 +775,8 @@ bool hal_display_accel_blit_move(int x1, int y1, int x2, int y2, int w, int h) {
     ready();
     t = current();
     flush();
-    xl_copy(t, t, x1, y1, w, h, x2, y2, (xl_target){0, false});
+    xl_copy(t, t, x1 * pix_scale, y1 * pix_scale, w * pix_scale, h * pix_scale, x2 * pix_scale,
+            y2 * pix_scale, (xl_target){0, false});
     touched(t);
     return true;
 }
@@ -735,11 +798,18 @@ bool hal_display_accel_line(int x1, int y1, int x2, int y2, int w, int c) {
     if (w == 0) return true;
     /* across or down with positive width: DrawRectangle */
     if ((y1 == y2 || x1 == x2) && w > 0) return false;
+    if (x1 == x2 && y1 == y2) {
+        x11_display_put_pixel(x1, y1, c);
+        return true;
+    }
+    /* In pixel-doubled modes, let Draw.c rasterise in logical coordinates so
+     * every pixel becomes an exact pix_scale x pix_scale block. */
+    if (pix_scale != 1) return false;
     ready();
     t = current();
     flush();
     touched(t);
-    if ((w >= -1 && w <= 1) || (x1 == x2 && y1 == y2)) {
+    if (w >= -1 && w <= 1) {
         int16_t s[4] = {c16(x1), c16(y1), c16(x2), c16(y2)};
         xl_segments(t, pixel(c), s, 1);
     } else {
@@ -776,6 +846,7 @@ static void ellipse(xl_target t, uint32_t p, int x, int y, double rx, double ry,
 bool hal_display_accel_circle(int x, int y, int radius, int w, int c, int fill, double aspect) {
     xl_target t;
     double rx = radius * aspect, ry = radius;
+    if (pix_scale != 1) return false;
     ready();
     t = current();
     flush();
@@ -797,6 +868,7 @@ bool hal_display_accel_circle(int x, int y, int radius, int w, int c, int fill, 
 
 bool hal_display_accel_triangle(int x0, int y0, int x1, int y1, int x2, int y2, int c, int fill) {
     xl_target t;
+    if (pix_scale != 1) return false;
     int16_t s[12] = {c16(x0), c16(y0), c16(x1), c16(y1), c16(x1), c16(y1),
                      c16(x2), c16(y2), c16(x2), c16(y2), c16(x0), c16(y0)};
     ready();
@@ -820,7 +892,7 @@ static void plane_new(plane * p) {
     ready();
     p->token = calloc(bytes > 0 ? bytes : 1, 1);
     if (p->token == NULL) error("Not enough memory");
-    p->pm = xl_pixmap(disp_width, disp_height, false);
+    p->pm = xl_pixmap(win_width, win_height, false);
 }
 
 static void plane_free(plane * p) {
@@ -892,7 +964,7 @@ void x11_display_plane_layer(int has_colour, int colour) {
     if (LayerBuf != NULL && LayerBuf != DisplayBuf) error("Framebuffer already exists");
     layer_free();
     plane_new(&layer_plane);
-    layer_mask = xl_pixmap(disp_width, disp_height, true);
+    layer_mask = xl_pixmap(win_width, win_height, true);
     layer_transparent = fill;
     fill_all(layer_plane.pm, pixel((int)fill));
     LayerBuf = layer_plane.token;
@@ -942,9 +1014,9 @@ static void merge_now(uint32_t transparent) {
     ready();
     flush();
     n = xl_frame();
-    xl_copy(frame_plane.pm, n, 0, 0, disp_width, disp_height, 0, 0, none);
-    xl_mask_unlike(layer_plane.pm, layer_mask, xl_pixel(transparent), disp_width, disp_height);
-    xl_copy(layer_plane.pm, n, 0, 0, disp_width, disp_height, 0, 0, layer_mask);
+    xl_copy(frame_plane.pm, n, 0, 0, win_width, win_height, 0, 0, none);
+    xl_mask_unlike(layer_plane.pm, layer_mask, xl_pixel(transparent), win_width, win_height);
+    xl_copy(layer_plane.pm, n, 0, 0, win_width, win_height, 0, 0, layer_mask);
     dirty = true;
 }
 
@@ -1011,7 +1083,7 @@ void x11_display_plane_copy(char from, char to) {
     if (from == to) return;
     ready();
     flush();
-    xl_copy(src, dst, 0, 0, disp_width, disp_height, 0, 0, none);
+    xl_copy(src, dst, 0, 0, win_width, win_height, 0, 0, none);
     touched(dst);
 }
 
@@ -1047,7 +1119,7 @@ unsigned char * x11_display_fastgfx_create(void) {
     ready();
     flush();
     /* it starts as the screen is, so what is there isn't lost */
-    xl_copy(xl_frame(), fast_plane.pm, 0, 0, disp_width, disp_height, 0, 0, none);
+    xl_copy(xl_frame(), fast_plane.pm, 0, 0, win_width, win_height, 0, 0, none);
     WriteBuf = fast_plane.token;
     return fast_plane.token;
 }
@@ -1057,7 +1129,7 @@ void x11_display_fastgfx_swap(int active) {
     if (!active || fast_plane.token == NULL) return;
     ready();
     flush();
-    xl_copy(fast_plane.pm, xl_frame(), 0, 0, disp_width, disp_height, 0, 0, none);
+    xl_copy(fast_plane.pm, xl_frame(), 0, 0, win_width, win_height, 0, 0, none);
     present();
 }
 
@@ -1104,12 +1176,37 @@ int x11_display_height(void) {
     return disp_height;
 }
 
+int x11_display_scale(void) {
+    return pix_scale;
+}
+
+void x11_display_set_scale(int scale) {
+    if (scale < 1) scale = 1;
+    stop_merging();
+    plane_free(&frame_plane);
+    layer_free();
+    plane_free(&fast_plane);
+    layer_transparent = 0;
+    bind_display();
+    FrameBuf = DisplayBuf;
+    LayerBuf = DisplayBuf;
+    WriteBuf = NULL;
+    pix_scale = scale;
+    recompute_logical_size();
+    CurrentX = 0;
+    CurrentY = 0;
+    start_colour = (uint32_t)Option.DefaultBC & 0xFFFFFFu;
+    if (win == WIN_OPEN) fill_all(xl_frame(), pixel(Option.DefaultBC));
+    if (callbacks.on_resize) callbacks.on_resize(disp_width, disp_height);
+}
+
 void x11_display_configure(const char * window_title, int width, int height,
                            const x11_display_callbacks_t * cbs) {
     if (window_title) title = window_title;
     if (win == WIN_NONE && width > 0 && height > 0) {
-        disp_width = width;
-        disp_height = height;
+        win_width = width;
+        win_height = height;
+        recompute_logical_size();
     }
     if (cbs)
         callbacks = *cbs;

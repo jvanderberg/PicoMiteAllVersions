@@ -90,6 +90,13 @@ void port_terminal_emit_colour(int fg, int bg, int has_bg) {
     }
 }
 
+/* MODE 1: native window size (640x480); MODE 2: half size (320x240)
+ * pixel-doubled 2x into the same X window. */
+void cmd_mode(void) {
+    int mode = getint(cmdline, 1, 2);
+    linux_display_set_mode(mode);
+}
+
 /* QUIT: back to the shell. The exit handlers restore the terminal and
  * release the pins. */
 void cmd_quit(void) {

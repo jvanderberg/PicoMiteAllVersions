@@ -15,6 +15,10 @@
  * drivers/x11_display, and wire Draw.c's buffer transfer pointers. */
 void linux_display_configure(const char * title, int width, int height);
 
+/* Switch display mode: 1 = native resolution (640x480), 2 = half resolution
+ * (320x240) pixel-doubled 2x into the same X window. */
+void linux_display_set_mode(int mode);
+
 /* True when the X window is open and visible. */
 bool linux_display_shown(void);
 
