@@ -35,8 +35,9 @@ int isatty(int fd);
 
 #include "host_fs.h"
 #include "host_terminal.h"
+#include "linux_display.h"
+#include "linux_io.h"
 #include "linux_terminal.h"
-#include "x11_fb.h"
 
 extern jmp_buf mark;
 extern void host_runtime_finish(void);
@@ -71,7 +72,7 @@ void (*host_output_hook)(const char * text, int len) = to_stdout;
  * the window is cleared; without it, the terminal too, and the colour the
  * window will open with is set. */
 bool port_terminal_handle_cls(void) {
-    if (!x11_fb_shown()) to_stdout("\033[2J\033[H", 7);
+    if (!linux_display_shown()) to_stdout("\033[2J\033[H", 7);
     return false;
 }
 
@@ -146,7 +147,7 @@ static void configure_display(void) {
             h = (int)gh;
         }
     }
-    x11_fb_configure("MMBasic", w, h);
+    linux_display_configure("MMBasic", w, h);
 }
 
 static int boot(int interactive) {
@@ -173,7 +174,7 @@ static int boot(int interactive) {
     configure_display();
     mmbasic_runtime_port_begin();
     host_runtime_poll_hook = poll_hook;
-    host_runtime_wait_hook = x11_fb_present; /* the prompt waiting on a pipe */
+    host_runtime_wait_hook = linux_display_present; /* the prompt waiting on a pipe */
     follow_terminal_size(1);
     if (interactive) {
         linux_terminal_watch_size();
@@ -185,6 +186,7 @@ static int boot(int interactive) {
          * Ctrl-C breaks it as at the prompt */
         host_raw_mode_enter();
     }
+    linux_io_init();
     linux_terminal_release_on_exit();
     return 0;
 }
@@ -250,7 +252,7 @@ static int run_script(const char * filename, int use_interpreter) {
     host_runtime_finish();
     fflush(stdout);
     /* what it drew stays up until a key or the close button */
-    x11_fb_hold();
+    linux_display_hold();
     return rc;
 }
 

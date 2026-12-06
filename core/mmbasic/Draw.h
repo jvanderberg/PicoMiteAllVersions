@@ -170,24 +170,6 @@ void restorepanel(void);
 #define FONT_BUILTIN_NBR 9
 #define FONT_TABLE_SIZE 16
 extern void (*DrawPixel)(int x1, int y1, int c);
-/* Whole shapes, for a display that draws them itself (an X server) rather
- * than pixel by pixel. NULL unless the display sets them; a hook that
- * returns false leaves the shape to DrawLine / DrawCircle / DrawTriangle. */
-extern bool (*DrawLineHook)(int x1, int y1, int x2, int y2, int w, int c);
-extern bool (*DrawCircleHook)(int x, int y, int radius, int w, int c, int fill, MMFLOAT aspect);
-extern bool (*DrawTriangleHook)(int x0, int y0, int x1, int y1, int x2, int y2, int c, int fill);
-/* BLIT x1, y1, x2, y2, w, h: the copy (clipped to the screen), on the
- * display itself or in the FRAMEBUFFER WriteBuf names. */
-extern bool (*BlitMoveHook)(int x1, int y1, int x2, int y2, int w, int h);
-/* BLIT FRAMEBUFFER: from s to d (FrameBuf, LayerBuf, or NULL for the
- * display), blank the transparent colour (0-15) or -1. */
-extern bool (*BlitFramebufferHook)(const unsigned char * s, unsigned char * d, int x1, int y1, int x2, int y2,
-                                   int w, int h, int blank);
-/* Rows of 4-bit pixels (two a byte, the first in the low half; odd: the
- * first in the high half of the first byte), as copyframetoscreen takes
- * them. When set, BLIT MEMORY and BLIT COMPRESSED give their rows to it,
- * whatever WriteBuf is, and it draws them where drawing goes. */
-extern void (*CopyFrameHook)(unsigned char * s, int xstart, int xend, int ystart, int yend, int odd);
 extern void (*ReadBufferFast)(int x1, int y1, int x2, int y2, unsigned char * c);
 extern void (*DrawBufferFast)(int x1, int y1, int x2, int y2, int blank, unsigned char * c);
 extern uint8_t sprite_transparent;

@@ -137,16 +137,19 @@ The device names are set in `port_config.h`.
 
 - `linux_main.c` — the entry point: the console, `QUIT`, and running a
   program or the prompt.
+- `linux_display.c` — the port's `host_fb.h` bridge to
+  `drivers/x11_display/`, console mirroring, and X keysym translation.
 - `linux_terminal.c` — the terminal's size, and releasing the pins on exit
   or a fatal signal.
-- `linux_io.c` — `PIN(n) = x`, and resetting the pins at `RUN` and `NEW`.
+- `linux_io.c` — `PIN(n) = x`, resetting the pins at `RUN` and `NEW`, and
+  emergency signal teardown.
 - `pin_tables.c` — the pin table for this board.
 - `../../drivers/linux_gpio/` — `hal_pin.h` over the GPIO character device
   and the IIO ADC.
 - `../../drivers/linux_pwm/` — `hal_pwm.h` over PWM sysfs.
-- `../../drivers/x11_display/` — the display: `x11_fb.c` turns MMBasic's
-  drawing into X requests (in place of host_native's `host_fb.c`), and
-  `x11_link.c` makes them with `../../third_party/x11/x11.h`.
+- `../../drivers/x11_display/` — the display: `x11_display.c` turns
+  MMBasic's drawing and `hal/hal_display_accel.h` hooks into X requests,
+  and `x11_link.c` makes them with `../../third_party/x11/x11.h`.
 
 Everything else (the core, the VM, files and the console code) comes from
 `ports/host_native/` and the shared sources, as for the other desktop

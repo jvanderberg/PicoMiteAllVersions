@@ -2,8 +2,8 @@
  * drivers/x11_display/x11_link.h — the X server end of the X11 display:
  * one window, pixmaps, and drawing requests, over third_party/x11/x11.h.
  *
- * Nothing here knows about MMBasic (x11_fb.c does), so MMBasic's headers
- * and x11.h never meet in one file.
+ * Nothing here knows about MMBasic (x11_display.c does), so MMBasic's
+ * headers and x11.h never meet in one file.
  *
  * Colours are pixel values from xl_pixel(), or 0 and 1 on a bitmap. On the
  * board's HDMI display (crystalx at depth 4 or 2) a pixel is one of the

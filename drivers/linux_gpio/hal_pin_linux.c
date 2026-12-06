@@ -24,6 +24,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/ioctl.h>
@@ -46,6 +47,8 @@ typedef struct {
 } linux_pin_t;
 
 static linux_pin_t pins[LINUX_GPIO_MAX];
+static volatile sig_atomic_t pin_fds[LINUX_GPIO_MAX];
+static volatile sig_atomic_t pin_fds_ready;
 static bool pins_ready;
 static int chip_fd = -1;
 
@@ -57,7 +60,9 @@ static void pins_init(void) {
         pins[i].pull = HAL_PIN_PULL_NONE;
         pins[i].latch = false;
         pins[i].open_drain = false;
+        pin_fds[i] = -1;
     }
+    pin_fds_ready = 1;
     pins_ready = true;
 }
 
@@ -117,13 +122,17 @@ static void apply(uint32_t gpio) {
     req.num_lines = 1;
     snprintf(req.consumer, sizeof req.consumer, "mmbasic");
     line_config(p, &req.config);
-    if (ioctl(chip(), GPIO_V2_GET_LINE_IOCTL, &req) == 0) p->fd = req.fd;
+    if (ioctl(chip(), GPIO_V2_GET_LINE_IOCTL, &req) == 0) {
+        p->fd = req.fd;
+        pin_fds[gpio] = req.fd;
+    }
 }
 
 static void release(uint32_t gpio) {
     linux_pin_t * p = pin(gpio);
     if (!p) return;
     if (p->fd >= 0) {
+        int fd = p->fd;
         /* Leave it as reset does: an input with no pull, not still
          * driving what the program last wrote. */
         p->dir = HAL_PIN_DIR_IN;
@@ -131,9 +140,10 @@ static void release(uint32_t gpio) {
         p->open_drain = false;
         struct gpio_v2_line_config cfg;
         line_config(p, &cfg);
-        ioctl(p->fd, GPIO_V2_LINE_SET_CONFIG_IOCTL, &cfg);
-        close(p->fd);
+        ioctl(fd, GPIO_V2_LINE_SET_CONFIG_IOCTL, &cfg);
         p->fd = -1;
+        pin_fds[gpio] = -1;
+        close(fd);
     }
     p->dir = HAL_PIN_DIR_IN;
     p->pull = HAL_PIN_PULL_NONE;
@@ -158,6 +168,20 @@ bool linux_gpio_line_busy(uint32_t gpio) {
 void linux_gpio_release_all(void) {
     pins_init();
     for (uint32_t i = 0; i < LINUX_GPIO_MAX; i++) release(i);
+}
+
+void linux_gpio_emergency_release(void) {
+    if (!pin_fds_ready) return;
+    struct gpio_v2_line_config cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.flags = GPIO_V2_LINE_FLAG_INPUT | GPIO_V2_LINE_FLAG_BIAS_DISABLED;
+    for (int i = 0; i < LINUX_GPIO_MAX; i++) {
+        int fd = (int)pin_fds[i];
+        if (fd < 0) continue;
+        pin_fds[i] = -1;
+        ioctl(fd, GPIO_V2_LINE_SET_CONFIG_IOCTL, &cfg);
+        close(fd);
+    }
 }
 
 /* --------------------------------------------------------------------- */

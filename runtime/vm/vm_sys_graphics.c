@@ -16,6 +16,7 @@
 #include "vm_device_support.h"
 #include "vm_sys_graphics.h"
 
+#include "hal/hal_display_accel.h"
 #include "hal/hal_display_merge.h"
 #include "hal/hal_vm_framebuffer.h"
 #include "hal/hal_display_pixel.h"
@@ -238,7 +239,7 @@ static void vm_sys_graphics_draw_triangle_pixels(int x0, int y0, int x1, int y1,
     short * xmin;
     short * xmax;
 
-    if (DrawTriangleHook && DrawTriangleHook(x0, y0, x1, y1, x2, y2, c, f)) return;
+    if (hal_display_accel_triangle(x0, y0, x1, y1, x2, y2, c, f)) return;
     if (x0 * (y1 - y2) + x1 * (y2 - y0) + x2 * (y0 - y1) == 0) {
         if (y0 > y1) {
             int t = y0;
@@ -2012,7 +2013,7 @@ static void vm_sys_graphics_draw_circle(int x, int y, int radius, int w, int c, 
     int asp;
     MMFLOAT aspect2;
 
-    if (DrawCircleHook && DrawCircleHook(x, y, radius, w, c, fill, aspect)) return;
+    if (hal_display_accel_circle(x, y, radius, w, c, fill, aspect)) return;
 
     if (w > 1) {
         if (fill >= 0) {

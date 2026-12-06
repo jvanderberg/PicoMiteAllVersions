@@ -1,14 +1,13 @@
 /*
- * drivers/x11_display/x11_fb.c — MMBasic's display in an X window.
+ * drivers/x11_display/x11_display.c — MMBasic's display in an X window.
  *
- * In place of ports/host_native/host_fb.c, which keeps the picture in this
- * process's memory, this keeps it in the X server: the screen is the
- * window, FRAMEBUFFER F and L and FASTGFX's back plane are pixmaps, and
- * the drawing commands become X requests (x11_link.c makes them):
+ * Keeps the picture in the X server: the screen is the window, FRAMEBUFFER
+ * F and L and FASTGFX's back plane are pixmaps, and MMBasic's drawing
+ * commands become X requests (x11_link.c makes them):
  *
  *   rectangles, and runs of pixels   PolyFillRectangle, gathered up
- *   lines, circles, triangles        PolySegment, FillPoly, PolyArc (the
- *                                    shape hooks in Draw.c)
+ *   lines, circles, triangles        PolySegment, FillPoly, PolyArc (via
+ *                                    hal/hal_display_accel.h)
  *   text                             each glyph a bitmap, cached in the
  *                                    server, drawn as a stipple
  *   scrolling, FRAMEBUFFER COPY,     CopyArea
@@ -16,56 +15,39 @@
  *   FRAMEBUFFER MERGE                CopyArea through a mask of where the
  *                                    layer isn't its transparent colour
  *
- * so a frame costs a few hundred bytes of requests, not its pixels. On the
- * board the server is crystalx on the HDMI display (16 colours, or 4
- * greys): every colour is drawn as the nearest it has.
- *
- * The window opens on the first drawing command. While it is open the
- * console is shown in it too (OPTION CONSOLE BOTH), as on a PicoMite with
- * a screen. Its close button hides it and breaks the program (as Ctrl-C);
- * the next drawing command shows it again. Keys typed in it reach the
- * console as the terminal would send them.
- *
- * MMBasic's 4-bit framebuffer code (BLIT FRAMEBUFFER, and BLIT and SPRITE
- * paths that use WriteBuf as memory) still sees FrameBuf, LayerBuf and
- * WriteBuf as buffers of HRes * VRes / 2 bytes, so each plane has one,
- * which nothing shows.
+ * Port-specific concerns (keysym translation, console mirroring, host_fb.h
+ * glue) are kept out of the driver and handled by the port via callbacks.
  */
 
 #include <ctype.h>
 #include <math.h>
+#include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "MMBasic_Includes.h"
 #include "Hardware_Includes.h"
-#include "bytecode.h"
-#include "host_fb.h"
-#include "host_terminal.h"
-#include "host_time.h"
+#include "hal/hal_display_accel.h"
+#include "hal/hal_time.h"
 
-#include "x11_fb.h"
+#include "x11_display.h"
 #include "x11_link.h"
 
 extern unsigned char * DisplayBuf;
-extern unsigned char OptionConsole;
-extern void host_options_snapshot(void);
-
-/* host_fb.h's state. host_framebuffer stays NULL: no pixels here. */
-uint32_t * host_framebuffer = NULL;
-uint32_t * host_fastgfx_back = NULL;
-int host_fb_width = 640;
-int host_fb_height = 480;
-volatile uint32_t host_fb_generation = 0;
-volatile uint32_t host_fb_config_generation = 0;
+extern const int colours[16];
 
 /* How long the screen may lag the drawing, and how often to look for
- * keys: a frame at 50 a second. */
+ * events: a frame at 50 a second. */
 #define PRESENT_US 20000
 #define POLL_US 10000
 
 static const char * title = "MMBasic";
+static int disp_width = 640;
+static int disp_height = 480;
+static x11_display_callbacks_t callbacks;
+
 enum window_state {
     WIN_NONE, /* not opened yet */
     WIN_OPEN,
@@ -77,8 +59,8 @@ static uint32_t start_colour;
 static bool dirty; /* the screen has changed since it was last presented */
 static uint64_t last_present_us, last_poll_us;
 
-/* A drawing target besides the screen: its pixmap, and the memory that
- * stands for it in FrameBuf / LayerBuf / WriteBuf. */
+/* A drawing target besides the screen: its pixmap, and the memory token
+ * that stands for it in FrameBuf / LayerBuf / WriteBuf. */
 typedef struct {
     xl_target pm;
     unsigned char * token;
@@ -96,19 +78,6 @@ static void present(void);
 /* The window                                                          */
 /* ------------------------------------------------------------------ */
 
-/* The console in the window too, or not. */
-static void mirror_console(bool on) {
-    if (on) {
-        Option.DISPLAY_CONSOLE = 1;
-        OptionConsole |= 2;
-    } else {
-        Option.DISPLAY_CONSOLE = 0;
-        OptionConsole &= (unsigned char)~2;
-    }
-    /* error() reloads Option from the snapshot */
-    host_options_snapshot();
-}
-
 /* Rectangles waiting to be sent: all one colour, on one target. */
 #define MAX_RECTS 256
 static int16_t rects[MAX_RECTS * 4];
@@ -122,27 +91,29 @@ static void flush(void) {
     nrects = 0;
 }
 
+static void notify_visibility(bool visible) {
+    if (callbacks.on_visibility) callbacks.on_visibility(visible);
+}
+
 static void lost(void) {
     win = WIN_LOST;
     nrects = 0;
-    mirror_console(false);
+    notify_visibility(false);
 }
 
 static bool open_window(void) {
-    if (xl_open(title, host_fb_width, host_fb_height) != 0) return false;
+    if (xl_open(title, disp_width, disp_height) != 0) return false;
     win = WIN_OPEN;
-    if (xl_width() != host_fb_width || xl_height() != host_fb_height) {
-        host_fb_width = xl_width();
-        host_fb_height = xl_height();
-        HRes = (short)host_fb_width;
-        VRes = (short)host_fb_height;
-        host_fb_config_generation++;
+    if (xl_width() != disp_width || xl_height() != disp_height) {
+        disp_width = xl_width();
+        disp_height = xl_height();
+        if (callbacks.on_resize) callbacks.on_resize(disp_width, disp_height);
     }
     if (start_colour != 0) {
-        int16_t all[4] = {0, 0, (int16_t)host_fb_width, (int16_t)host_fb_height};
+        int16_t all[4] = {0, 0, (int16_t)disp_width, (int16_t)disp_height};
         xl_fill_rects(xl_frame(), xl_pixel(start_colour), all, 1);
     }
-    mirror_console(true);
+    notify_visibility(true);
     dirty = true;
     present();
     return true;
@@ -154,10 +125,10 @@ static void ready_to(bool show) {
     if (win == WIN_OPEN && !xl_alive()) lost();
     if (win == WIN_LOST) error("The X display has gone");
     if (win == WIN_NONE && !open_window())
-        error("Cannot open the X display: set DISPLAY, or run on the board's HDMI console");
+        error("Cannot open X display");
     if (show && !xl_shown()) {
         xl_show(true);
-        mirror_console(true);
+        notify_visibility(true);
     }
 }
 
@@ -170,7 +141,7 @@ static void present(void) {
     flush();
     xl_present();
     dirty = false;
-    last_present_us = host_now_us();
+    last_present_us = hal_time_us_64();
 }
 
 /* ------------------------------------------------------------------ */
@@ -211,7 +182,7 @@ static uint32_t pixel(int c) {
 }
 
 /* X's coordinates are 16 bits. */
-static int16_t c16(MMFLOAT v) {
+static int16_t c16(double v) {
     if (v < -16000) return -16000;
     if (v > 16000) return 16000;
     return (int16_t)floor(v + 0.5);
@@ -240,93 +211,13 @@ static void queue_rect(xl_target t, uint32_t p, int x, int y, int w, int h) {
 
 /* Fill a whole target. */
 static void fill_all(xl_target t, uint32_t p) {
-    queue_rect(t, p, 0, 0, host_fb_width, host_fb_height);
+    queue_rect(t, p, 0, 0, disp_width, disp_height);
     touched(t);
 }
 
 /* ------------------------------------------------------------------ */
-/* Keys from the window                                                */
+/* Events from the window                                              */
 /* ------------------------------------------------------------------ */
-
-static void inject(const char * s) {
-    host_terminal_inject(s, (int)strlen(s));
-}
-
-/* As a terminal sends it: what runtime_console_escdecode.c reads. */
-static void key(int k, int mods) {
-    static const char * const fkeys[12] = {
-        "\033OP",
-        "\033OQ",
-        "\033OR",
-        "\033OS",
-        "\033[15~",
-        "\033[17~",
-        "\033[18~",
-        "\033[19~",
-        "\033[20~",
-        "\033[21~",
-        "\033[23~",
-        "\033[24~",
-    };
-    switch (k) {
-    case XL_KEY_UP:
-        inject("\033[A");
-        return;
-    case XL_KEY_DOWN:
-        inject("\033[B");
-        return;
-    case XL_KEY_RIGHT:
-        inject("\033[C");
-        return;
-    case XL_KEY_LEFT:
-        inject("\033[D");
-        return;
-    case XL_KEY_HOME:
-        inject("\033[H");
-        return;
-    case XL_KEY_END:
-        inject("\033[F");
-        return;
-    case XL_KEY_INSERT:
-        inject("\033[2~");
-        return;
-    case XL_KEY_DELETE:
-        inject("\033[3~");
-        return;
-    case XL_KEY_PAGE_UP:
-        inject("\033[5~");
-        return;
-    case XL_KEY_PAGE_DOWN:
-        inject("\033[6~");
-        return;
-    case XL_KEY_TAB:
-        inject(mods & XL_MOD_SHIFT ? "\033[Z" : "\t");
-        return;
-    case XL_KEY_BACKTAB:
-        inject("\033[Z");
-        return;
-    case XL_KEY_BACKSPACE:
-        inject("\b");
-        return;
-    case XL_KEY_RETURN:
-    case XL_KEY_KP_ENTER:
-        inject("\r");
-        return;
-    case XL_KEY_ESCAPE:
-        inject("\033");
-        return;
-    default:
-        break;
-    }
-    if (k >= XL_KEY_F1 && k < XL_KEY_F1 + 12) {
-        inject(fkeys[k - XL_KEY_F1]);
-    } else if (k > 0 && k < 0x7f) {
-        char b[2] = {(char)k, 0};
-        if ((mods & XL_MOD_CTRL) && ((k >= '@' && k <= '_') || (k >= 'a' && k <= 'z')))
-            b[0] = (char)(k & 0x1f);
-        host_terminal_inject(b, 1);
-    }
-}
 
 static bool is_modifier(int k) {
     return k >= 0xffe1 && k <= 0xffee; /* Shift_L to Hyper_R */
@@ -337,16 +228,13 @@ static void poll_events(void) {
     while (win == WIN_OPEN && xl_event_next(&e)) {
         switch (e.type) {
         case XL_KEY:
-            key(e.key, e.mods);
+            if (callbacks.on_key) callbacks.on_key(e.key, e.mods);
             break;
-        case XL_CLOSE: {
-            /* hidden, and the program broken off, as Ctrl-C would */
-            char b = (char)BreakKey;
+        case XL_CLOSE:
             xl_show(false);
-            mirror_console(false);
-            host_terminal_inject(&b, 1);
+            notify_visibility(false);
+            if (callbacks.on_close) callbacks.on_close();
             break;
-        }
         case XL_LOST:
             lost();
             break;
@@ -357,19 +245,19 @@ static void poll_events(void) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Pixels, rectangles, text: Draw.c's function pointers                */
+/* Pixels, rectangles, text                                            */
 /* ------------------------------------------------------------------ */
 
-void host_fb_put_pixel(int x, int y, int c) {
+void x11_display_put_pixel(int x, int y, int c) {
     xl_target t;
-    if (x < 0 || y < 0 || x >= host_fb_width || y >= host_fb_height) return;
+    if (x < 0 || y < 0 || x >= disp_width || y >= disp_height) return;
     ready();
     t = current();
     queue_rect(t, pixel(c), x, y, 1, 1);
     touched(t);
 }
 
-void host_fb_draw_rectangle(int x1, int y1, int x2, int y2, int c) {
+void x11_display_draw_rectangle(int x1, int y1, int x2, int y2, int c) {
     xl_target t;
     /* inclusive, as the device DrawRectangle functions are */
     if (x1 > x2) {
@@ -384,11 +272,11 @@ void host_fb_draw_rectangle(int x1, int y1, int x2, int y2, int c) {
     }
     if (x1 < 0) x1 = 0;
     if (y1 < 0) y1 = 0;
-    if (x2 >= host_fb_width) x2 = host_fb_width - 1;
-    if (y2 >= host_fb_height) y2 = host_fb_height - 1;
+    if (x2 >= disp_width) x2 = disp_width - 1;
+    if (y2 >= disp_height) y2 = disp_height - 1;
     if (x1 > x2 || y1 > y2) return;
     /* Clearing the screen (CLS) neither opens the window nor shows it. */
-    if (x1 == 0 && y1 == 0 && x2 == host_fb_width - 1 && y2 == host_fb_height - 1 &&
+    if (x1 == 0 && y1 == 0 && x2 == disp_width - 1 && y2 == disp_height - 1 &&
         (WriteBuf == NULL || WriteBuf == DisplayBuf)) {
         if (win == WIN_NONE) {
             start_colour = (uint32_t)c & 0xFFFFFFu;
@@ -403,11 +291,7 @@ void host_fb_draw_rectangle(int x1, int y1, int x2, int y2, int c) {
     touched(t);
 }
 
-void host_fb_fill_rect(int x1, int y1, int x2, int y2, int c) {
-    host_fb_draw_rectangle(x1, y1, x2, y2, c);
-}
-
-/* The bits of DrawBitmap's bitmap: row by row, as host_fb.c reads them. */
+/* The bits of DrawBitmap's bitmap: row by row. */
 static int bitmap_bit(const unsigned char * bitmap, int total_bits, int n) {
     return (bitmap[n / 8] >> ((total_bits - n - 1) % 8)) & 1;
 }
@@ -477,8 +361,8 @@ static glyph * glyph_for(const unsigned char * bitmap, int width, int height, in
     return g;
 }
 
-void host_fb_draw_bitmap(int x1, int y1, int width, int height, int scale, int fc, int bc,
-                         unsigned char * bitmap) {
+void x11_display_draw_bitmap(int x1, int y1, int width, int height, int scale, int fc, int bc,
+                             unsigned char * bitmap) {
     xl_target t;
     glyph * g;
     int w, h;
@@ -487,7 +371,7 @@ void host_fb_draw_bitmap(int x1, int y1, int width, int height, int scale, int f
     if (scale < 1) scale = 1;
     w = width * scale;
     h = height * scale;
-    if (x1 >= host_fb_width || y1 >= host_fb_height || x1 + w <= 0 || y1 + h <= 0) return;
+    if (x1 >= disp_width || y1 >= disp_height || x1 + w <= 0 || y1 + h <= 0) return;
     ready();
     t = current();
     touched(t);
@@ -502,9 +386,9 @@ void host_fb_draw_bitmap(int x1, int y1, int width, int height, int scale, int f
     xl_stipple(t, pixel(fc), g->pm, x1, y1, w, h);
 }
 
-void host_fb_scroll_lcd(int lines) {
+void x11_display_scroll_lcd(int lines) {
     xl_target n;
-    int w = host_fb_width, h = host_fb_height, a = lines < 0 ? -lines : lines;
+    int w = disp_width, h = disp_height, a = lines < 0 ? -lines : lines;
     if (lines == 0 || win == WIN_NONE) return; /* nothing there yet */
     ready();
     flush();
@@ -527,8 +411,8 @@ void host_fb_scroll_lcd(int lines) {
  * 0), as 0xRRGGBB. */
 static void read_from(xl_target t, int x, int y, int w, int h, uint32_t * out) {
     int ix = x < 0 ? 0 : x, iy = y < 0 ? 0 : y;
-    int ex = x + w > host_fb_width ? host_fb_width : x + w;
-    int ey = y + h > host_fb_height ? host_fb_height : y + h;
+    int ex = x + w > disp_width ? disp_width : x + w;
+    int ey = y + h > disp_height ? disp_height : y + h;
     uint32_t * part;
 
     for (int i = 0; i < w * h; i++) out[i] = win == WIN_NONE ? start_colour : 0;
@@ -546,8 +430,8 @@ static void read_from(xl_target t, int x, int y, int w, int h, uint32_t * out) {
 }
 
 /* Three bytes a pixel, B, G, R, as the device ReadBuffer functions; from
- * where drawing goes (FRAMEBUFFER WRITE), as theirs read. */
-void host_fb_read_buffer(int x1, int y1, int x2, int y2, unsigned char * c) {
+ * where drawing goes (FRAMEBUFFER WRITE). */
+void x11_display_read_buffer(int x1, int y1, int x2, int y2, unsigned char * c) {
     uint32_t * px;
     xl_target none = {0, false};
     int w, h;
@@ -575,8 +459,7 @@ void host_fb_read_buffer(int x1, int y1, int x2, int y2, unsigned char * c) {
     free(px);
 }
 
-/* PIXEL(x, y) in the VM: as ReadBuffer, where drawing goes. */
-uint32_t host_runtime_get_pixel(int x, int y) {
+uint32_t x11_display_get_pixel(int x, int y) {
     uint32_t p;
     read_from(win == WIN_OPEN ? current() : (xl_target){0, false}, x, y, 1, 1, &p);
     return p;
@@ -584,7 +467,7 @@ uint32_t host_runtime_get_pixel(int x, int y) {
 
 /* DrawBuffer: three bytes a pixel, B, G, R (BLIT WRITE, LOAD IMAGE and
  * the rest), as an image. */
-static void draw_buffer(int x1, int y1, int x2, int y2, unsigned char * c) {
+void x11_display_draw_buffer(int x1, int y1, int x2, int y2, unsigned char * c) {
     int w, cx0, cy0, cx1, cy1, cw, ch;
     uint32_t * px;
     xl_target t;
@@ -602,8 +485,8 @@ static void draw_buffer(int x1, int y1, int x2, int y2, unsigned char * c) {
     w = x2 - x1 + 1;
     cx0 = x1 < 0 ? 0 : x1;
     cy0 = y1 < 0 ? 0 : y1;
-    cx1 = x2 >= host_fb_width ? host_fb_width - 1 : x2;
-    cy1 = y2 >= host_fb_height ? host_fb_height - 1 : y2;
+    cx1 = x2 >= disp_width ? disp_width - 1 : x2;
+    cy1 = y2 >= disp_height ? disp_height - 1 : y2;
     if (cx0 > cx1 || cy0 > cy1) return;
     cw = cx1 - cx0 + 1;
     ch = cy1 - cy0 + 1;
@@ -630,8 +513,6 @@ static void draw_buffer(int x1, int y1, int x2, int y2, unsigned char * c) {
 
 /* SPRITE's buffers and BLIT MEMORY's rows: a nibble a pixel (a colour of
  * colours[]), the first in the low half of each byte. */
-extern const int colours[16];
-
 static int nibble_at(const unsigned char * p, size_t k) {
     return k & 1 ? p[k >> 1] >> 4 : p[k >> 1] & 0xF;
 }
@@ -655,7 +536,7 @@ static void nibble_row(xl_target t, const unsigned char * p, size_t k, int x, in
 
 /* DrawBufferFast: SPRITE's pixels; sprite_transparent is left out unless
  * blank is -1. */
-static void draw_buffer_fast(int x1, int y1, int x2, int y2, int blank, unsigned char * p) {
+void x11_display_draw_buffer_fast(int x1, int y1, int x2, int y2, int blank, unsigned char * p) {
     int w, cx0, cy0, cx1, cy1;
     uint32_t * px;
     xl_target t;
@@ -673,8 +554,8 @@ static void draw_buffer_fast(int x1, int y1, int x2, int y2, int blank, unsigned
     w = x2 - x1 + 1;
     cx0 = x1 < 0 ? 0 : x1;
     cy0 = y1 < 0 ? 0 : y1;
-    cx1 = x2 >= host_fb_width ? host_fb_width - 1 : x2;
-    cy1 = y2 >= host_fb_height ? host_fb_height - 1 : y2;
+    cx1 = x2 >= disp_width ? disp_width - 1 : x2;
+    cy1 = y2 >= disp_height ? disp_height - 1 : y2;
     if (cx0 > cx1 || cy0 > cy1) return;
     ready();
     t = current();
@@ -689,7 +570,7 @@ static void draw_buffer_fast(int x1, int y1, int x2, int y2, int blank, unsigned
 }
 
 /* ReadBufferFast: where drawing goes, a nibble a pixel. */
-static void read_buffer_fast(int x1, int y1, int x2, int y2, unsigned char * c) {
+void x11_display_read_buffer_fast(int x1, int y1, int x2, int y2, unsigned char * c) {
     uint32_t * px;
     size_t n;
     int w, h;
@@ -715,33 +596,77 @@ static void read_buffer_fast(int x1, int y1, int x2, int y2, unsigned char * c) 
     free(px);
 }
 
-/* CopyFrameHook: BLIT MEMORY's and BLIT COMPRESSED's rows. */
-static void copy_frame(unsigned char * s, int xstart, int xend, int ystart, int yend, int odd) {
+/* ------------------------------------------------------------------ */
+/* hal/hal_display_accel.h implementation                              */
+/* ------------------------------------------------------------------ */
+
+bool hal_display_accel_takes_frame_rows(void) {
+    return true;
+}
+
+bool hal_display_accel_copy_frame(unsigned char * s, int xstart, int xend, int ystart, int yend, int odd) {
     int w = xend - xstart + 1;
     int cx0 = xstart < 0 ? 0 : xstart;
-    int cx1 = xend >= host_fb_width ? host_fb_width - 1 : xend;
+    int cx1 = xend >= disp_width ? disp_width - 1 : xend;
     uint32_t * px;
     xl_target t;
-    if (!s || w <= 0 || cx0 > cx1 || yend < ystart) return;
+    if (!s || w <= 0 || cx0 > cx1 || yend < ystart) return true;
     ready();
     t = current();
     flush();
     px = malloc((size_t)(cx1 - cx0 + 1) * sizeof *px);
     if (px == NULL) error("Not enough memory");
     for (int y = ystart; y <= yend; y++)
-        if (y >= 0 && y < host_fb_height)
+        if (y >= 0 && y < disp_height)
             nibble_row(t, s,
                        (size_t)(odd ? 1 : 0) + (size_t)(y - ystart) * (size_t)w + (size_t)(cx0 - xstart),
                        cx0, y, cx1 - cx0 + 1, -1, px);
     free(px);
     touched(t);
+    return true;
 }
 
-/* BLIT FRAMEBUFFER from, to, x1, y1, x2, y2, w, h[, colour]: a copy from
- * one plane to another, through a mask when colour is to be left out. */
-static bool blit_framebuffer(const unsigned char * s, unsigned char * d, int x1, int y1, int x2, int y2,
-                             int w, int h, int blank) {
+static int validate_plane(char which) {
+    switch (which) {
+    case 'N':
+        return 0;
+    case 'F':
+        if (FrameBuf == NULL || FrameBuf == DisplayBuf || frame_plane.token == NULL)
+            return HAL_DISPLAY_ACCEL_ERR_NO_FRAME;
+        return 0;
+    case 'L':
+        if (LayerBuf == NULL || LayerBuf == DisplayBuf || layer_plane.token == NULL)
+            return HAL_DISPLAY_ACCEL_ERR_NO_LAYER;
+        return 0;
+    default:
+        return -3;
+    }
+}
+
+static xl_target target_for_plane(char which) {
+    switch (which) {
+    case 'F':
+        return frame_plane.pm;
+    case 'L':
+        return layer_plane.pm;
+    default:
+        return xl_frame();
+    }
+}
+
+/* BLIT FRAMEBUFFER src, dst, x1, y1, x2, y2, w, h[, blank]. */
+int hal_display_accel_blit_framebuffer(char src, char dst, int x1, int y1, int x2, int y2,
+                                       int w, int h, int blank) {
     xl_target from, to, mask = {0, false};
+    int rc;
+
+    src = (char)toupper((unsigned char)src);
+    dst = (char)toupper((unsigned char)dst);
+    rc = validate_plane(src);
+    if (rc < 0) return rc;
+    rc = validate_plane(dst);
+    if (rc < 0) return rc;
+
     if (x1 < 0) {
         x2 -= x1;
         w += x1;
@@ -762,28 +687,28 @@ static bool blit_framebuffer(const unsigned char * s, unsigned char * d, int x1,
         h += y2;
         y2 = 0;
     }
-    if (x1 + w > host_fb_width) w = host_fb_width - x1;
-    if (x2 + w > host_fb_width) w = host_fb_width - x2;
-    if (y1 + h > host_fb_height) h = host_fb_height - y1;
-    if (y2 + h > host_fb_height) h = host_fb_height - y2;
-    if (w < 1 || h < 1) return true;
+    if (x1 + w > disp_width) w = disp_width - x1;
+    if (x2 + w > disp_width) w = disp_width - x2;
+    if (y1 + h > disp_height) h = disp_height - y1;
+    if (y2 + h > disp_height) h = disp_height - y2;
+    if (w < 1 || h < 1) return 1;
     ready();
     bind_display();
-    from = target_of(s);
-    to = target_of(d);
+    from = target_for_plane(src);
+    to = target_for_plane(dst);
     flush();
     if (blank >= 0) {
-        mask = xl_pixmap(host_fb_width, host_fb_height, true);
-        xl_mask_unlike(from, mask, pixel(colours[blank]), host_fb_width, host_fb_height);
+        mask = xl_pixmap(disp_width, disp_height, true);
+        xl_mask_unlike(from, mask, pixel(colours[blank]), disp_width, disp_height);
     }
     xl_copy(from, to, x1, y1, w, h, x2, y2, mask);
     if (mask.id != 0) xl_free(mask);
     touched(to);
-    return true;
+    return 1;
 }
 
 /* BLIT x1, y1, x2, y2, w, h (clipped already): a copy where drawing goes. */
-static bool blit_hook(int x1, int y1, int x2, int y2, int w, int h) {
+bool hal_display_accel_blit_move(int x1, int y1, int x2, int y2, int w, int h) {
     xl_target t;
     ready();
     t = current();
@@ -793,26 +718,35 @@ static bool blit_hook(int x1, int y1, int x2, int y2, int w, int h) {
     return true;
 }
 
-/* ------------------------------------------------------------------ */
-/* Lines, circles, triangles: Draw.c's hooks                           */
-/* ------------------------------------------------------------------ */
+bool hal_display_accel_scroll_h(int pixels, int hres, int vres) {
+    int a = pixels < 0 ? -pixels : pixels;
+    if (a >= hres) return true;
+    return hal_display_accel_blit_move(pixels < 0 ? a : 0, 0, pixels < 0 ? 0 : a, 0, hres - a, vres);
+}
 
-static bool line_hook(int x1, int y1, int x2, int y2, int w, int c) {
+bool hal_display_accel_scroll_v(int lines, int hres, int vres) {
+    int a = lines < 0 ? -lines : lines;
+    if (a >= vres) return true;
+    return hal_display_accel_blit_move(0, lines > 0 ? a : 0, 0, lines > 0 ? 0 : a, hres, vres - a);
+}
+
+bool hal_display_accel_line(int x1, int y1, int x2, int y2, int w, int c) {
     xl_target t;
-    /* across or down: DrawRectangle */
+    if (w == 0) return true;
+    /* across or down with positive width: DrawRectangle */
     if ((y1 == y2 || x1 == x2) && w > 0) return false;
     ready();
     t = current();
     flush();
     touched(t);
-    if (w >= -1 && w <= 1) {
+    if ((w >= -1 && w <= 1) || (x1 == x2 && y1 == y2)) {
         int16_t s[4] = {c16(x1), c16(y1), c16(x2), c16(y2)};
         xl_segments(t, pixel(c), s, 1);
     } else {
         /* Draw.c's thick line: from 0 to w across it, or -w/2 to w/2 */
-        MMFLOAT from = w < 0 ? w / 2.0 : 0, to = w < 0 ? -w / 2.0 : w;
-        MMFLOAT dx = x2 - x1, dy = y2 - y1, len = sqrt(dx * dx + dy * dy);
-        MMFLOAT px = -dy / len, py = dx / len;
+        double from = w < 0 ? w / 2.0 : 0.0, to = w < 0 ? -w / 2.0 : (double)w;
+        double dx = x2 - x1, dy = y2 - y1, len = sqrt(dx * dx + dy * dy);
+        double px = -dy / len, py = dx / len;
         int16_t pts[8] = {
             c16(x1 + from * px),
             c16(y1 + from * py),
@@ -830,7 +764,7 @@ static bool line_hook(int x1, int y1, int x2, int y2, int w, int c) {
 
 /* An ellipse centred on pixel (x, y), its radii rx and ry: filled, or its
  * outline line_width wide (0, 1 pixel) along them. */
-static void ellipse(xl_target t, uint32_t p, int x, int y, MMFLOAT rx, MMFLOAT ry, int line_width,
+static void ellipse(xl_target t, uint32_t p, int x, int y, double rx, double ry, int line_width,
                     bool fill) {
     if (rx < 0 || ry < 0) return;
     if (fill) /* the pixels whose centres are inside */
@@ -839,9 +773,9 @@ static void ellipse(xl_target t, uint32_t p, int x, int y, MMFLOAT rx, MMFLOAT r
         xl_ellipse(t, p, c16(x - rx), c16(y - ry), c16(2 * rx), c16(2 * ry), line_width, false);
 }
 
-static bool circle_hook(int x, int y, int radius, int w, int c, int fill, MMFLOAT aspect) {
+bool hal_display_accel_circle(int x, int y, int radius, int w, int c, int fill, double aspect) {
     xl_target t;
-    MMFLOAT rx = radius * aspect, ry = radius;
+    double rx = radius * aspect, ry = radius;
     ready();
     t = current();
     flush();
@@ -852,7 +786,7 @@ static bool circle_hook(int x, int y, int radius, int w, int c, int fill, MMFLOA
         ellipse(t, pixel(fill), x, y, rx - w, ry - w, 0, true);
     } else if (w > 1) {
         /* a border w wide, inside the radius */
-        MMFLOAT in = (w - 1) / 2.0;
+        double in = (w - 1) / 2.0;
         ellipse(t, pixel(c), x, y, rx - in, ry - in, w, false);
     } else {
         if (fill >= 0) ellipse(t, pixel(fill), x, y, rx, ry, 0, true);
@@ -861,7 +795,7 @@ static bool circle_hook(int x, int y, int radius, int w, int c, int fill, MMFLOA
     return true;
 }
 
-static bool triangle_hook(int x0, int y0, int x1, int y1, int x2, int y2, int c, int fill) {
+bool hal_display_accel_triangle(int x0, int y0, int x1, int y1, int x2, int y2, int c, int fill) {
     xl_target t;
     int16_t s[12] = {c16(x0), c16(y0), c16(x1), c16(y1), c16(x1), c16(y1),
                      c16(x2), c16(y2), c16(x2), c16(y2), c16(x0), c16(y0)};
@@ -882,11 +816,11 @@ static bool triangle_hook(int x0, int y0, int x1, int y1, int x2, int y2, int c,
 /* ------------------------------------------------------------------ */
 
 static void plane_new(plane * p) {
-    size_t bytes = (size_t)host_fb_width * (size_t)host_fb_height / 2;
+    size_t bytes = (size_t)disp_width * (size_t)disp_height / 2;
     ready();
     p->token = calloc(bytes > 0 ? bytes : 1, 1);
     if (p->token == NULL) error("Not enough memory");
-    p->pm = xl_pixmap(host_fb_width, host_fb_height, false);
+    p->pm = xl_pixmap(disp_width, disp_height, false);
 }
 
 static void plane_free(plane * p) {
@@ -910,7 +844,7 @@ static void stop_merging(void) {
     next_merge_us = 0;
 }
 
-void host_framebuffer_reset_runtime(int colour) {
+void x11_display_plane_reset(int colour) {
     stop_merging();
     plane_free(&frame_plane);
     layer_free();
@@ -923,7 +857,7 @@ void host_framebuffer_reset_runtime(int colour) {
     if (win == WIN_OPEN) fill_all(xl_frame(), pixel(colour));
 }
 
-void host_framebuffer_shutdown_runtime(void) {
+void x11_display_plane_shutdown(void) {
     stop_merging();
     plane_free(&frame_plane);
     layer_free();
@@ -934,16 +868,16 @@ void host_framebuffer_shutdown_runtime(void) {
     WriteBuf = NULL;
 }
 
-void host_framebuffer_clear_target(int colour) {
+void x11_display_plane_clear_target(int colour) {
     if (WriteBuf == NULL || WriteBuf == DisplayBuf) {
-        host_fb_draw_rectangle(0, 0, host_fb_width - 1, host_fb_height - 1, colour);
+        x11_display_draw_rectangle(0, 0, disp_width - 1, disp_height - 1, colour);
         return;
     }
     ready();
     fill_all(current(), pixel(colour));
 }
 
-void host_framebuffer_create(void) {
+void x11_display_plane_create(void) {
     bind_display();
     if (FrameBuf != NULL && FrameBuf != DisplayBuf) error("Framebuffer already exists");
     plane_free(&frame_plane); /* one InitHeap forgot */
@@ -952,19 +886,19 @@ void host_framebuffer_create(void) {
     FrameBuf = frame_plane.token;
 }
 
-void host_framebuffer_layer(int has_colour, int colour) {
+void x11_display_plane_layer(int has_colour, int colour) {
     uint32_t fill = has_colour ? (uint32_t)colour & 0xFFFFFFu : 0;
     bind_display();
     if (LayerBuf != NULL && LayerBuf != DisplayBuf) error("Framebuffer already exists");
     layer_free();
     plane_new(&layer_plane);
-    layer_mask = xl_pixmap(host_fb_width, host_fb_height, true);
+    layer_mask = xl_pixmap(disp_width, disp_height, true);
     layer_transparent = fill;
     fill_all(layer_plane.pm, pixel((int)fill));
     LayerBuf = layer_plane.token;
 }
 
-void host_framebuffer_write(char which) {
+void x11_display_plane_write(char which) {
     bind_display();
     switch ((char)toupper((unsigned char)which)) {
     case 'N':
@@ -984,9 +918,8 @@ void host_framebuffer_write(char which) {
     }
 }
 
-void host_framebuffer_close(char which) {
+void x11_display_plane_close(char which) {
     bind_display();
-    if (which == 0 || which == BC_FB_TARGET_DEFAULT) which = 'A';
     which = (char)toupper((unsigned char)which);
     stop_merging();
     if (which == 'A' || which == 'F') {
@@ -1009,33 +942,32 @@ static void merge_now(uint32_t transparent) {
     ready();
     flush();
     n = xl_frame();
-    xl_copy(frame_plane.pm, n, 0, 0, host_fb_width, host_fb_height, 0, 0, none);
-    xl_mask_unlike(layer_plane.pm, layer_mask, xl_pixel(transparent), host_fb_width,
-                   host_fb_height);
-    xl_copy(layer_plane.pm, n, 0, 0, host_fb_width, host_fb_height, 0, 0, layer_mask);
+    xl_copy(frame_plane.pm, n, 0, 0, disp_width, disp_height, 0, 0, none);
+    xl_mask_unlike(layer_plane.pm, layer_mask, xl_pixel(transparent), disp_width, disp_height);
+    xl_copy(layer_plane.pm, n, 0, 0, disp_width, disp_height, 0, 0, layer_mask);
     dirty = true;
 }
 
-void host_framebuffer_merge(int has_colour, int colour, int mode, int has_rate, int rate_ms) {
+void x11_display_plane_merge(int has_colour, int colour, x11_display_merge_mode_t mode,
+                             int has_rate, int rate_ms) {
     uint32_t transparent = has_colour ? (uint32_t)colour & 0xFFFFFFu : 0;
     if (LayerBuf == NULL || LayerBuf == DisplayBuf) error("Layer not created");
     if (FrameBuf == NULL || FrameBuf == DisplayBuf) error("Framebuffer not created");
     if (has_rate && rate_ms < 0) error("Number out of bounds");
     switch (mode) {
-    case BC_FB_MERGE_MODE_NOW:
-    case BC_FB_MERGE_MODE_B:
+    case X11_DISPLAY_MERGE_NOW:
         stop_merging();
         merge_now(transparent);
         return;
-    case BC_FB_MERGE_MODE_R:
+    case X11_DISPLAY_MERGE_REPEAT:
         layer_transparent = transparent;
         mergerunning = 1;
         mergetimer = (uint32_t)(has_rate ? rate_ms : 0);
         if (WriteBuf == NULL || WriteBuf == DisplayBuf) WriteBuf = FrameBuf;
         merge_now(transparent);
-        next_merge_us = host_now_us() + (uint64_t)mergetimer * 1000ULL;
+        next_merge_us = hal_time_us_64() + (uint64_t)mergetimer * 1000ULL;
         return;
-    case BC_FB_MERGE_MODE_A:
+    case X11_DISPLAY_MERGE_ABORT:
         stop_merging();
         return;
     default:
@@ -1043,13 +975,13 @@ void host_framebuffer_merge(int has_colour, int colour, int mode, int has_rate, 
     }
 }
 
-void host_framebuffer_sync(void) {
+void x11_display_plane_sync(void) {
     if (!mergerunning) return;
     merge_now(layer_transparent);
-    next_merge_us = host_now_us() + (uint64_t)mergetimer * 1000ULL;
+    next_merge_us = hal_time_us_64() + (uint64_t)mergetimer * 1000ULL;
 }
 
-void host_framebuffer_wait(void) {
+void x11_display_plane_wait(void) {
     /* copies are done when asked for: nothing waits */
 }
 
@@ -1069,9 +1001,8 @@ static xl_target named(char which) {
     return xl_frame();
 }
 
-void host_framebuffer_copy(char from, char to, int background) {
+void x11_display_plane_copy(char from, char to) {
     xl_target src, dst, none = {0, false};
-    (void)background; /* done now, which is soon enough */
     bind_display();
     from = (char)toupper((unsigned char)from);
     to = (char)toupper((unsigned char)to);
@@ -1080,20 +1011,20 @@ void host_framebuffer_copy(char from, char to, int background) {
     if (from == to) return;
     ready();
     flush();
-    xl_copy(src, dst, 0, 0, host_fb_width, host_fb_height, 0, 0, none);
+    xl_copy(src, dst, 0, 0, disp_width, disp_height, 0, 0, none);
     touched(dst);
 }
 
 /* Called on every service tick, at the prompt too: show what has been
- * drawn, read the window's keys, and run MERGE R. Never opens the window. */
-void host_framebuffer_service(void) {
+ * drawn, read the window's events, and run MERGE R. Never opens the window. */
+void x11_display_service(void) {
     uint64_t now;
     if (win != WIN_OPEN) return;
     if (!xl_alive()) {
         lost();
         return;
     }
-    now = host_now_us();
+    now = hal_time_us_64();
     /* a merge per frame at most: nobody sees more */
     if (mergerunning && now >= next_merge_us && now - last_present_us >= PRESENT_US) {
         merge_now(layer_transparent);
@@ -1110,52 +1041,51 @@ void host_framebuffer_service(void) {
 /* FASTGFX's back plane                                                */
 /* ------------------------------------------------------------------ */
 
-void host_fb_fastgfx_create(void) {
+unsigned char * x11_display_fastgfx_create(void) {
     xl_target none = {0, false};
     if (fast_plane.token == NULL) plane_new(&fast_plane);
     ready();
     flush();
     /* it starts as the screen is, so what is there isn't lost */
-    xl_copy(xl_frame(), fast_plane.pm, 0, 0, host_fb_width, host_fb_height, 0, 0, none);
-    host_fastgfx_back = (uint32_t *)(void *)fast_plane.token;
+    xl_copy(xl_frame(), fast_plane.pm, 0, 0, disp_width, disp_height, 0, 0, none);
     WriteBuf = fast_plane.token;
+    return fast_plane.token;
 }
 
-void host_fb_fastgfx_swap(int active) {
+void x11_display_fastgfx_swap(int active) {
     xl_target none = {0, false};
     if (!active || fast_plane.token == NULL) return;
     ready();
     flush();
-    xl_copy(fast_plane.pm, xl_frame(), 0, 0, host_fb_width, host_fb_height, 0, 0, none);
+    xl_copy(fast_plane.pm, xl_frame(), 0, 0, disp_width, disp_height, 0, 0, none);
     present();
 }
 
-void host_fb_fastgfx_close(void) {
-    host_fb_fastgfx_swap(fast_plane.token != NULL);
-    host_fb_fastgfx_release();
+void x11_display_fastgfx_close(void) {
+    x11_display_fastgfx_swap(fast_plane.token != NULL);
+    x11_display_fastgfx_release();
 }
 
-void host_fb_fastgfx_release(void) {
+void x11_display_fastgfx_release(void) {
     plane_free(&fast_plane);
-    host_fastgfx_back = NULL;
     WriteBuf = NULL;
 }
 
 /* ------------------------------------------------------------------ */
-/* The rest of host_fb.h                                               */
+/* Screenshots, geometry, configuration                                */
 /* ------------------------------------------------------------------ */
 
-void host_fb_write_screenshot(const char * path) {
+void x11_display_write_screenshot(const char * path) {
     FILE * fp;
     uint32_t * row;
     if (!path || !*path) return;
-    row = malloc((size_t)host_fb_width * sizeof *row);
+    row = malloc((size_t)disp_width * sizeof *row);
     fp = row ? fopen(path, "wb") : NULL;
     if (fp) {
-        fprintf(fp, "P6\n%d %d\n255\n", host_fb_width, host_fb_height);
-        for (int y = 0; y < host_fb_height; y++) {
-            read_from((xl_target){0, false}, 0, y, host_fb_width, 1, row);
-            for (int x = 0; x < host_fb_width; x++) {
+        fprintf(fp, "P6\n%d %d\n255\n", disp_width, disp_height);
+        for (int y = 0; y < disp_height; y++) {
+            read_from((xl_target){0, false}, 0, y, disp_width, 1, row);
+            for (int x = 0; x < disp_width; x++) {
                 unsigned char rgb[3] = {(unsigned char)(row[x] >> 16), (unsigned char)(row[x] >> 8),
                                         (unsigned char)row[x]};
                 fwrite(rgb, 1, 3, fp);
@@ -1166,47 +1096,37 @@ void host_fb_write_screenshot(const char * path) {
     free(row);
 }
 
-int host_runtime_width(void) {
-    return host_fb_width;
+int x11_display_width(void) {
+    return disp_width;
 }
 
-int host_runtime_height(void) {
-    return host_fb_height;
+int x11_display_height(void) {
+    return disp_height;
 }
 
-/* ------------------------------------------------------------------ */
-/* x11_fb.h                                                            */
-/* ------------------------------------------------------------------ */
-
-void x11_fb_configure(const char * window_title, int width, int height) {
+void x11_display_configure(const char * window_title, int width, int height,
+                           const x11_display_callbacks_t * cbs) {
     if (window_title) title = window_title;
     if (win == WIN_NONE && width > 0 && height > 0) {
-        host_fb_width = width;
-        host_fb_height = height;
+        disp_width = width;
+        disp_height = height;
     }
-    DrawLineHook = line_hook;
-    DrawCircleHook = circle_hook;
-    DrawTriangleHook = triangle_hook;
-    BlitMoveHook = blit_hook;
-    DrawBuffer = draw_buffer;
-    DrawBLITBuffer = draw_buffer;
-    ReadBLITBuffer = host_fb_read_buffer;
-    DrawBufferFast = draw_buffer_fast;
-    ReadBufferFast = read_buffer_fast;
-    CopyFrameHook = copy_frame;
-    BlitFramebufferHook = blit_framebuffer;
+    if (cbs)
+        callbacks = *cbs;
+    else
+        memset(&callbacks, 0, sizeof callbacks);
 }
 
-bool x11_fb_shown(void) {
+bool x11_display_shown(void) {
     return win == WIN_OPEN && xl_alive() && xl_shown();
 }
 
-void x11_fb_present(void) {
+void x11_display_present(void) {
     if (win == WIN_OPEN && xl_alive()) present();
 }
 
-void x11_fb_hold(void) {
-    if (!x11_fb_shown()) return;
+void x11_display_hold(bool (*should_stop)(void)) {
+    if (!x11_display_shown()) return;
     present();
     while (xl_alive() && xl_shown()) {
         xl_event e;
@@ -1214,7 +1134,7 @@ void x11_fb_hold(void) {
             if (e.type == XL_KEY && !is_modifier(e.key)) return;
             if (e.type == XL_CLOSE || e.type == XL_LOST) return;
         }
-        if (host_raw_mode_is_active() && host_read_byte_nonblock() >= 0) return;
-        host_sleep_us(POLL_US);
+        if (should_stop && should_stop()) return;
+        hal_time_sleep_us(POLL_US);
     }
 }

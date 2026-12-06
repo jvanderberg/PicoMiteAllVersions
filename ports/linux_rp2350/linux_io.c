@@ -25,6 +25,7 @@
 #include "hal/hal_pwm.h"
 #include "vm_sys_pin.h"
 #include "linux_gpio.h"
+#include "linux_pwm.h"
 #include "linux_io.h"
 
 /* Pins PIN()= made outputs without a SETPIN (the device keeps this in
@@ -72,6 +73,15 @@ void ClearExternalIO(void) {
     }
 }
 
+void linux_io_init(void) {
+    hal_pwm_init();
+}
+
 void linux_io_shutdown(void) {
     release_hardware();
+}
+
+void linux_io_emergency_shutdown(void) {
+    linux_pwm_emergency_stop();
+    linux_gpio_emergency_release();
 }

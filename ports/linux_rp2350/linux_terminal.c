@@ -41,22 +41,32 @@ int linux_terminal_size(int * rows, int * cols) {
 }
 
 /* A hang-up (the ssh session closed) or a kill: stop the PWM and let the
- * pins go, then hand the signal on to the handler that was there, which
- * restores the terminal and dies of it (host_terminal.c). */
+ * pins go via the async-signal-safe path, then hand the signal on to the
+ * previous handler (host_terminal.c restores the terminal and dies of it). */
 static const int fatal_signals[] = {SIGHUP, SIGTERM, SIGINT, SIGQUIT, SIGPIPE};
-static void (*previous[sizeof fatal_signals / sizeof fatal_signals[0]])(int);
+static struct sigaction previous[sizeof fatal_signals / sizeof fatal_signals[0]];
+static volatile sig_atomic_t in_fatal = 0;
 
 static void on_fatal(int sig) {
-    linux_io_shutdown();
+    if (in_fatal) _exit(128 + sig);
+    in_fatal = 1;
+    linux_io_emergency_shutdown();
     for (size_t i = 0; i < sizeof fatal_signals / sizeof fatal_signals[0]; i++) {
         if (fatal_signals[i] != sig) continue;
-        if (previous[i] != SIG_DFL && previous[i] != SIG_IGN && previous[i] != SIG_ERR) {
-            previous[i](sig);
-            return;
+        if (previous[i].sa_handler != SIG_DFL &&
+            previous[i].sa_handler != SIG_IGN &&
+            !(previous[i].sa_flags & SA_SIGINFO)) {
+            previous[i].sa_handler(sig);
+            _exit(128 + sig);
         }
+        break;
     }
-    signal(sig, SIG_DFL);
+    struct sigaction dfl;
+    memset(&dfl, 0, sizeof dfl);
+    dfl.sa_handler = SIG_DFL;
+    sigaction(sig, &dfl, NULL);
     raise(sig);
+    _exit(128 + sig);
 }
 
 static void at_exit(void) {
@@ -65,6 +75,9 @@ static void at_exit(void) {
 
 void linux_terminal_release_on_exit(void) {
     atexit(at_exit);
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_fatal;
     for (size_t i = 0; i < sizeof fatal_signals / sizeof fatal_signals[0]; i++)
-        previous[i] = signal(fatal_signals[i], on_fatal);
+        sigaction(fatal_signals[i], &sa, &previous[i]);
 }

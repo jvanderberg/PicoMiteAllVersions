@@ -32,9 +32,6 @@
 static struct termios host_orig_termios;
 static int host_raw_mode_active = 0;
 static int host_stdin_saved_flags = 0;
-/* Keys have come from somewhere other than the terminal (an X window), so
- * input is read from here even when stdin is not a terminal in raw mode. */
-static int host_input_injected = 0;
 
 #define HOST_PENDING_CAP 16384
 static unsigned char host_pending_bytes[HOST_PENDING_CAP];
@@ -150,12 +147,11 @@ int host_raw_mode_is_active(void) {
 }
 
 int host_input_is_raw(void) {
-    return host_raw_mode_active || host_input_injected;
+    return host_raw_mode_active || host_pending_count > 0;
 }
 
 void host_terminal_inject(const char * bytes, int n) {
     for (int i = 0; i < n; i++) host_pending_push_back((unsigned char)bytes[i]);
-    host_input_injected = 1;
 }
 
 int host_read_byte_nonblock(void) {

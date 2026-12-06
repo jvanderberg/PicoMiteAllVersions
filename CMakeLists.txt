@@ -128,6 +128,7 @@ set(PICOMITE_LEGACY_CORE_SOURCES
 	core/mmbasic/Commands.c
 	core/mmbasic/FileIO.c
 	core/mmbasic/Draw.c
+	hal/generic/hal_display_accel_noop.c
 	shared/gfx/RGB121.c
 	shared/gfx/Tilemap.c
 	core/mmbasic/Editor.c

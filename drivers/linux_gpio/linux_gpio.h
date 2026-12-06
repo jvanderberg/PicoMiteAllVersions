@@ -23,4 +23,9 @@ bool linux_gpio_line_busy(uint32_t gpio);
  * released, as at reset. */
 void linux_gpio_release_all(void);
 
+/* Async-signal-safe teardown for fatal signal handlers: sets every held
+ * line to input with bias disabled and closes its fd using only ioctl()
+ * and close(). */
+void linux_gpio_emergency_release(void);
+
 #endif /* LINUX_GPIO_H */

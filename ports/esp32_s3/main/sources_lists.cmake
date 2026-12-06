@@ -212,6 +212,7 @@ set(PORT_LOCAL_SRCS
     hal_net_esp32.c                         # ESP-IDF socket transport HAL
     esp32_mbedtls_mem.c                     # TLS allocator: PSRAM-first, internal fallback
     ${REPO_ROOT}/hal/generic/hal_watchdog_noop.c
+    ${REPO_ROOT}/hal/generic/hal_display_accel_noop.c
     hal_flash_esp32.c                         # NVS-backed Options plus mmslots-backed program/slot persistence
     hal_storage_esp32_stub.c
     ${REPO_ROOT}/ports/pico_sdk_common/hal_filesystem_pico.c  # shared A:/B: LFS/FatFS dispatcher
