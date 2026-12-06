@@ -758,6 +758,12 @@ void host_options_set_executable_path(const char * argv0) {
     host_options_load_ini();
 }
 
+void host_options_set_ini_path(const char * path) {
+    snprintf(host_options_ini_path, sizeof(host_options_ini_path), "%s", path);
+    host_options_ini_enabled = 1;
+    host_options_load_ini();
+}
+
 void host_options_snapshot(void) {
     if (host_options_capturing_defaults) return;
     memcpy(host_flash_option_buf, &Option, sizeof(Option));

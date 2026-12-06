@@ -1236,6 +1236,27 @@ static void source_emit_float_conversion(BCCompiler * cs, uint8_t type) {
         bc_set_error(cs, "Expected numeric expression");
 }
 
+/* A call's arguments, from the '(' at open: just one (no ',' outside
+ * brackets and strings before its ')')? The VM's own STR$ and HEX$ take
+ * one; with more, the interpreter's do the work (the bridge below). */
+static int source_call_has_one_arg(const char * open) {
+    int depth = 0;
+    for (const char * q = open; *q; q++) {
+        if (*q == '"') {
+            q++;
+            while (*q && *q != '"') q++;
+            if (!*q) break;
+        } else if (*q == '(') {
+            depth++;
+        } else if (*q == ')') {
+            if (--depth == 0) return 1;
+        } else if (*q == ',' && depth == 1) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 static int source_expect_char(BCCompiler * cs, const char ** pp, char ch, const char * msg) {
     const char * p = *pp;
     source_skip_space(&p);
@@ -1592,6 +1613,42 @@ static uint8_t source_parse_primary(BCSourceFrontend * fe, BCCompiler * cs, cons
         }
     }
 
+    /* The other MM. names (MM.ERRNO, MM.ERRMSG$, MM.DEVICE$, MM.VER, ...):
+     * the interpreter's tokeniser turns each into ~(letter), its index in
+     * overlaid_functions, which fun_tilde answers. Call that through the
+     * bridge, so they are not taken for variables (always 0 or ""). */
+    if (strncasecmp(p, "MM.", 3) == 0) {
+        for (int i = 0; i < MMEND; i++) {
+            const char * q = p;
+            int tok_idx = -1;
+            uint8_t ret_type, bridge_op;
+            if (!source_keyword(&q, overlaid_functions[i])) continue;
+            for (int ti = 0; ti < TokenTableSize - 1; ti++) {
+                if (str_equal((const unsigned char *)"~(", tokentbl[ti].name)) {
+                    tok_idx = ti;
+                    break;
+                }
+            }
+            if (tok_idx < 0) break;
+            if (overlaid_functions[i][strlen(overlaid_functions[i]) - 1] == '$') {
+                ret_type = T_STR;
+                bridge_op = OP_BRIDGE_FUN_S;
+            } else if (i == MMVER || i == MMSUPPLY) {
+                ret_type = T_NBR;
+                bridge_op = OP_BRIDGE_FUN_F;
+            } else {
+                ret_type = T_INT;
+                bridge_op = OP_BRIDGE_FUN_I;
+            }
+            bc_emit_byte(cs, bridge_op);
+            bc_emit_u16(cs, (uint16_t)tok_idx);
+            bc_emit_u16(cs, 1);
+            bc_emit_byte(cs, (uint8_t)('A' + i));
+            *pp = q;
+            return ret_type;
+        }
+    }
+
     if (strncasecmp(p, "MM.INFO", 7) == 0) {
         const char * q = p + 7;
         source_skip_space(&q);
@@ -1824,7 +1881,8 @@ static uint8_t source_parse_primary(BCSourceFrontend * fe, BCCompiler * cs, cons
             return T_NBR;
         }
 
-        if (source_name_eq(name, name_len, "STR$") && *after_name == '(') {
+        if (source_name_eq(name, name_len, "STR$") && *after_name == '(' &&
+            source_call_has_one_arg(after_name)) {
             p = after_name + 1;
             uint8_t arg_type = source_parse_expression(fe, cs, &p);
             if (arg_type == T_STR) bc_set_error(cs, "STR$ requires a numeric argument");
@@ -1862,7 +1920,7 @@ static uint8_t source_parse_primary(BCSourceFrontend * fe, BCCompiler * cs, cons
         if ((source_name_eq(name, name_len, "HEX$") ||
              source_name_eq(name, name_len, "OCT$") ||
              source_name_eq(name, name_len, "BIN$")) &&
-            *after_name == '(') {
+            *after_name == '(' && source_call_has_one_arg(after_name)) {
             uint8_t op = source_name_eq(name, name_len, "HEX$") ? OP_STR_HEX : source_name_eq(name, name_len, "OCT$") ? OP_STR_OCT
                                                                                                                       : OP_STR_BIN;
             p = after_name + 1;

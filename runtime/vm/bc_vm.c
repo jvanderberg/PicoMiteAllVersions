@@ -33,6 +33,7 @@
 #endif
 
 extern jmp_buf ErrNext;
+extern bool port_terminal_handle_cls(void);
 extern int OptionErrorSkip;
 
 /* Zero-length MMBasic string for uninitialized string variables */
@@ -1067,6 +1068,9 @@ static void bc_vm_execute_syscall(BCVMState * vm, uint16_t sysid, uint8_t argc,
             arg.ctx = &scalar_ctx;
             arg.get_int = vm_cls_get_int;
         }
+        /* As the interpreter's cmd_cls: a serial-terminal port clears its
+         * terminal, and may say that is all there is to do. */
+        if (port_terminal_handle_cls()) return;
         bc_vm_require_display(vm);
         hal_gui_controls_hide_all();
         ops.ctx = vm;
@@ -2210,14 +2214,14 @@ op_mul_i: {
 
 op_idiv_i: {
     int64_t b = POP_I();
-    if (b == 0) bc_vm_error(vm, "Division by zero");
+    if (b == 0) bc_vm_error(vm, "Divide by zero");
     vm->stack[vm->sp].i /= b;
     DISPATCH();
 }
 
 op_mod_i: {
     int64_t b = POP_I();
-    if (b == 0) bc_vm_error(vm, "Division by zero");
+    if (b == 0) bc_vm_error(vm, "Divide by zero");
     vm->stack[vm->sp].i %= b;
     DISPATCH();
 }
@@ -2246,7 +2250,7 @@ op_mul_f: {
 
 op_div_f: {
     MMFLOAT b = POP_F();
-    if (b == 0.0) bc_vm_error(vm, "Division by zero");
+    if (b == 0.0) bc_vm_error(vm, "Divide by zero");
     vm->stack[vm->sp].f /= b;
     DISPATCH();
 }
@@ -2259,7 +2263,7 @@ op_pow_f: {
 
 op_mod_f: {
     MMFLOAT b = POP_F();
-    if (b == 0.0) bc_vm_error(vm, "Division by zero");
+    if (b == 0.0) bc_vm_error(vm, "Divide by zero");
     vm->stack[vm->sp].f = fmod(vm->stack[vm->sp].f, b);
     DISPATCH();
 }
@@ -4959,13 +4963,13 @@ op_fast_loop: {
         }
         case ROP_IDIV_I: {
             uint8_t d = *rpc++, a = *rpc++, b = *rpc++;
-            if (regs[b] == 0) bc_vm_error(vm, "Division by zero");
+            if (regs[b] == 0) bc_vm_error(vm, "Divide by zero");
             regs[d] = regs[a] / regs[b];
             break;
         }
         case ROP_MOD_I: {
             uint8_t d = *rpc++, a = *rpc++, b = *rpc++;
-            if (regs[b] == 0) bc_vm_error(vm, "Division by zero");
+            if (regs[b] == 0) bc_vm_error(vm, "Divide by zero");
             regs[d] = regs[a] % regs[b];
             break;
         }
@@ -5003,7 +5007,7 @@ op_fast_loop: {
             double fa, fb, fr;
             memcpy(&fa, &regs[a], 8);
             memcpy(&fb, &regs[b], 8);
-            if (fb == 0.0) bc_vm_error(vm, "Division by zero");
+            if (fb == 0.0) bc_vm_error(vm, "Divide by zero");
             fr = fa / fb;
             memcpy(&regs[d], &fr, 8);
             break;

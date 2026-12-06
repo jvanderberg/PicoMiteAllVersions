@@ -37,6 +37,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
 #include "port_config.h"
 #include "hal/hal_time.h"
 #include "hal/hal_keyboard.h"
+#include "hal/hal_display_accel.h"
 #include "hal/hal_display_merge.h"
 #include "hal/hal_vga_ops.h"
 #include "hal/hal_gui_controls.h"
@@ -669,6 +670,10 @@ void RestoreLine(int x1, int y1, int x2, int y2, char * buff) {
 
 void DrawLine(int x1, int y1, int x2, int y2, int w, int c) {
 
+    if (hal_display_accel_line(x1, y1, x2, y2, w, c)) {
+        if (Option.Refresh) Display_Refresh();
+        return;
+    }
     if (y1 == y2 && w > 0) {
         DrawRectangle(x1, y1, x2, y2 + w - 1, c); // horiz line
         if (Option.Refresh) Display_Refresh();
@@ -853,6 +858,10 @@ void DrawCircle(int x, int y, int radius, int w, int c, int fill, MMFLOAT aspect
     int A, B;
     int asp;
     MMFLOAT aspect2;
+    if (hal_display_accel_circle(x, y, radius, w, c, fill, aspect)) {
+        if (Option.Refresh) Display_Refresh();
+        return;
+    }
     if (w > 1) {
         if (fill >= 0) { // thick border with filled centre
             DrawCircle(x, y, radius, 0, c, c, aspect);
@@ -1086,6 +1095,7 @@ void CalcLine(int x1, int y1, int x2, int y2, short * xmin, short * xmax) {
 }
 
 void DrawTriangle(int x0, int y0, int x1, int y1, int x2, int y2, int c, int f) {
+    if (hal_display_accel_triangle(x0, y0, x1, y1, x2, y2, c, f)) return;
     if (x0 * (y1 - y2) + x1 * (y2 - y0) + x2 * (y0 - y1) == 0) { // points are co-linear i.e zero area
         if (y0 > y1) {
             swap(y0, y1);
@@ -2820,12 +2830,18 @@ static inline char getnextnibble(char ** fc, int reset) {
     if (!reset) available--;
     return out;
 }
+/* A row of 4-bit pixels to the display: through hal_display_accel when the
+ * display takes them itself. */
+static void frame_row(unsigned char * s, int xstart, int xend, int ystart, int yend, int odd) {
+    if (!hal_display_accel_copy_frame(s, xstart, xend, ystart, yend, odd))
+        copyframetoscreen(s, xstart, xend, ystart, yend, odd);
+}
 void docompressed(char * fc, int x1, int y1, int w, int h, int8_t blank) {
     /* On VGA WriteBuf is always backed by the tile buffer so the
      * direct-to-screen branch below is dead code there — the compiler
      * can still hoist it as unreachable. Non-VGA targets reach it
      * when the user hasn't set WriteBuf via FRAMEBUFFER WRITE. */
-    if (!WriteBuf) { //direct to screen
+    if (!WriteBuf || hal_display_accel_takes_frame_rows()) { //direct to screen
         if (blank == -1) {
             char tobuff[w / 2], *to;
             int ww = w;
@@ -2858,7 +2874,7 @@ void docompressed(char * fc, int x1, int y1, int w, int h, int8_t blank) {
                     } else
                         getnextnibble(&fc, 0);
                 }
-                if (ww > 0 && xx1 < HRes) copyframetoscreen((unsigned char *)tobuff, xx1, xx1 + ww - 1, y, y, 0);
+                if (ww > 0 && xx1 < HRes) frame_row((unsigned char *)tobuff, xx1, xx1 + ww - 1, y, y, 0);
             }
         } else {
             char tobuff[w / 2], *to;
@@ -2900,11 +2916,11 @@ void docompressed(char * fc, int x1, int y1, int w, int h, int8_t blank) {
                     if (xx + ww > HRes) {
                         ww = HRes - xx;
                     }
-                    if (xx >= 0 && ww > 0 && y >= 0 && y < VRes) copyframetoscreen((unsigned char *)tobuff, xx, xx + ww - 1, y, y, 0);
+                    if (xx >= 0 && ww > 0 && y >= 0 && y < VRes) frame_row((unsigned char *)tobuff, xx, xx + ww - 1, y, y, 0);
                     if (xx < 0 && xx + ww >= 0) {
                         char * t = tobuff - (xx / 2) - (xx & 1);
                         ww += xx;
-                        if (ww > 0) copyframetoscreen((unsigned char *)t, 0, ww - 1, y, y, xx & 1);
+                        if (ww > 0) frame_row((unsigned char *)t, 0, ww - 1, y, y, xx & 1);
                     }
                     if (x >= x1 + w) break;
                 }
@@ -2984,7 +3000,7 @@ void cmd_blitmemory(void) {
         /* Direct-to-screen uncompressed path — dead branch on VGA
          * (WriteBuf is always non-NULL there), handled at runtime by
          * the `if(!WriteBuf)` guard. */
-        if (!WriteBuf) {
+        if (!WriteBuf || hal_display_accel_takes_frame_rows()) {
             if (blank == -1) {
                 char * fc = from;
                 char tobuff[w / 2], *to;
@@ -3018,7 +3034,7 @@ void cmd_blitmemory(void) {
                         } else
                             getnextuncompressednibble(&fc, 0);
                     }
-                    if (ww > 0 && xx1 < HRes) copyframetoscreen((unsigned char *)tobuff, xx1, xx1 + ww - 1, y, y, 0);
+                    if (ww > 0 && xx1 < HRes) frame_row((unsigned char *)tobuff, xx1, xx1 + ww - 1, y, y, 0);
                 }
             } else {
                 char * fc = from;
@@ -3061,11 +3077,11 @@ void cmd_blitmemory(void) {
                         if (xx + ww > HRes) {
                             ww = HRes - xx;
                         }
-                        if (xx >= 0 && ww > 0 && y >= 0 && y < VRes) copyframetoscreen((unsigned char *)tobuff, xx, xx + ww - 1, y, y, 0);
+                        if (xx >= 0 && ww > 0 && y >= 0 && y < VRes) frame_row((unsigned char *)tobuff, xx, xx + ww - 1, y, y, 0);
                         if (xx < 0 && xx + ww >= 0) {
                             char * t = tobuff - (xx / 2) - (xx & 1);
                             ww += xx;
-                            if (ww > 0) copyframetoscreen((unsigned char *)t, 0, ww - 1, y, y, xx & 1);
+                            if (ww > 0) frame_row((unsigned char *)t, 0, ww - 1, y, y, xx & 1);
                         }
                         if (x >= x1 + w) break;
                     }
@@ -3152,28 +3168,36 @@ int blitother(void) {
         volatile unsigned char *s = NULL, *d = NULL;
         getargs(&p, 17, (unsigned char *)",");
         if (argc < 15) error("Syntax");
-        if (checkstring(argv[0], (unsigned char *)"L"))
+        char src_ch = 0, dst_ch = 0;
+        if (checkstring(argv[0], (unsigned char *)"L")) {
+            src_ch = 'L';
             s = LayerBuf;
-        else if (checkstring(argv[0], (unsigned char *)"F"))
+        } else if (checkstring(argv[0], (unsigned char *)"F")) {
+            src_ch = 'F';
             s = FrameBuf;
-        else if (checkstring(argv[0], (unsigned char *)"N"))
+        } else if (checkstring(argv[0], (unsigned char *)"N")) {
+            src_ch = 'N';
             s = hal_vga_ops_fb_n_target();
-        else if (hal_vga_ops_fb_t_supported() && checkstring(argv[0], (unsigned char *)"T"))
+        } else if (hal_vga_ops_fb_t_supported() && checkstring(argv[0], (unsigned char *)"T")) {
+            src_ch = 'T';
             s = hal_vga_ops_fb_t_target();
-        else
+        } else
             error("Syntax");
-        if (checkstring(argv[2], (unsigned char *)"L"))
+        if (checkstring(argv[2], (unsigned char *)"L")) {
+            dst_ch = 'L';
             d = LayerBuf;
-        else if (checkstring(argv[2], (unsigned char *)"F"))
+        } else if (checkstring(argv[2], (unsigned char *)"F")) {
+            dst_ch = 'F';
             d = FrameBuf;
-        else if (checkstring(argv[2], (unsigned char *)"N"))
+        } else if (checkstring(argv[2], (unsigned char *)"N")) {
+            dst_ch = 'N';
             d = hal_vga_ops_fb_n_target();
-        else if (hal_vga_ops_fb_t_supported() && checkstring(argv[2], (unsigned char *)"T"))
+        } else if (hal_vga_ops_fb_t_supported() && checkstring(argv[2], (unsigned char *)"T")) {
+            dst_ch = 'T';
             d = hal_vga_ops_fb_t_target();
-        else
+        } else
             error("Syntax");
-        if (s == d) error("Same framebuffer");
-        if (s == NULL && (void *)ReadBuffer == (void *)DisplayNotSet) error("Invalid on this display");
+        if (src_ch == dst_ch) error("Same framebuffer");
         x1 = (int)getinteger(argv[4]);
         y1 = (int)getinteger(argv[6]);
         x2 = (int)getinteger(argv[8]);
@@ -3181,6 +3205,12 @@ int blitother(void) {
         w = (int)getinteger(argv[12]);
         h = (int)getinteger(argv[14]);
         if (argc == 17) blank = getint(argv[16], -1, 15);
+        int accel_rc = hal_display_accel_blit_framebuffer(src_ch, dst_ch, x1, y1, x2, y2, w, h, blank);
+        if (accel_rc > 0) return 1;
+        if (accel_rc == HAL_DISPLAY_ACCEL_ERR_NO_FRAME) error("Frame buffer not created");
+        if (accel_rc == HAL_DISPLAY_ACCEL_ERR_NO_LAYER) error("Layer buffer not created");
+        if (s == d) error("Same framebuffer");
+        if (s == NULL && (void *)ReadBuffer == (void *)DisplayNotSet) error("Invalid on this display");
         volatile unsigned char c, *to, *from;
         if (d != NULL && s != NULL) {
             if (x1 == 0 && x2 == 0 && w == HRes && blank == -1) {
@@ -4116,6 +4146,7 @@ void ScrollBufferH(int pixels) {
     if (!pixels) return;
     volatile uint8_t *s, *d, *l, *ss, *dd;
     int y;
+    if (hal_display_accel_scroll_h(pixels, HRes, VRes)) return;
     if (HRes == 320 && !(pixels & 1)) {
         if (pixels > 0) {
             for (y = 0; y < VRes; y++) {
@@ -4162,6 +4193,16 @@ void ScrollBufferH(int pixels) {
 void ScrollBufferV(int lines, int blank) {
     uint8_t *s, *d;
     int y, yy;
+    if (lines != 0 && hal_display_accel_scroll_v(lines, HRes, VRes)) { /* the display moves its own pixels */
+        if (blank) {
+            int a = lines < 0 ? -lines : lines;
+            if (lines > 0)
+                DrawRectangle(0, VRes - a, HRes - 1, VRes - 1, gui_bcolour);
+            else
+                DrawRectangle(0, 0, HRes - 1, a - 1, gui_bcolour);
+        }
+        return;
+    }
     if (HRes == 320) {
         int n = (HRes >> 1);
         if (lines > 0) {
@@ -5231,6 +5272,7 @@ void cmd_blit(void) {
         if (y2 + h > VRes) h = VRes - y2;
         if (w < 1 || h < 1 || x1 < 0 || x1 + w > HRes || x2 < 0 || x2 + w > HRes || y1 < 0 || y1 + h > VRes || y2 < 0 || y2 + h > VRes) return;
         if (hal_vga_ops_handle_blit_move(x1, y1, x2, y2, w, h)) return;
+        if (hal_display_accel_blit_move(x1, y1, x2, y2, w, h)) return;
         /* Non-VGA BLIT COPY path: byte/nibble move when WriteBuf is a
          * 4-bit framebuffer (VIRTUAL / FRAMEBUFFER mode), otherwise
          * via ReadBLITBuffer / DrawBLITBuffer through the SPI-LCD

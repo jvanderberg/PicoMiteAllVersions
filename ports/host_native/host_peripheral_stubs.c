@@ -20,6 +20,7 @@
 #include "host_time.h"
 #include "SPI-LCD.h"
 #include "OptionCommands.h"
+#include "hal/hal_pwm.h"
 
 /* host_parse_pin_arg converts a GPn textual pin argument (or a raw pin
  * number) to the VM's internal pin index. Used by cmd_setpin / fun_pin. */
@@ -80,10 +81,92 @@ void cmd_option(void) {
     error("Option not supported on this port");
 }
 void cmd_out(void) {}
-void cmd_pin(void) {}
 void cmd_pio(void) {}
 void cmd_PIOline(void) {}
-void cmd_poke(void) {}
+static bool host_addr_in_range(uintptr_t a, const void * base, size_t len, size_t width) {
+    uintptr_t lo;
+    if (!base || width == 0 || len < width) return false;
+    lo = (uintptr_t)base;
+    return a >= lo && (a - lo) <= (len - width);
+}
+
+static bool host_addr_writable(uintptr_t a, size_t width) {
+    return host_addr_in_range(a, MMHeap, (size_t)heap_memory_size, width) ||
+           host_addr_in_range(a, g_vartbl, (size_t)MAXVARS * sizeof(struct s_vartbl), width);
+}
+
+static bool host_addr_readable(uintptr_t a, size_t width) {
+    extern const uint8_t * flash_target_contents;
+    extern const uint8_t * flash_progmemory;
+    if (host_addr_writable(a, width)) return true;
+    return host_addr_in_range(a, flash_target_contents, (size_t)MAXFLASHSLOTS * MAX_PROG_SIZE, width) ||
+           host_addr_in_range(a, flash_progmemory, (size_t)MAX_PROG_SIZE, width);
+}
+
+static uintptr_t poke_address(unsigned char * p, size_t width) {
+    uintptr_t a = (uintptr_t)getinteger(p);
+    if (!host_addr_writable(a, width)) error("Address");
+    return a;
+}
+
+static uintptr_t peek_address(unsigned char * p, size_t align, size_t width) {
+    uintptr_t a = (uintptr_t)getinteger(p) & ~(uintptr_t)(align - 1);
+    if (!host_addr_readable(a, width)) error("Address");
+    return a;
+}
+
+/* POKE BYTE / SHORT / WORD / INTEGER / FLOAT addr, value, and POKE VAR
+ * var, offset, byte: restricted to MMBasic-owned variable/heap storage so
+ * a bad address raises an MMBasic error instead of corrupting the host. */
+void cmd_poke(void) {
+    unsigned char * p;
+    uintptr_t a;
+    getargs(&cmdline, 5, (unsigned char *)",");
+    if ((p = checkstring(argv[0], (unsigned char *)"VAR"))) {
+        void * pp;
+        int64_t off;
+        uintptr_t target;
+        if (argc != 5) error("Argument count");
+        pp = findvar(p, V_FIND | V_EMPTY_OK | V_NOFIND_ERR);
+        if (g_vartbl[g_VarIndex].type & T_CONST) error("Cannot change a constant");
+        off = getinteger(argv[2]);
+        if (off < 0 || (uint64_t)off > SIZE_MAX) error("Number out of bounds");
+        target = (uintptr_t)pp + (size_t)off;
+        if (target < (uintptr_t)pp || !host_addr_writable(target, 1)) error("Address");
+        *(unsigned char *)target = (unsigned char)getinteger(argv[4]);
+        return;
+    }
+    if (argc != 3) error("Argument count");
+    if ((p = checkstring(argv[0], (unsigned char *)"BYTE"))) {
+        *(uint8_t *)poke_address(p, 1) = (uint8_t)getinteger(argv[2]);
+        return;
+    }
+    if ((p = checkstring(argv[0], (unsigned char *)"SHORT"))) {
+        a = poke_address(p, 2);
+        if (a % 2) error("Address not divisible by 2");
+        *(uint16_t *)a = (uint16_t)getinteger(argv[2]);
+        return;
+    }
+    if ((p = checkstring(argv[0], (unsigned char *)"WORD"))) {
+        a = poke_address(p, 4);
+        if (a % 4) error("Address not divisible by 4");
+        *(uint32_t *)a = (uint32_t)getinteger(argv[2]);
+        return;
+    }
+    if ((p = checkstring(argv[0], (unsigned char *)"INTEGER"))) {
+        a = poke_address(p, 8);
+        if (a % 8) error("Address not divisible by 8");
+        *(uint64_t *)a = (uint64_t)getinteger(argv[2]);
+        return;
+    }
+    if ((p = checkstring(argv[0], (unsigned char *)"FLOAT"))) {
+        a = poke_address(p, sizeof(MMFLOAT));
+        if (a % 8) error("Address not divisible by 8");
+        *(MMFLOAT *)a = getnumber(argv[2]);
+        return;
+    }
+    error("Syntax");
+}
 void cmd_port(void) {}
 void cmd_program(void) {}
 void cmd_pull(void) {}
@@ -171,24 +254,23 @@ void cmd_setpin(void) {
         mode = VM_PIN_MODE_SPI1TX;
     else if (checkstring(argv[2], (unsigned char *)"SPI1SCK"))
         mode = VM_PIN_MODE_SPI1SCK;
-#ifdef rp2350
-    else if (checkstring(argv[2], (unsigned char *)"PWM8A"))
+    /* Extra PWM slices exist only when the PWM HAL exposes them. */
+    else if (hal_pwm_channels() > 8 && checkstring(argv[2], (unsigned char *)"PWM8A"))
         mode = VM_PIN_MODE_PWM8A;
-    else if (checkstring(argv[2], (unsigned char *)"PWM8B"))
+    else if (hal_pwm_channels() > 8 && checkstring(argv[2], (unsigned char *)"PWM8B"))
         mode = VM_PIN_MODE_PWM8B;
-    else if (checkstring(argv[2], (unsigned char *)"PWM9A"))
+    else if (hal_pwm_channels() > 9 && checkstring(argv[2], (unsigned char *)"PWM9A"))
         mode = VM_PIN_MODE_PWM9A;
-    else if (checkstring(argv[2], (unsigned char *)"PWM9B"))
+    else if (hal_pwm_channels() > 9 && checkstring(argv[2], (unsigned char *)"PWM9B"))
         mode = VM_PIN_MODE_PWM9B;
-    else if (checkstring(argv[2], (unsigned char *)"PWM10A"))
+    else if (hal_pwm_channels() > 10 && checkstring(argv[2], (unsigned char *)"PWM10A"))
         mode = VM_PIN_MODE_PWM10A;
-    else if (checkstring(argv[2], (unsigned char *)"PWM10B"))
+    else if (hal_pwm_channels() > 10 && checkstring(argv[2], (unsigned char *)"PWM10B"))
         mode = VM_PIN_MODE_PWM10B;
-    else if (checkstring(argv[2], (unsigned char *)"PWM11A"))
+    else if (hal_pwm_channels() > 11 && checkstring(argv[2], (unsigned char *)"PWM11A"))
         mode = VM_PIN_MODE_PWM11A;
-    else if (checkstring(argv[2], (unsigned char *)"PWM11B"))
+    else if (hal_pwm_channels() > 11 && checkstring(argv[2], (unsigned char *)"PWM11B"))
         mode = VM_PIN_MODE_PWM11B;
-#endif
     else
         error("Unsupported SETPIN mode");
 
@@ -225,7 +307,13 @@ void cmd_xmodem(void) {}
  * fun_LGetStr / fun_LInstr / fun_LLen come from mm_misc_shared.c.
  * ======================================================================= */
 void fun_dev(void) {}
-void fun_device(void) {}
+/* MM.DEVICE$: the port's name (HAL_PORT_DEVICE_NAME). */
+void fun_device(void) {
+    sret = GetTempMemory(STRINGSIZE);
+    strcpy((char *)sret, HAL_PORT_DEVICE_NAME);
+    CtoM(sret);
+    targ = T_STR;
+}
 void fun_distance(void) {}
 void fun_ds18b20(void) {}
 void fun_GPS(void) {}
@@ -305,46 +393,53 @@ void fun_info(void) {
 
 /* Minimal PEEK on host — enough to support flash-slot inspection from
  * test programs (PEEK(BYTE addr) / PEEK(INT8 addr) / WORD / SHORT /
- * INTEGER / FLOAT). On device the full PEEK lives in MM_Misc.c with
- * peripheral-bus subkeys (PIO, ADC, etc.); none of those are reachable
- * on host, so we keep this surface narrow. */
+ * INTEGER / FLOAT), and VARADDR, which gives the address those read
+ * (and BLIT MEMORY draws from). On device the full PEEK lives in
+ * MM_Misc.c with peripheral-bus subkeys (PIO, ADC, etc.); none of those
+ * are reachable on host, so we keep this surface narrow. */
 void fun_peek(void) {
     unsigned char * p;
     getargs(&ep, 3, (unsigned char *)",");
+    if ((p = checkstring(argv[0], (unsigned char *)"VARADDR"))) {
+        if (argc != 1) error("Syntax");
+        iret = (int64_t)(uintptr_t)findvar(p, V_FIND | V_EMPTY_OK | V_NOFIND_ERR);
+        targ = T_INT;
+        return;
+    }
     if ((p = checkstring(argv[0], (unsigned char *)"INT8")) ||
         (p = checkstring(argv[0], (unsigned char *)"BYTE"))) {
         if (argc != 1) error("Syntax");
-        iret = *(unsigned char *)(uintptr_t)getinteger(p);
+        iret = *(unsigned char *)peek_address(p, 1, 1);
         targ = T_INT;
         return;
     }
     if ((p = checkstring(argv[0], (unsigned char *)"WORD"))) {
         if (argc != 1) error("Syntax");
-        iret = *(uint32_t *)((uintptr_t)getinteger(p) & ~(uintptr_t)3);
+        iret = *(uint32_t *)peek_address(p, 4, 4);
         targ = T_INT;
         return;
     }
     if ((p = checkstring(argv[0], (unsigned char *)"SHORT"))) {
         if (argc != 1) error("Syntax");
-        iret = *(uint16_t *)((uintptr_t)getinteger(p) & ~(uintptr_t)1);
+        iret = *(uint16_t *)peek_address(p, 2, 2);
         targ = T_INT;
         return;
     }
     if ((p = checkstring(argv[0], (unsigned char *)"INTEGER"))) {
         if (argc != 1) error("Syntax");
-        iret = *(uint64_t *)((uintptr_t)getinteger(p) & ~(uintptr_t)7);
+        iret = *(uint64_t *)peek_address(p, 8, 8);
         targ = T_INT;
         return;
     }
     if ((p = checkstring(argv[0], (unsigned char *)"FLOAT"))) {
         if (argc != 1) error("Syntax");
-        fret = *(MMFLOAT *)((uintptr_t)getinteger(p) & ~(uintptr_t)7);
+        fret = *(MMFLOAT *)peek_address(p, 8, sizeof(MMFLOAT));
         targ = T_NBR;
         return;
     }
     /* PEEK(addr) shorthand → byte read */
     if (argc == 1) {
-        iret = *(unsigned char *)(uintptr_t)getinteger(argv[0]);
+        iret = *(unsigned char *)peek_address(argv[0], 1, 1);
         targ = T_INT;
         return;
     }
@@ -521,13 +616,19 @@ char GPSdate[11] = {0};
 /* =========================================================================
  * Memory / regex / AES stubs
  * ======================================================================= */
+/* An address from the program (PEEK(VARADDR ...) / MM.INFO(FLASH ADDRESS)
+ * gives them). These return 32 bits, as on the device: on 64-bit hosts an
+ * address that doesn't fit, or any address outside MMBasic's own storage,
+ * is an error rather than a crash. */
 unsigned int GetPeekAddr(unsigned char * p) {
-    (void)p;
-    return 0;
+    uintptr_t a = (uintptr_t)getinteger(p);
+    if (a != (uintptr_t)(unsigned int)a || !host_addr_readable(a, 1)) error("Address");
+    return (unsigned int)a;
 }
 unsigned int GetPokeAddr(unsigned char * p) {
-    (void)p;
-    return 0;
+    uintptr_t a = (uintptr_t)getinteger(p);
+    if (a != (uintptr_t)(unsigned int)a || !host_addr_writable(a, 1)) error("Address");
+    return (unsigned int)a;
 }
 unsigned char * GetIntAddress(unsigned char * p) {
     if (isnamestart((uint8_t)*p)) {
@@ -709,10 +810,6 @@ void TM_EXTI_Handler_5(char * buf, uint32_t events) {
 int KeypadCheck(void) {
     return 0;
 }
-int codemap(int pin) {
-    (void)pin;
-    return 0;
-}
 int codecheck(unsigned char * line) {
     (void)line;
     return 0;
@@ -765,12 +862,6 @@ const struct Displays display_details[1] = {{.ref = 0, .name = {0}, .speed = 0, 
  * pulls in drivers/psram_heap/hal_psram_stub.c which provides no-op
  * bodies for hal_psram_save_settings / _restore_settings and the
  * cache_sync / nocache_alias entry points. */
-
-/* RP2350 chip-variant flag. On every device build PicoMite.c defines this
- * (true=RP2350A or RP2040, false=RP2350B); host has no chip so default to
- * the RP2040-equivalent value (true) — code paths that branch on this
- * pick the larger-pin-count behaviour, which is what RP2040 already used. */
-bool rp2350a = true;
 
 /* Per-port factory-default Option setup. Real implementations live in
  * ports/<board>/port_defaults.c; host doesn't pre-set hardware-tied pins

@@ -103,6 +103,18 @@ cd web && python3 serve.py
 
 Open http://localhost:8000.
 
+### RP2350 Linux
+
+A console program for [rp2350-native-linux](https://github.com/jvanderberg/rp2350-native-linux),
+with the pins through Linux's GPIO, PWM and ADC drivers, and graphics in an
+X window (the board's HDMI display, or another X server over `ssh -Y`):
+
+```
+cd ports/linux_rp2350 && ./build.sh
+```
+
+See [ports/linux_rp2350/README.md](ports/linux_rp2350/README.md).
+
 ### Pico hardware
 
 Install the [Pico SDK 2.1.1](https://github.com/raspberrypi/pico-sdk) and export `PICO_SDK_PATH`. Then:

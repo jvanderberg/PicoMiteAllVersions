@@ -48,6 +48,10 @@ int host_raw_mode_is_active(void) {
     return 0;
 }
 
+int host_input_is_raw(void) {
+    return 0;
+}
+
 int host_read_byte_nonblock(void) {
     /* stdin isn't set to nonblocking; return -1 to signal "nothing
      * ready" so MMInkey polls cooperate with its own waiters. */

@@ -175,6 +175,9 @@ STRICT_FILES=(
   core/mmbasic/OptionCommands.c # AUTOREFRESH display-capability gate routed
               # through port_display_manual_refresh_supported(); zero
               # target-macro, zero port-config ifdefs.
+  ports/host_native/host_peripheral_stubs.c # Shared across host_native,
+              # host_wasm, mmbasic_ansi, mmbasic_stdio, linux_rp2350; zero
+              # target-macro ifdefs and zero HAL_PORT_* runtime folds.
 )
 
 # Host-port WASM-clean scope: ports/host_native/*.c must not bleed
