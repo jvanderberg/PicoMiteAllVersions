@@ -128,9 +128,31 @@ physical pin numbers of the `pico_rp2350` layout.
 
 The device names are set in `port_config.h`.
 
+## Audio
+
+Audio goes to `/dev/sound`, the board's core-1 I2S synthesizer and mixer
+(32 kHz 16-bit stereo on PIO2 + DMA). `/dev/sound` is opened lazily on the
+first `PLAY` command and closed on `PLAY STOP`, `PLAY CLOSE`, or exit (including
+fatal signals).
+
+- `PLAY TONE` — stereo sine tones, finite or indefinite, pause/resume,
+  phase-continuous frequency updates, and completion interrupts.
+- `PLAY SOUND` and `PLAY NOTE` — four independent stereo slots mapped to
+  core 1's eight voices (`S`, `Q`, `T`, `W`, `P`, `N`) plus custom
+  wavetables (`U` via `PLAY LOAD SOUND`).
+- `PLAY WAV`, `PLAY MP3`, `PLAY FLAC`, and `PLAY MODFILE` — decoded in
+  MMBasic and streamed through `/dev/sound`'s resampling PCM ring buffer
+  (MOD files are capped at 1 MB for ATRANS memory).
+- `PLAY VOLUME left, right` — scales MMBasic's voices and streams without
+  overwriting the board's master mixer volume.
+
+If I2S is not enabled in the board's boot setup (no `/dev/sound`), `PLAY TONE`
+and `PLAY SOUND` degrade silently so games still run, while file playback
+reports "Cannot play file".
+
 ## What doesn't work yet
 
-- I2C, SPI, serial ports, interrupts on pins, and audio.
+- I2C, SPI, serial ports, and interrupts on pins.
 - The mouse, and `KEYDOWN` (keys come as characters, as from a terminal).
 - `PEEK(VARADDR ...)` under the bytecode VM, so a program that builds
   `BLIT MEMORY` data with `POKE` needs `--interp`.
@@ -139,6 +161,8 @@ The device names are set in `port_config.h`.
 
 - `linux_main.c` — the entry point: the console, `QUIT`, and running a
   program or the prompt.
+- `linux_audio.c` / `rp2350_sound.h` — `hal_audio_control.h` and
+  `hal_audio_stream.h` over `/dev/sound`.
 - `linux_display.c` — the port's `host_fb.h` bridge to
   `drivers/x11_display/`, console mirroring, and X keysym translation.
 - `linux_terminal.c` — the terminal's size, and releasing the pins on exit

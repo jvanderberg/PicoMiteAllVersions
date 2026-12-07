@@ -56,6 +56,7 @@
 #define HAL_PORT_LINUX_ADC_TEMP_CHANNEL 8
 #define HAL_PORT_LINUX_PWMCHIP "/sys/class/pwm/pwmchip0"
 #define HAL_PORT_LINUX_PWM_CHANNEL(gpio) (gpio)
+#define HAL_PORT_LINUX_SOUND_DEV "/dev/sound"
 
 /* No supply-rail ADC (GP29 is the Wi-Fi clock): slot 0, the NULL row, so
  * MM.SUPPLY reports -1. */

@@ -24,6 +24,7 @@
 #include "Hardware_Includes.h"
 #include "hal/hal_pwm.h"
 #include "vm_sys_pin.h"
+#include "linux_audio.h"
 #include "linux_gpio.h"
 #include "linux_pwm.h"
 #include "linux_io.h"
@@ -78,10 +79,12 @@ void linux_io_init(void) {
 }
 
 void linux_io_shutdown(void) {
+    linux_audio_shutdown();
     release_hardware();
 }
 
 void linux_io_emergency_shutdown(void) {
+    linux_audio_emergency_shutdown();
     linux_pwm_emergency_stop();
     linux_gpio_emergency_release();
 }
