@@ -200,8 +200,9 @@ int port_keyboard_option_setter(unsigned char * cmdline) {
 #include "pico/bootrom.h"
 #include "pico/stdio_usb.h"
 #include "pico/stdio_usb/reset_interface.h"
+#include "pico/usb_reset_config.h"
 void MIPS16 cmd_update(void) {
     uint gpio_mask = 0u;
-    reset_usb_boot(gpio_mask, PICO_STDIO_USB_RESET_BOOTSEL_INTERFACE_DISABLE_MASK);
+    reset_usb_boot(gpio_mask, PICO_USB_RESET_BOOTSEL_INTERFACE_DISABLE_MASK);
 }
 #endif

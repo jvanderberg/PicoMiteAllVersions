@@ -83,5 +83,5 @@ else()
 endif()
 
 if (SDBOOT STREQUAL "true" AND COMPILE STREQUAL "PICORP2350")
-    pico_set_linker_script(PicoMite ${CMAKE_SOURCE_DIR}/cmake/linker/memmap_default_rp2350.ld)
+    set(PICOMITE_SD_BOOTLOADER_LAYOUT ON)
 endif()

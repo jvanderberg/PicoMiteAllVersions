@@ -53,10 +53,9 @@ jobs:
               cmake ninja-build python3 build-essential
       - name: Fetch pinned Pico SDK
         # Version from tools/pico_sdk_version.txt; same stock checkout as local builds.
-        run: tools/setup_pico_sdk.sh "${{ github.workspace }}/pico-sdk"
+        run: tools/setup_pico_sdk.sh
       - name: Run buildall.sh
         env:
-          PICO_SDK_PATH: ${{ github.workspace }}/pico-sdk
           SKIP_HAL_PURITY: '1'
         run: ./buildall.sh
 

@@ -635,7 +635,7 @@ Direct `-DPORT` invocation (preferred for new single-board ports):
 
 ```bash
 mkdir build_mymite && cd build_mymite
-cmake -DPORT=mymite -DPICO_SDK_PATH="$HOME/pico/pico-sdk" ..
+cmake -DPORT=mymite ..        # uses the pinned Pico SDK (cmake/pico_sdk_pin.cmake)
 make -j8
 ```
 

@@ -64,7 +64,7 @@ jobs:
 
       - name: Fetch pinned Pico SDK
         # Version from tools/pico_sdk_version.txt; same stock checkout as local builds.
-        run: tools/setup_pico_sdk.sh "${{ github.workspace }}/pico-sdk"
+        run: tools/setup_pico_sdk.sh
 
       - name: Set up emscripten
         uses: mymindstorm/setup-emsdk@v14
@@ -73,6 +73,4 @@ jobs:
           actions-cache-folder: emsdk-cache
 
       - name: Run full validation
-        env:
-          PICO_SDK_PATH: ${{ github.workspace }}/pico-sdk
         run: ./tools/validate_all.sh

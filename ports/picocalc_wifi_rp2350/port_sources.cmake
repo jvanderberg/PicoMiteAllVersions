@@ -114,5 +114,5 @@ pico_set_float_implementation(PicoMite pico_dcp)
 
 
 if (SDBOOT STREQUAL "true")
-    pico_set_linker_script(PicoMite ${CMAKE_SOURCE_DIR}/cmake/linker/memmap_default_rp2350.ld)
+    set(PICOMITE_SD_BOOTLOADER_LAYOUT ON)
 endif()

@@ -18,8 +18,9 @@
 #                                        $PICOMITE_PICO_SDK_DIR, else
 #                                        ${XDG_CACHE_HOME:-~/.cache}/picomite/pico-sdk-<version>.
 #
-# buildall.sh and build_picocalc_firmware.sh use the default path when
-# PICO_SDK_PATH is unset and run --check on whichever SDK they build with.
+# cmake/pico_sdk_pin.cmake calls this at configure time: it fetches the
+# default checkout if it is missing and runs --check on whichever SDK the
+# build uses.
 
 set -euo pipefail
 
@@ -69,8 +70,8 @@ check() {
 }
 
 fix_hint() {
-    echo "Run tools/setup_pico_sdk.sh to fetch the pinned SDK, then build with" >&2
-    echo "PICO_SDK_PATH unset (or set to the path it prints)." >&2
+    echo "Build without -DPICO_SDK_PATH and PICOMITE_PICO_SDK_DIR to use the pinned" >&2
+    echo "checkout (CMake fetches it), or point them at a clone made by this script." >&2
 }
 
 case "${1:-}" in
@@ -87,7 +88,7 @@ case "${1:-}" in
         exit 0
         ;;
     -h | --help)
-        sed -n '3,22p' "$0" | sed 's/^# \{0,1\}//'
+        sed -n '3,23p' "$0" | sed 's/^# \{0,1\}//'
         exit 0
         ;;
 esac

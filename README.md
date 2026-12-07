@@ -105,7 +105,7 @@ Open http://localhost:8000.
 
 ### Pico hardware
 
-Device builds use one stock [Pico SDK](https://github.com/raspberrypi/pico-sdk) version, pinned in `tools/pico_sdk_version.txt`. `tools/setup_pico_sdk.sh` fetches it (CI does the same), and `buildall.sh` uses it when `PICO_SDK_PATH` is unset. Then:
+Install `cmake` and `arm-none-eabi-gcc`. Device builds use one stock [Pico SDK](https://github.com/raspberrypi/pico-sdk) version, pinned in `tools/pico_sdk_version.txt`, plus the matching picotool. The first configure fetches both into `~/.cache/picomite/`, and a `PICO_SDK_PATH` environment variable is ignored. Then:
 
 ```
 ./buildall.sh

@@ -36,17 +36,6 @@ if ((${#missing_tools[@]})); then
     exit 127
 fi
 
-# Pico SDK: the stock version pinned in tools/pico_sdk_version.txt. With
-# PICO_SDK_PATH unset, use the checkout tools/setup_pico_sdk.sh makes.
-if [ -z "${PICO_SDK_PATH:-}" ]; then
-    PICO_SDK_PATH="$("$root/tools/setup_pico_sdk.sh" --default-path)"
-fi
-if ! "$root/tools/setup_pico_sdk.sh" --check "$PICO_SDK_PATH"; then
-    exit 1
-fi
-export PICO_SDK_PATH
-printf 'Pico SDK: %s\n' "$PICO_SDK_PATH"
-
 # HAL purity gate — runs first so source-level regressions fail fast before the
 # ~10-minute 12-target build loop burns cycles. Skip with SKIP_HAL_PURITY=1.
 if [ "${SKIP_HAL_PURITY:-0}" != "1" ]; then
