@@ -35,6 +35,7 @@ int isatty(int fd);
 
 #include "host_fs.h"
 #include "host_terminal.h"
+#include "linux_audio.h"
 #include "linux_display.h"
 #include "linux_io.h"
 #include "linux_terminal.h"
@@ -128,6 +129,7 @@ static void follow_terminal_size(int force) {
 
 static void poll_hook(void) {
     follow_terminal_size(0);
+    linux_audio_service();
 }
 
 static void memory_backing_init(void) {

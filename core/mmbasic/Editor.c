@@ -1317,7 +1317,7 @@ int EditCompStr(char * p, char * tkn) {
 // so it must be fed all chars from the start of the line
 void SetColour(unsigned char * p, int DoVT100) {
     int i;
-    unsigned char ** pp;
+    const char * const * pp;
     static int intext = false;
     static int incomment = false;
     static int inkeyword = false;
@@ -1329,7 +1329,7 @@ void SetColour(unsigned char * p, int DoVT100) {
 
     // this is a list of keywords that can come after the OPTION and GUI commands
     // the list must be terminated with a NULL
-    char * twokeywordtbl[] = {
+    static const char * const twokeywordtbl[] = {
         "BASE", "EXPLICIT", "DEFAULT", "BREAK", "AUTORUN", "BAUDRATE", "DISPLAY",
         /* GUI sub-keywords are recognized by the syntax highlighter on
          * every port; the runtime errors with "Not supported on this
@@ -1341,7 +1341,7 @@ void SetColour(unsigned char * p, int DoVT100) {
 
     // this is a list of common keywords that should be highlighted as such
     // the list must be terminated with a NULL
-    char * specialkeywords[] = {
+    static const char * const specialkeywords[] = {
         "SELECT", "INTEGER", "FLOAT", "STRING", "DISPLAY", "SDCARD", "OUTPUT", "APPEND", "WRITE", "SLAVE", "TARGET", "PROGRAM",
         //        ".PROGRAM", ".END PROGRAM", ".SIDE", ".LABEL" , ".LINE",".WRAP", ".WRAP TARGET",
         NULL};
@@ -1475,7 +1475,7 @@ void SetColour(unsigned char * p, int DoVT100) {
 
         // check for the second keyword in two keyword commands
         if (p == twokeyword) {
-            for (pp = (unsigned char **)twokeywordtbl; *pp; pp++)
+            for (pp = twokeywordtbl; *pp; pp++)
                 if (EditCompStr((char *)p, (char *)*pp)) break;
             if (*pp) {
                 gui_fcolour = GUI_C_KEYWORD;
@@ -1487,7 +1487,7 @@ void SetColour(unsigned char * p, int DoVT100) {
         if (p >= twokeyword) twokeyword = NULL;
 
         // check for a range of common keywords
-        for (pp = (unsigned char **)specialkeywords; *pp; pp++)
+        for (pp = specialkeywords; *pp; pp++)
             if (EditCompStr((char *)p, (char *)*pp)) break;
         if (*pp) {
             gui_fcolour = GUI_C_KEYWORD;
