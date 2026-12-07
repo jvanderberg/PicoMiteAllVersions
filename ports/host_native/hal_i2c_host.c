@@ -72,3 +72,7 @@ int hal_i2c_slave_send(int bus, const uint8_t * buf, size_t len) {
 void hal_i2c_slave_disable(int bus) {
     (void)bus;
 }
+
+void hal_i2c_slave_status_clear(volatile unsigned int * status, unsigned int bit) {
+    *status &= ~bit; /* no slave interrupt handler on this port */
+}

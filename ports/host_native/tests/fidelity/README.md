@@ -1,7 +1,7 @@
 # Interpreter/VM fidelity corpus
 
 Acceptance tests for `docs/compiler-update-plan.md`. Each file targets one
-gap, C1–C16 from the plan or V1–V9 from `docs/upstream-trueup/survey.md` §2.3,
+gap, C1–C19 from the plan or V1–V9 from `docs/upstream-trueup/survey.md` §2.3,
 and runs in compare mode: both engines must succeed, print the same output
 and pass the BASIC assertions in the file.
 

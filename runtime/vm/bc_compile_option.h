@@ -20,4 +20,9 @@ void bc_compile_status(char * out, size_t len);
 /* MM.INFO handler: returns 1 and sets sret/targ when `ep` is COMPILE. */
 int bc_compile_mminfo(unsigned char * ep);
 
+/* While the VM runs the program in ProgMemory (RUN, bare FRUN): the start
+ * of the program line it is executing, so error() reports that line as the
+ * interpreter would. NULL otherwise. */
+unsigned char * bc_vm_error_line_ptr(void);
+
 #endif

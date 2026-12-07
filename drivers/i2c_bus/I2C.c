@@ -98,22 +98,22 @@ bool noRTC = false, noI2C = false;
  * port fires the same BASIC slave interrupts. */
 int i2c_slave_interrupt_pending(unsigned char ** intaddr) {
     if (I2C_Status & I2C_Status_Slave_Receive_Rdy) {
-        I2C_Status &= ~I2C_Status_Slave_Receive_Rdy;
+        hal_i2c_slave_status_clear(&I2C_Status, I2C_Status_Slave_Receive_Rdy);
         *intaddr = (unsigned char *)I2C_Slave_Receive_IntLine;
         return 1;
     }
     if (I2C_Status & I2C_Status_Slave_Send_Rdy) {
-        I2C_Status &= ~I2C_Status_Slave_Send_Rdy;
+        hal_i2c_slave_status_clear(&I2C_Status, I2C_Status_Slave_Send_Rdy);
         *intaddr = (unsigned char *)I2C_Slave_Send_IntLine;
         return 1;
     }
     if (I2C2_Status & I2C_Status_Slave_Receive_Rdy) {
-        I2C2_Status &= ~I2C_Status_Slave_Receive_Rdy;
+        hal_i2c_slave_status_clear(&I2C2_Status, I2C_Status_Slave_Receive_Rdy);
         *intaddr = (unsigned char *)I2C2_Slave_Receive_IntLine;
         return 1;
     }
     if (I2C2_Status & I2C_Status_Slave_Send_Rdy) {
-        I2C2_Status &= ~I2C_Status_Slave_Send_Rdy;
+        hal_i2c_slave_status_clear(&I2C2_Status, I2C_Status_Slave_Send_Rdy);
         *intaddr = (unsigned char *)I2C2_Slave_Send_IntLine;
         return 1;
     }

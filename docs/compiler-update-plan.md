@@ -63,6 +63,9 @@ Confirmed gaps, in addition to survey §2.3 (V1–V9):
 | C14 | The line map takes one entry per code line and is a fixed table: 1024 entries on RP2350, ESP32-S3, pc386 and every host build, 512 on RP2040 and the CYD. A program with more code lines doesn't compile. Upstream's anchor `solar_eclipse.bas` stops at line 1994 with "Too many line map entries". | `bc_compiler_core.c:464`, `ports/bc_tables_*.h` |
 | C15 | `LENGTH` on a string scalar (`DIM s$ LENGTH 3`) is not enforced: the VM stores longer strings where the interpreter raises "String too long". Every VM path that writes a string variable needs the check (assignment, INPUT, READ, by-ref parameters, MID$, INC, SWAP). | `bc_vm.c`, `bc_source.c` |
 | C16 | `LOCAL … LENGTH n` (arrays and scalars) does not compile. | `bc_source.c` (`source_compile_local`) |
+| C17 | VM runtime errors use their own wording: "Division by zero" (interpreter: "Divide by zero"), "Array index out of bounds" ("Index out of bounds"; a negative index is "Dimensions", a wrong subscript count "Array dimensions"), "SQR of negative number" / "LOG of non-positive number" ("Negative argument"; `LOG(0)` is "Divide by zero"), "RETURN without GOSUB" ("Nothing to return to"), "STRING$ count out of range" ("300 is invalid (valid is 0 to 255)"), "Call stack overflow" ("Too many nested SUB/FUN", reported on the SUB line). | `bc_vm.c`, `vm_sys_*.c` |
+| C18 | The VM skips argument range checks the interpreter makes: `MID$` start 0 or negative length, `LEFT$`/`RIGHT$` negative count, `CHR$(300)`, `FIELD$` index 0, `CINT` overflow ("Number too large"), too many arguments to a FUNCTION ("Argument list"). | `bc_vm.c`, `bc_source.c` |
+| C19 | Errors that behave differently: READ of a string into a number ("Expected a number", reported on the DATA line); `FOR … STEP 0` (the VM raises an error, the interpreter loops). | `bc_vm.c` |
 
 Constraints:
 - **RP2040 compile tables:** 16 KB code, 128 slots, 32 SUBs (`ports/bc_tables_rp2040.h`), against a 128 KB heap. FRUN together with FASTGFX already doesn't fit.
@@ -105,8 +108,8 @@ Nothing else can be judged without these.
 - [x] **Fidelity corpus** `ports/host_native/tests/fidelity/`, run by
   `run_fidelity_tests.sh` and gated in `validate_all.sh`. Each test carries
   `GAP:` / `STATUS: open|fixed` / `FIX:` headers; the runner fails when a
-  fixed test fails or an open test passes. 19 tests cover C1–C3, C5–C9, C11,
-  C15, C16 and V1, V3–V9 (V2 inside C6). The corpus README explains why C4, C10, C12
+  fixed test fails or an open test passes. 22 tests cover C1–C3, C5–C9, C11,
+  C15–C19 and V1, V3–V9 (V2 inside C6). The corpus README explains why C4, C10, C12
   and C13 have no test yet.
 - [x] **Benchmark harness** `ports/host_native/run_benchmarks.sh` over
   upstream's kernels, vendored unchanged in `demos/bench/upstream/`, and our
@@ -155,9 +158,9 @@ interpreter bugs are VM bugs too. This phase is `upstream-trueup-plan.md` T1
 (memory safety, M1–M17) and the interpreter half of T2 (W1–W18), plus three
 more upstream fixes found in this pass:
 
-- [ ] `CountLines` uses `p[0]` where it should use `p[1]` (`MMBasic.c:2419`). Upstream `1a999a3`.
-- [ ] The IRETURN stub `static char rti[2]` has no room for its terminator (`MM_Misc.c:2735`). Upstream `fc1ca32`.
-- [ ] The I2C slave ready bits are cleared with a non-atomic `&= ~` (`drivers/i2c_bus/I2C.c:101-116`) while interrupt handlers set them. Upstream `0227df6`.
+- [x] `CountLines` uses `p[0]` where it should use `p[1]` (`MMBasic.c:2419`). Upstream `1a999a3`. Test `t270_error_line_after_label` (a one-letter label put errors on the wrong line).
+- [x] The IRETURN stub `static char rti[2]` has no room for its terminator (`MM_Misc.c:2735`). Upstream `fc1ca32`. The shared-runtime ports' `[3]` stubs are `[4]` too.
+- [x] The I2C slave ready bits are cleared with a non-atomic `&= ~` (`drivers/i2c_bus/I2C.c:101-116`) while interrupt handlers set them. Upstream `0227df6`. `hal_i2c_slave_status_clear()`: interrupts masked on RP, atomic read-modify-writes on both sides on the dual-core ESP32-S3.
 
 Exit: survey §2.1 and §2.2 have no open rows.
 
@@ -203,10 +206,11 @@ Independent of fallback, and shippable on its own.
 - [ ] **Bridge state flow:** local strings get their own storage (C2); by-ref parameters go through `local_ref_val` (C3); local arrays sync back and rebind (C4).
 - [ ] **Typed bridged functions:** type multi-type functions (`Eval(`, `MM.Info(`) by context (C8). Support all `MM.INFO(` forms by bridging (V7) and `STR$(x, m, n)` (V8).
 - [ ] **TRACE** prints line numbers in the VM (C9).
+- [ ] **Runtime errors as the interpreter raises them:** the interpreter's wording (C17), its argument range checks (C18), and READ / `STEP 0` behaviour (C19). LENGTH on string scalars (C15) and `LOCAL … LENGTH` (C16).
 - [ ] **Remaining VM rows from the true-up survey:** whole-array copy (V3), `DO UNTIL` (V4, interpreter side), MIN/MAX on long lines (V6), the `INT` range error matching the interpreter (W13), `Choice`, `MM.END` and assignment on the first `=` (W5, W7, W8) where the VM shares the bug.
 - [ ] **Audit and test the rest:** CHAIN (today it would act on the bridge's copy of the program), RUN inside a program, `CONTINUE` after Ctrl-C, `MM.STARTUP`, `END` inside nested calls.
 
-Exit: every Phase 0 fidelity test for C1–C11 and V1–V9 passes in compare mode.
+Exit: every fidelity test for C1–C19 and V1–V9 passes in compare mode.
 
 ## Phase 4 — Bridge on shared storage
 
@@ -259,6 +263,11 @@ The new leg exposed VM bugs, fixed with this phase:
 - VM arrays ignored `OPTION BASE`; indexing, DIM sizing, bridge adoption and the `'!FAST` register loop now honour it (`t266`, `t267`).
 - VM trig ignored `OPTION ANGLE`, used `asin`/`acos` without the range check, and computed `ATAN2` in double. The interpreter's functions became shared cores (`mm_sin`, `mm_cos`, `mm_tan`, `mm_atn`, `mm_atan2`, `mm_asin`, `mm_acos` in `Functions.c`) that both engines call (`t268`). This also stops `SIN`/`COS`/`TAN` evaluating their argument twice in degrees mode.
 - `MM.INFO(COMPILE)` compiles; the other non-numeric `MM.INFO` keys are still V7.
+- A runtime error in a program the VM runs is reported as the interpreter
+  reports it: `[n] statement` from the program in memory, then `Error : …`,
+  with no `[VM line n]` tag or VM state dump (`bc_vm_error_line_ptr()`).
+  The compare harness's `EXPECT_ERROR_LINE:` header checks the line in the
+  interpreter and compiled-RUN legs. The messages themselves are C17–C19.
 
 ## Phase 7 — SHADOW on device
 

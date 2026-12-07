@@ -52,7 +52,7 @@ extern volatile int esp32_console_display_rendering;
 static int s_save_option_error_skip;
 static char s_save_error_message[MAXERRMSG];
 static int s_save_errno;
-static char s_interrupt_return_token[3];
+static char s_interrupt_return_token[4]; /* the IRETURN token, then zeros: the statement ends in this array */
 static int s_network_service_active;
 static int64_t s_next_gui_tick_us;
 static int s_gui_service_active;

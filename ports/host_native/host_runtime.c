@@ -65,7 +65,7 @@ static char host_screenshot_path[1024] = {0};
 static int host_save_option_error_skip = 0;
 static char host_save_error_message[MAXERRMSG] = {0};
 static int host_save_errno = 0;
-static char host_interrupt_return_token[3] = {0};
+static char host_interrupt_return_token[4] = {0}; /* the IRETURN token, then zeros: the statement ends in this array */
 /* Scripted-key state (host_key_script / host_config_key_*) moved to
  * host_keys.c; see host_keys.h for the consume/peek API. */
 /* FastGFX state and cmd_framebuffer/cmd_fastgfx live in host_fastgfx.c. */

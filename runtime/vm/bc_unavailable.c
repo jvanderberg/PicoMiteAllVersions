@@ -38,6 +38,10 @@ int bc_compile_mminfo(unsigned char * ep) {
     return 1;
 }
 
+unsigned char * bc_vm_error_line_ptr(void) {
+    return NULL;
+}
+
 int bc_run_source_string(const char * source, const char * source_name) {
     (void)source;
     (void)source_name;

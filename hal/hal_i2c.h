@@ -89,6 +89,10 @@ int hal_i2c_slave_send(int bus, const uint8_t * buf, size_t len);
  * bus that is not enabled as a slave (no-op). */
 void hal_i2c_slave_disable(int bus);
 
+/* Clear `bit` in a slave status word that the slave interrupt handler also
+ * sets. The clear must not lose a bit the handler sets at the same time. */
+void hal_i2c_slave_status_clear(volatile unsigned int * status, unsigned int bit);
+
 #ifdef __cplusplus
 }
 #endif

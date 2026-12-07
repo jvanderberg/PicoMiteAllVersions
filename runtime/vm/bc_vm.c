@@ -16,6 +16,7 @@
 #include "bytecode.h"
 #include "bc_alloc.h"
 #include "Functions.h" /* mm_sin and the other shared trig cores */
+#include "bc_compile_option.h"
 #include "hal/hal_time.h"
 #include "hal/hal_gui_controls.h"
 #include "hal/hal_random.h"
@@ -422,6 +423,10 @@ void bc_vm_error(BCVMState * vm, const char * msg, ...) {
     va_start(ap, msg);
     vsnprintf(buf, sizeof(buf), msg, ap);
     va_end(ap);
+
+    /* Running the program in ProgMemory: error() reports the line the
+     * way the interpreter does. */
+    if (bc_vm_error_line_ptr()) error("$", buf);
 
     /* Skipped errors are normal control flow for ON ERROR SKIP/IGNORE. */
     if (!OptionErrorSkip) bc_dump_vm_state(vm);

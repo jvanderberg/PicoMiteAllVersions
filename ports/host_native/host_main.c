@@ -176,6 +176,25 @@ static int source_expect_both_error(const char * src, char * substr_out, int cap
     return 1;
 }
 
+/*
+ * With EXPECT_BOTH_ERROR, a test may also pin the program line the error is
+ * reported on:
+ *   ' EXPECT_ERROR_LINE: <n>
+ * The interpreter's and the compiled RUN's output must then show the
+ * failing statement as "[n] " (FRUN "file" has no program in memory to
+ * quote).
+ * Returns 1 and writes that marker when the header is present.
+ */
+static int source_expect_error_line(const char * src, char * marker_out, int cap) {
+    marker_out[0] = '\0';
+    const char * m = strstr(src, "EXPECT_ERROR_LINE:");
+    if (!m) return 0;
+    long line = strtol(m + strlen("EXPECT_ERROR_LINE:"), NULL, 10);
+    if (line <= 0) return 0;
+    snprintf(marker_out, cap, "[%ld] ", line);
+    return 1;
+}
+
 static int parse_pixel_assert(const char * spec, PixelAssert * out) {
     char * end;
     long x = strtol(spec, &end, 10);
@@ -996,7 +1015,11 @@ int main(int argc, char ** argv) {
                             (strstr(interp_output, expect_substr) != NULL &&
                              strstr(vm_output, expect_substr) != NULL &&
                              strstr(compiled_output, expect_substr) != NULL);
-            if (both_err && substr_ok) {
+            char line_marker[32];
+            int line_ok = !source_expect_error_line(source_text, line_marker, sizeof(line_marker)) ||
+                          (strstr(interp_output, line_marker) != NULL &&
+                           strstr(compiled_output, line_marker) != NULL);
+            if (both_err && substr_ok && line_ok) {
                 printf("Both engines rejected as expected: MATCH\n");
                 free(source_text);
                 free_framebuffer_snapshot(&interp_frame);

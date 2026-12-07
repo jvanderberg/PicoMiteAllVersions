@@ -2703,7 +2703,7 @@ Tick Interrupts (1 to 4 in that order)
 int checkdetailinterrupts(void) {
     int i, v;
     char * intaddr;
-    static char rti[2];
+    static char rti[4]; // the IRETURN token, then zeros: the statement has to end in this array
     intaddr = (char *)mmbasic_runtime_pid_interrupt_pending();
     if (intaddr) goto GotAnInterrupt;
 

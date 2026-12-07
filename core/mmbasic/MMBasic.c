@@ -43,6 +43,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
 #include "hal/hal_vm_framebuffer.h"
 #include "Draw.h"
 #include "port_config.h"
+#include "bc_compile_option.h" /* bc_vm_error_line_ptr */
 
 // this is the command table that defines the various tokens for commands in the source code
 // most of them are listed in the .h files so you should not add your own here but instead add
@@ -2420,7 +2421,7 @@ int MIPS16 CountLines(unsigned char * target) {
         }
 
         if (*p == T_LABEL) {
-            p += p[0] + 2; // still looking! skip over the label
+            p += p[1] + 2; // still looking! skip over the label (p[1] is its length)
             continue;
         }
 
@@ -3313,6 +3314,16 @@ void MIPS16 error(char * msg, ...) {
         if (CurrentX != 0) MMPrintString("\r\n"); // error message should be on a new line
     }
     if (MMCharPos > 1) MMPrintString("\r\n");
+    extern int bc_bridge_last_vm_line;
+    extern char bc_bridge_last_stmt[80];
+    {
+        /* A program running on the VM: report the program line it is on. */
+        unsigned char * vm_line = bc_vm_error_line_ptr();
+        if (vm_line) {
+            CurrentLinePtr = vm_line;
+            bc_bridge_last_vm_line = 0;
+        }
+    }
     int line_num = -2;
     if (CurrentLinePtr) {
         tp = p = (char *)ProgMemory;
@@ -3364,8 +3375,6 @@ void MIPS16 error(char * msg, ...) {
     // Print the error message.  Prepend the VM source-line tag when the
     // error was raised inside a bridged-from-FRUN command — CurrentLinePtr
     // points into the bridge buffer and isn't meaningful by itself.
-    extern int bc_bridge_last_vm_line;
-    extern char bc_bridge_last_stmt[80];
     if (bc_bridge_last_vm_line > 0) {
         sprintf(tstr, "Error (FRUN line %d in `%s`) : %s\r\n",
                 bc_bridge_last_vm_line,

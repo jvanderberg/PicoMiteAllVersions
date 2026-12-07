@@ -139,10 +139,10 @@ static void IRAM_ATTR hal_i2c_slave_isr(void * arg) {
          * carried data (a master read also completes with rx_trans_len 0). */
         if (b->rx_trans_len > 0) {
             b->rx_trans_len = 0;
-            if (bus == 0)
-                I2C_Status |= I2C_Status_Slave_Receive_Rdy;
-            else
-                I2C2_Status |= I2C_Status_Slave_Receive_Rdy;
+            /* Atomic: the clear in hal_i2c_slave_status_clear can run on
+             * the other core. */
+            __atomic_fetch_or(bus == 0 ? &I2C_Status : &I2C2_Status, I2C_Status_Slave_Receive_Rdy,
+                              __ATOMIC_SEQ_CST);
         }
     }
 
@@ -391,4 +391,10 @@ void hal_i2c_slave_disable(int bus) {
     b->tx_len = 0;
     b->tx_pos = 0;
     b->pending_len = 0;
+}
+
+void hal_i2c_slave_status_clear(volatile unsigned int * status, unsigned int bit) {
+    /* The slave interrupt sets bits in the same word, possibly on the other
+     * core: both sides use atomic read-modify-writes. */
+    __atomic_fetch_and(status, ~bit, __ATOMIC_SEQ_CST);
 }

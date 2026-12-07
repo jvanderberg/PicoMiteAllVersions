@@ -235,6 +235,30 @@ static void bc_run_format_nem(char * msg, size_t len, const char * stage) {
 /* Set when the last bc_run_core execution ended in an error. */
 static volatile int g_run_errored = 0;
 
+/* The VM running the program in ProgMemory, for bc_vm_error_line_ptr. */
+static BCVMState * g_program_vm;
+
+unsigned char * bc_vm_error_line_ptr(void) {
+    if (!g_program_vm || g_program_vm->current_line == 0) return NULL;
+    unsigned int want = g_program_vm->current_line, line = 0;
+    unsigned char * p = ProgMemory;
+    /* The walk CountLines makes: line n starts at the n-th T_NEWLINE, which
+     * is also the n-th line of the listing the VM compiled. */
+    while (!(*p == 0xff || (p[0] == 0 && p[1] == 0))) {
+        if (*p == T_NEWLINE) {
+            if (++line == want) return p;
+            p++;
+        } else if (*p == T_LINENBR) {
+            p += 3;
+        } else if (*p == T_LABEL) {
+            p += p[1] + 2;
+        } else {
+            p++;
+        }
+    }
+    return NULL;
+}
+
 /* Compiles `source` and runs it on the VM. Returns -1 when the program
  * could not be started (only with `fail`, which then holds the reason),
  * otherwise whether the source buffer was released. */
@@ -487,6 +511,9 @@ static int bc_run_core(const char * source, const char * source_name, int flags,
         if (bridge_buf) ProgMemory = bridge_buf;
     }
 
+    BCVMState * saved_program_vm = g_program_vm;
+    g_program_vm = from_program ? vm : NULL;
+
     bc_crash_checkpoint(BC_CK_VM_EXECUTE, "bc_vm_execute");
     if (setjmp(mark) == 0) {
         mark_armed = 1;
@@ -495,6 +522,7 @@ static int bc_run_core(const char * source, const char * source_name, int flags,
         error_in_recovery = 0;
         g_run_errored = 1;
     }
+    g_program_vm = saved_program_vm;
     bc_crash_checkpoint(BC_CK_VM_CLEANUP, "vm_execute returned");
     VMRUN_DBG("VM: returned\r\n");
 
