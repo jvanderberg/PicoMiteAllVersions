@@ -1,0 +1,278 @@
+# Upstream true-up plan (V8)
+
+Bring the fork level with upstream MMBasic on **correctness** and **portable
+features** as of `UKTailwind/PicoMite` V8.00.00RC1, without merging, and
+without giving up our architecture (HAL split, FRUN VM, host/web/ESP32/x86
+ports).
+
+- **Survey (the evidence for every item below):** [`upstream-trueup/survey.md`](upstream-trueup/survey.md).
+  Item IDs (M1, W3, V2 …) refer to its tables.
+- **Upstream reference:** `UKTailwind/PicoMite` at `105ffce` (2026-12-06,
+  V8.00.00RC1). It has real history and tags, so every port cites an upstream
+  commit.
+- **Our baseline:** `main` at `603391f`.
+- **Supersedes** [`upstream-catchup-plan.md`](upstream-catchup-plan.md)
+  (baselined on the now-frozen `PicoMiteAllVersions` at 6.02.02B0). Its done
+  items (TRIM$, REDIM, TYPE/STRUCT, TILEMAP + TILEMAP SPRITE, FLASH LOAD IMAGE,
+  `re.c`) stay done; its open Tier 2/3 items are re-ranked here.
+
+## Principles
+
+1. **Manual ports by feature, never a merge.** Upstream's core files are 2–5×
+   ours and organised differently. Read the upstream commit, port the minimum
+   behaviour into our file, keep surrounding code untouched.
+2. **Bugs before features.** Every bug in survey §2 is fixed before feature work
+   starts, starting with memory safety. These ship continuously, not in a big
+   batch at the end.
+3. **Both engines, one behaviour.** A fix or feature that touches the language
+   lands in the interpreter **and** the VM (`bc_source.c` / `bc_vm.c`) in the
+   same change, or the VM refuses the construct with a clear compile error. No
+   new silent divergence; existing divergences (§2.3) are bugs on this plan.
+4. **Every item gets a regression test** in `ports/host_native/tests/`
+   (default compare mode, interp vs VM). The test asserts the expected value in
+   BASIC (`If x <> 5 Then Error "…"`), so a bug shared by both engines still
+   fails. Use `RUN_ARGS: --interp` only for constructs the VM intentionally
+   refuses, with a comment saying why.
+5. **HAL standard holds.** No new `#if` on target or port-config macros in
+   core/shared, no `if (HAL_PORT_*)` folds. Device-specific pieces go behind a
+   hook or a driver pair. `tools/check_hal_purity.sh` stays green.
+6. **Interpreter functional parity** (decided 2026-12-07). Every language
+   feature and command behaves as upstream's does; a BASIC program written
+   for upstream V8 runs the same on our builds, within the hardware each
+   target has. Performance internals are adopted where they pay for us.
+7. **Attribution.** Commit messages cite the upstream commit:
+   `Port from UKTailwind/PicoMite 748fdc4 (#70): STR2BIN stack overrun`.
+   The `Version.h` copyright line stays intact.
+
+## Gates
+
+| When | Gate |
+|---|---|
+| Every commit | `cd ports/host_native && ./build.sh && ./run_tests.sh` (default mode) |
+| End of each batch | `tools/validate_all.sh` (purity, host, stdio, ansi, wasm if emcc is sourced, `buildall.sh`) |
+| Batches touching shared sources | Mirror new files into the `mmbasic_stdio` and `mmbasic_ansi` Makefiles; check the pc386 floppy size (`ports/pc386`) — VM/core growth can overflow it |
+| Before push | `clang-format` 21.1.8 check, per CI |
+| Device-facing batches (T3, T6 audio, T8) | Flash and run on PicoCalc RP2040 + RP2350 hardware, after Josh confirms the port is free |
+
+## Branching (decision needed — see Open decisions)
+
+Proposed: **fix batches (T0–T2) go to `main` via normal PRs**, because they are
+host-testable and holding memory-safety fixes back helps no one. Feature
+batches (T3–T8) use per-batch branches `trueup/<batch>` and merge to `main`
+after the gates above plus device validation where marked. This replaces the
+old plan's "everything waits on `catchup-integration`" rule.
+
+## Batches
+
+### T0 — Setup (prerequisite for everything)
+
+- [ ] Add the new upstream as a read-only remote:
+  `git remote add picomite https://github.com/UKTailwind/PicoMite.git` (keep
+  `upstream` for the frozen repo's history).
+- [ ] **Host tick timer in `mmbasic_test`** (survey §2.5). Advance `TickTimer[]`
+  (and any other ms counters `host_sim_server.c` drives) from the host
+  runtime's clock so `SETTICK` fires in tests. Add `tNNN_settick_basic.bas`.
+  Without this, no interrupt fix in T1/T2/T7 can be tested.
+- [ ] Make sure `run_tests.sh` reports a crashing program (signal exit) as a
+  failure with the signal name, not as an output mismatch.
+- [x] Mark `docs/upstream-catchup-plan.md` superseded (banner pointing here).
+
+### T1 — Memory safety (survey §2.1)
+
+One commit per item (or per tightly-related pair), each with a test that
+crashed or corrupted before the fix.
+
+- [ ] M1 `STR2BIN` overrun — `748fdc4`
+- [ ] M2 tokeniser MIN/MAX rewrite overflow; refuse a tokenised line > 255
+  bytes with `Line is too long` (do not adopt upstream's other line-length
+  changes). Fix V6 (VM rejects the same line) in the same change.
+- [ ] M3 `DIM … LENGTH n = "longer"` — `9749c83`. Decide truncate vs error to
+  match upstream exactly.
+- [ ] M4 `FORMAT$` buffer — `02120e4`
+- [ ] M5 `LONGSTRING LOAD/LEFT/RIGHT/MID/COPY` — `8d44510`
+- [ ] M6 `LGETSTR$` off-by-one — `3654b6e`
+- [ ] M7 `LINSTR` negative start — `7b807c7`
+- [ ] M8 `MATH AES128/BASE64` output LENGTH — `51a1a57`
+- [ ] M9 BLIT odd-width nibble buffers (5 sites) — `4f51062`
+- [ ] M10 `LOAD JPG` greyscale row overrun — `8ade6c8`
+- [ ] M11 `SPRITE LOAD` bounds — `830e0cf`, `0c918d8`
+- [ ] M12 path-buffer length checks in `FileIO.c` — `0518dfc`. Test via a
+  POSIX-routed FS path on host; note memory `FF_MAX_LFN=63` truncation.
+- [ ] M13 `MATH CHI` table index
+- [ ] M14 hxcmod pattern/song bounds — `1da5d48`
+- [ ] M15 heap-start block never freed (`>` → `>=`) — `b61ed31`. Benchmark a
+  string-heavy program before/after; record in the commit.
+- [ ] M16 `EXECUTE "runs = 5"` parsed as RUN — `94d4da1`
+- [ ] M17 `pinlist[]`/`i2clist[]` stale tokens. Replace both stored programs
+  with C (as upstream did for I2C in `be4905b`) so token-table edits can never
+  break them again. Test `LIST PINS` output on host.
+- [ ] Re-check the "Suspected" bounds items (§2.4: PNG size overflow) and fix
+  those that hold up.
+
+Exit: all T1 tests green in compare mode; `validate_all.sh` green.
+
+### T2 — Wrong results and engine divergence (survey §2.2, §2.3, §2.4)
+
+- [ ] W1 one-letter SUB skips next line — `7aeafe8`
+- [ ] W2/W3 DO and bare NEXT in recursive SUBs — `74f8f23`
+- [ ] W4 `ON ERROR SKIP` count consumed inside called FUNCTION — `74f8f23`;
+  plus V1 (VM never sets `MM.ERRMSG$`/`MM.ERRNO` under ON ERROR SKIP) and V2
+  (FORMAT$ error under ON ERROR SKIP corrupts VM PC/stack). Fix together:
+  they share the error-recovery path.
+- [ ] W5 assignment on first `=` (interp `cmd_let` and `bc_source.c`) — `ad5caaf`
+- [ ] W6 struct member as index — V7 RC1 #7
+- [ ] W7 `SUB MM.END` on falling off the end (both engines) — `8a9e3b6`
+- [ ] W8 `CHOICE` truthiness (both engines)
+- [ ] W9 `ERROR "50% off"` format string — `3bc65b5`
+- [ ] W10 `MySub (a-b)\8-1` argument parsing (interp) and VM support — V7 RC5
+- [ ] W11 `REDIM` 32-char truncation — `884269c`
+- [ ] Numbers: W12 `-INF`/`NAN` printing, W13 `INT`/`FIX` range error (and
+  make the VM raise the same error), W14 `ABS`/`SGN` range, W15 32-bit index
+  wrap, W16 integer `^` step cap — all from the 6.04 "Numbers" list.
+- [ ] W17 `MATH RANDOMIZE` seed 0, ≥2^31, 69069 multiplier — `4861a1a`
+- [ ] V3 whole-array copy: until T4 lands the feature, make the VM refuse
+  `a() = b()` exactly as the interpreter does.
+- [ ] V4 `DO UNTIL`: implement in the interpreter (feature is in T4, but the
+  divergence is a bug, so it lands here).
+- [ ] V5 VM "Duplicate label" on `T : T : T`.
+- [ ] V7 VM support for `MM.INFO(…)` (bridge it); V8 `STR$(x, m, n)` format
+  arguments in the VM; V9 decide `MM.INFO(CPUSPEED)` return type (upstream:
+  string).
+- [ ] §2.4 ON ERROR IGNORE lost across interrupts (`runtime/runtime_interrupt.c`)
+  — needs T0's tick timer; test then fix.
+- [ ] §2.4 REPL-state bugs (#35, #87, #94), PRINT comma/TAB columns (#37,
+  #38), CIRCLE gaps (`79168bf`), ON KEY left armed: reproduce each; fix every
+  one that reproduces.
+
+Exit: §2 of the survey has no open rows; compare-mode suite green.
+
+### T3 — PicoCalc parity (survey §3.5)
+
+Upstream now ships an official PicoCalc firmware; this batch closes the gaps
+on our main hardware. Device-validated.
+
+- [ ] Held-key table for the PicoCalc keyboard so `KEYDOWN()` works — `83fb7a5`.
+  Feed it from `drivers/i2c_picocalc_kbd/`; keep `hal_keyboard_*` the single
+  reader. Host test with the existing KEYDOWN test pattern (`t113_keydown_native.bas`).
+- [ ] Non-blocking keyboard poll at 400 kHz with an I2C bus lock — `5a09dde`.
+  Measure core-0 time before/after on device.
+- [ ] Ctrl+Shift+F1/F2 → F11/F12 — `570affa`; `LEFTSEL`/`UPSEL` codes; fast
+  Ctrl-C no longer yielding `c`.
+- [ ] `OPTION TIMEZONE` + NTP at boot on WiFi builds — `59ffa24`.
+- [ ] Faster bulk file reads in `FileIO.c` (V8), with the seek fix `1e6daf9`.
+- [ ] WiFi + buffered panel on `picocalc_wifi_rp2350` (drop the mem332 stub),
+  and >400 MHz via direct-mode flash writes (`a57f800`) and CYW43 PIO divider
+  scaling. Larger: own sub-plan if it grows.
+
+### T4 — Language additions (survey §3.1)
+
+Each in both engines.
+
+- [ ] `DO UNTIL … LOOP` (interp half done in T2)
+- [ ] Single-element dimensions — `d2a22dc`. Note: `BOUND()` on a missing
+  dimension then raises an error instead of returning 0.
+- [ ] Whole-array assignment — `45579d1`
+- [ ] Array-returning functions — `9ca920a`
+- [ ] `MM.ERRLINE` — `7266eb8`; `BASE$` ; `MATH CLAMP` — `2310038`
+- [ ] `-2^2 = -4` — `ad6d52f` (**decision needed**: behaviour change for
+  existing programs)
+- [ ] `LOAD f$ [,C] [,R]` — `c9da246`
+- [ ] `LIBRARY LOAD` (multi-file, hash, READ falls through to library DATA,
+  FLASH ERASE in a program) — `19b376b`. Needs flash-HAL work on host/esp32/pc386.
+- [ ] Small: `OPTION PICOMITE` no-op, `/* */` load-time check, `MAX3D` 32.
+- [ ] `OPTION SYMBOLS OFF` accepted as a no-op with upstream's rules: on its
+  own line at the top (only blank lines, comments and `LIBRARY LOAD` before
+  it); `Invalid at command prompt`; `Must be at the top of the program`. Our
+  interpreter builds no symbol tables, so there is nothing to switch off
+  (survey §3.6).
+
+### T5 — Editor and console (survey §3.2)
+
+- [ ] Long-line editing without splitting (largest PicoCalc usability gain)
+- [ ] `LIST` scroll back/forward; Beautify
+- [ ] `HELP` with upstream's generated `help.txt`/`helpmin.txt`/`helptiny.txt`
+  (`docs/HELP_File_Format.md`); ship them with the web demos' `/sd/`
+- [ ] Print Screen / Ctrl-\ and `SAVE PNG` (+ RLE `SAVE IMAGE`) — `dfffe2a`,
+  `cd8582c`, `ec6fd02`. On WASM, trigger a browser download.
+- [ ] `OPTION DISK SAVE/LOAD` as a text diff from defaults
+- [ ] `FM` file manager — large; sub-plan first. Upstream `Editor.c` is 9.5k
+  lines against our 1.8k, so expect a re-implementation guided by
+  `docs/FM_User_Manual.md` rather than a transplant.
+
+### T6 — Games, graphics and sound (survey §3.3, §3.4)
+
+All portable; all must run on host and WASM.
+
+- [ ] `FRAMEBUFFER WARPH/WARPV` — `cb59e5e`; `AFFINE/SPAN` — `125d09a`.
+  Port `graphics/Warp.c` core (has a host-test mode) into `shared/gfx/`.
+- [ ] `PLAY BBC SOUND` / `ENVELOPE` — `e8fbb78` (`io/AudioBBC.c`) on the audio
+  HAL. Device-validate on PicoCalc audio.
+- [ ] `PLAY MODSAMPLE` rate/pan/LOOP/CHANGE/STOP — `264ccde`; 5 ms fade on
+  stop — `67727c8`
+- [ ] `TILEMAP LOAD` — `dba7552`; check against our TILEMAP GAME engine branch.
+- [ ] Shared `ClipRectangle` used by every driver's `DrawRectangle` — `cd31f0b`
+- [ ] `GUI CURSOR` (keyboard-driven GUI on the touchless PicoCalc), then
+  `GUI LISTBOX`/`SLIDER`, `CLICK()` — `4df7e48`
+- [ ] Turtle, Raycaster, Bezier/Star/Fill/Bitstream/Mandelbrot — by demand
+
+### T7 — Interpreter performance and VM parity tooling (survey §3.6)
+
+**Superseded in detail by [`compiler-update-plan.md`](compiler-update-plan.md)**
+(Phases 2–7), which sequences these items with the VM work. The list below is
+kept as the summary.
+
+- [ ] Interrupt sources signal readiness instead of being polled every
+  statement — `6c6fdd8` (+ `0227df6`). Needs T0's tick timer. Benchmark
+  with SETTICK armed.
+- [ ] SUB/label/line-number index (also speeds our bridge's `FindSubFun`)
+- [ ] Locals on a stack (SUB calls 12–55% faster upstream)
+- [ ] Variables in the heap (~20 KB more heap on RP2040) — design review first;
+  touches the VM's variable-slot assumptions
+- [ ] A device-side SHADOW mode for FRUN: run each VM statement's results
+  against the interpreter and stop at the first difference. Our compare mode
+  only exists on host.
+
+### T8 — Large, decision-gated (survey §3.6)
+
+Not started without an explicit go-ahead; each gets its own plan doc.
+
+- [ ] **App loader**, ABI-compatible with upstream's MIT `loader/pmimg.h`, behind
+  a HAL, on PicoCalc RP2350 + PSRAM — runs upstream's Doom, NES, MicroPython,
+  curl, etc. Estimated 3–5 weeks. Depends on T3's buffered panel + held-key table.
+- [ ] SQL on host/WASM via native SQLite behind `sqlmod.h` (cheap there; device
+  needs the loader).
+- [ ] ZMODEM SEND/RECEIVE.
+- [ ] CSUB CallTable parity with `PicoCFunctions.h` v2.3.0 (only if CSUB
+  binary compatibility with upstream is a goal; enables mmb2csub output).
+
+## Not porting
+
+- **Threads** — stackful, per-target assembly, and conflicts with the VM's own
+  frames; our `background-tasks-plan.md` is the concurrency direction.
+- **Upstream's Route B compiler** — FRUN is our compiler; borrow its ideas (T7).
+- **Save-time symbol storage** — changes the program-memory format across all
+  ports and gives FRUN nothing; parity via the `OPTION SYMBOLS OFF` no-op in T4.
+- SDIO 4-bit SD (PicoCalc's card is wired for SPI), Bluetooth, USB CDC host,
+  TinyUSB 0.21 rework, cameras, STEPPER/TMC22xx, ONESHOT, MEMORY SHARE, PC3 /
+  Pico Computer 2 / Olimex boards, OPTION RADIO, I2CLCD, VGA222, PicoMiteMIN,
+  720x576 HDMI, PSRAM image slots, FRAMEBUFFER MERGE layer 2.
+- Upstream's flash-layout / option magic-key resets — our layout is our own.
+
+These are revisited only on a concrete user request.
+
+## Open decisions (Josh)
+
+1. **Branching:** fixes straight to `main` via PRs, features on `trueup/<batch>`
+   branches (proposed above), or keep the old all-on-`catchup-integration` rule?
+2. **`-2^2 = -4`:** adopt upstream's precedence (breaks programs relying on 4)
+   or keep ours?
+3. **T8 loader:** worth the 3–5 weeks for Doom/NES/MicroPython on PicoCalc?
+4. **CSUB ABI:** do we care about running upstream-built CSUBs / mmb2csub output?
+5. **T3 WiFi buffered build:** add it as a new variant, or fold into
+   `picocalc_wifi_rp2350`? (Interacts with the build-variant rationalization.)
+
+## Tracking
+
+Tick boxes in this file as items land, with the commit hash. When upstream
+tags a new release, `git fetch picomite`, read its release notes' "Fixed"
+and "New" sections, and append new rows to the survey and items here.

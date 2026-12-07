@@ -1,5 +1,8 @@
 # Upstream Catch-Up Plan
 
+> **Superseded (2026-12-07)** by [`upstream-trueup-plan.md`](upstream-trueup-plan.md). Upstream development moved from the frozen `UKTailwind/PicoMiteAllVersions` to `UKTailwind/PicoMite` (V8). This file is kept as the record of the 6.02 catch-up.
+
+
 Bring the fork up to parity with `UKTailwind/PicoMiteAllVersions` on language and portable features, **without** merging. Each feature is ported by hand: read the upstream implementation, adapt it into our tree, gate it behind our HAL layout, verify tests green, commit. Upstream is treated as a **reference implementation**, not a merge target.
 
 - **Fork point:** `c0f666f` (2025-08-21), version 6.01.00b10.
