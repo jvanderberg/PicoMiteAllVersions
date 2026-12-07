@@ -161,18 +161,18 @@ or release-note items where no single commit was isolated.
 | V2 | A runtime error inside `FORMAT$` under `ON ERROR SKIP` corrupts VM state | `p_fmt` → "PC: 0x45782 (offset 284546 / 75) … Stack underflow" |
 | V3 | Whole-array copy runs but copies nothing | `Dim c%(3), d%(3): c%(2)=9: d%() = c%(): Print d%(2)` → I: "Dimensions" error; V: `0` |
 | V4 | `DO UNTIL cond … LOOP` | I: Syntax (`Commands.c:cmd_do` ~2276); V: works (`bc_source.c` ~6972) |
-| V5 | `T : T : T` (three calls to SUB `T` on one line) | I: runs; V: compile error "Duplicate label 'T'" |
+| V5 | `T : T : T` (three calls to SUB `T` on one line) | I: runs; V: compile error "Duplicate label 'T'". **Fixed:** the VM read `T :` as a label; it now follows the tokeniser (label only at line start, colon directly after the name) |
 | V6 | 21× `Min(` on one line | V: compile error "Expected ',' in MIN/MAX" on valid source (see M2) |
 | V7 | VM refuses `MM.INFO(` entirely | `x = MM.Info(HEAP)` → "Unsupported VM function: MM" (found running upstream's `Bas/bench` programs) |
 | V8 | VM refuses `STR$` with format arguments | `Str$(x, 0, 3)` → "Expected ')' after STR$" |
-| V9 | `MM.INFO(CPUSPEED)` returns a number; upstream returns a string | upstream's own benchmarks do `Val(MM.Info(CPUSPEED))` → "Expected a string" in our interpreter |
+| V9 | `MM.INFO(CPUSPEED)` is not a string on host | upstream's own benchmarks do `Val(MM.Info(CPUSPEED))` → "Expected a string" on host. The device `fun_info` already returns a string; host ports link a stub `fun_info` (`host_peripheral_stubs.c`) that returns integer 0 for any key it doesn't know (`CPUSPEED`, `VERSION`, `HEAP`, …) |
 
 ### 2.4 Suspected, not yet confirmed
 
-- **ON ERROR IGNORE lost after an interrupt.** `runtime/runtime_interrupt.c`
-  saves 0 whenever the skip value is not positive, so a main program's
-  `ON ERROR IGNORE` (-1) would be wiped when an interrupt returns. Upstream keeps -1.
-  Untestable on the host today (see 2.5).
+- **ON ERROR IGNORE lost after an interrupt.** Confirmed and fixed:
+  `runtime/runtime_interrupt.c` saved 0 whenever the skip value was not
+  positive, so a main program's `ON ERROR IGNORE` (-1) was wiped when an
+  interrupt returned. It now saves the value as-is, as upstream's #86 does.
 - CIRCLE outline gaps with aspect > 1 and width 1 — our `DrawCircle` is the
   pre-fix upstream code (`79168bf`).
 - PNG `width*height*bpp` can overflow 32 bits in our upng path.
@@ -188,14 +188,14 @@ or release-note items where no single commit was isolated.
 - `DIR$` loop that KILLs files; `ON KEY` staying armed after the program ends;
   32-character names accepted.
 
-### 2.5 Test-infrastructure gap
+### 2.5 Test-infrastructure gap (closed)
 
-`SETTICK` never fires in `mmbasic_test`: `TickTimer[]` is only advanced by
-`ports/host_native/host_sim_server.c:303`, not in the test binary. A
-`SetTick 5, T : Pause 100` program reports 0 ticks in both engines, and no host
-test covers SETTICK. No interrupt-path fix (W4 interplay, 2.4's ON ERROR
-IGNORE, upstream's interrupt-ready signalling) can be regression-tested until
-the test runtime advances the tick timers.
+`SETTICK` never fired in `mmbasic_test`, and it never fired on WASM, stdio,
+ansi, ESP32-S3 or the CYD either: `cmd_settick` was an empty stub there, the
+shared interrupt dispatcher had no tick, ON KEY or MATH PID check, and only
+`host_sim_server.c` advanced `TickTimer[]`. The counters now advance from the
+shared runtime and the dispatch is shared, so interrupt fixes can be tested
+on host (`t259_settick`, `t260_on_error_interrupt`, `t261_math_pid_interval`).
 
 ### 2.6 Upstream fixes that do NOT apply to us
 

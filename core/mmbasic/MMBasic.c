@@ -567,6 +567,7 @@ void MIPS16 InitBasic(void) {
     cmdENDSUB = GetCommandValue((unsigned char *)"End Sub");
     cmdENDFUNCTION = GetCommandValue((unsigned char *)"End Function");
     cmdDO = GetCommandValue((unsigned char *)"Do");
+    cmdWHILE = GetCommandValue((unsigned char *)"While");
     cmdFOR = GetCommandValue((unsigned char *)"For");
     cmdNEXT = GetCommandValue((unsigned char *)"Next");
     cmdIRET = GetCommandValue((unsigned char *)"IReturn");
@@ -631,8 +632,11 @@ void MIPS16 MMB_HOT_FUNC(ExecuteProgram)(unsigned char * p) {
         if (*p) { // if p is pointing to a command
             if (*p == '\'')
                 nextstmt = cmdline = p + 1;
+            else if (p[0] >= C_BASETOKEN && p[1] >= C_BASETOKEN)
+                nextstmt = cmdline = p + sizeof(CommandToken); // a command token
             else
-                nextstmt = cmdline = p + sizeof(CommandToken);
+                nextstmt = cmdline = p; // a call to a user SUB starts with its name, which can be
+                                        // one letter: skipping two bytes would pass the line's end
             skipspace(cmdline);
             skipelement(nextstmt);
             if (*p && *p != '\'') {            // ignore a comment line
@@ -3128,7 +3132,8 @@ void MIPS16 MMB_HOT_FUNC(makeargs)(unsigned char ** p, int maxargs, unsigned cha
 
         // anything else is just copied into the argument
         *op++ = *tp++;
-        if (expect_cmd) *op++ = *tp++; //copy rest of command token
+        if (expect_cmd && tp[-1] >= C_BASETOKEN && *tp >= C_BASETOKEN)
+            *op++ = *tp++; // copy rest of command token (not after a SUB name, which can be one letter)
         expect_cmd = false;
     }
     if (expect_bracket && *tp != ')') error("Syntax");

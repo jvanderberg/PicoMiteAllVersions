@@ -3,6 +3,8 @@
 #include <string.h>
 
 #include "MMBasic_Includes.h"
+#include "Hardware_Includes.h"
+#include "hal/hal_time.h"
 #include "MM_Misc.h"
 #include "Memory.h"
 #include "shared/audio/audio_runtime.h"
@@ -22,9 +24,7 @@ void MMB_HOT_FUNC(mmbasic_runtime_interrupt_save_error_state)(
     char * error_message,
     int * errno_value) {
     if (saved_option_error_skip) {
-        *saved_option_error_skip = option_error_skip && *option_error_skip > 0
-                                       ? *option_error_skip
-                                       : 0;
+        *saved_option_error_skip = option_error_skip ? *option_error_skip : 0;
     }
     if (option_error_skip) *option_error_skip = 0;
     if (saved_error_message && saved_error_message_size && error_message) {
@@ -69,6 +69,62 @@ void MMB_HOT_FUNC(mmbasic_runtime_interrupt_leave_state)(
 }
 
 /*
+ * Interrupt sources shared by both dispatchers: mmbasic_runtime_check_interrupt
+ * below and the Pico's checkdetailinterrupts (MM_Misc.c). The *_pending
+ * helpers return the target of a due interrupt and re-arm it, or NULL.
+ * mmbasic_runtime_advance_tick_timers is the SETTICK clock for ports without
+ * a millisecond timer interrupt (host builds, ESP32).
+ */
+unsigned char * mmbasic_runtime_pid_interrupt_pending(void) {
+    for (int i = 1; i <= MAXPID; i++) {
+        if (PIDchannels[i].interrupt != NULL && hal_time_us_64() > PIDchannels[i].timenext && PIDchannels[i].active) {
+            PIDchannels[i].timenext = hal_time_us_64() + (PIDchannels[i].PIDparams->T * 1000000);
+            return (unsigned char *)PIDchannels[i].interrupt;
+        }
+    }
+    return NULL;
+}
+
+unsigned char * mmbasic_runtime_onkey_interrupt_pending(void) {
+    // check for an  ON KEY loc  interrupt
+    if (KeyInterrupt != NULL && Keycomplete) {
+        Keycomplete = false;
+        return (unsigned char *)KeyInterrupt;
+    }
+    if (OnKeyGOSUB && kbhitConsole()) return OnKeyGOSUB;
+    return NULL;
+}
+
+unsigned char * mmbasic_runtime_tick_interrupt_pending(void) {
+    // check if one of the tick interrupts is enabled and if it has occured
+    for (int i = 0; i < NBRSETTICKS; i++) {
+        if (TickInt[i] != NULL && TickTimer[i] > TickPeriod[i]) {
+            // reset for the next tick but skip any ticks completely missed
+            while (TickTimer[i] > TickPeriod[i]) TickTimer[i] -= TickPeriod[i];
+            if (TickInt[i]) return TickInt[i];
+        }
+    }
+    return NULL;
+}
+
+void mmbasic_runtime_advance_tick_timers(uint64_t now_ms) {
+    static uint64_t last_ms;
+    if (last_ms == 0 || now_ms < last_ms) {
+        last_ms = now_ms;
+        return;
+    }
+    uint64_t delta_ms = now_ms - last_ms;
+    if (delta_ms == 0) return;
+    last_ms = now_ms;
+    if (delta_ms > 0x10000000ULL) delta_ms = 0x10000000ULL;
+    for (int i = 0; i < NBRSETTICKS; i++) {
+        if (!TickActive[i]) continue;
+        int64_t t = (int64_t)TickTimer[i] + (int64_t)delta_ms;
+        TickTimer[i] = t > 0x40000000 ? 0x40000000 : (int)t;
+    }
+}
+
+/*
  * Shared check_interrupt / cmd_ireturn for any port whose dispatch
  * surface follows the host_native / esp32 shape. Encapsulates the
  * "drain TCP/MQTT/UDP flags → save error state → cmdSUB trampoline"
@@ -88,9 +144,14 @@ int MMB_HOT_FUNC(mmbasic_runtime_check_interrupt)(
     if (!InterruptUsed) return 0;
     if (InterruptReturn != NULL) return 0;
 
-    unsigned char * intaddr = NULL;
-    if (TCPreceiveInterrupt && (TCPreceived ||
-                                (adapter->tcp_pending && adapter->tcp_pending()))) {
+    /* Same priority order as the Pico checkdetailinterrupts: PID and
+     * ON KEY first, the SETTICK timers last. */
+    unsigned char * intaddr = mmbasic_runtime_pid_interrupt_pending();
+    if (!intaddr) intaddr = mmbasic_runtime_onkey_interrupt_pending();
+    if (intaddr) {
+        /* PID or ON KEY target. */
+    } else if (TCPreceiveInterrupt && (TCPreceived ||
+                                       (adapter->tcp_pending && adapter->tcp_pending()))) {
         intaddr = (unsigned char *)TCPreceiveInterrupt;
         TCPreceived = false;
     } else if (MQTTInterrupt && MQTTComplete) {
@@ -105,6 +166,8 @@ int MMB_HOT_FUNC(mmbasic_runtime_check_interrupt)(
     } else if (audio_interrupt_pending(&intaddr)) {
         /* Audio owns the legacy WAVcomplete/WAVInterrupt state; this just
          * consumes a completed PLAY-file/TONE callback target. */
+    } else if ((intaddr = mmbasic_runtime_tick_interrupt_pending()) != NULL) {
+        /* SETTICK target. */
     } else {
         return 0;
     }

@@ -59,6 +59,8 @@ if run_section "host_native build" bash -c "cd '$ROOT/ports/host_native' && ./bu
         bash -c "cd '$ROOT/ports/host_native' && ./run_pixel_tests.sh"
     run_section "host_native unsupported (negative) tests" \
         bash -c "cd '$ROOT/ports/host_native' && ./run_unsupported_tests.sh"
+    run_section "host_native fidelity corpus (STATUS headers)" \
+        bash -c "cd '$ROOT/ports/host_native' && ./run_fidelity_tests.sh"
     run_section "host_native NEW smoke (porttools)" \
         python3 "$ROOT/porttools/host_new_smoke.py" --no-build
 else
@@ -70,6 +72,7 @@ else
     SECTIONS+=("SKIP: host_native missing-syscall tests (build failed)")
     SECTIONS+=("SKIP: host_native pixel tests (build failed)")
     SECTIONS+=("SKIP: host_native unsupported tests (build failed)")
+    SECTIONS+=("SKIP: host_native fidelity corpus (build failed)")
     SECTIONS+=("SKIP: host_native NEW smoke (build failed)")
 fi
 

@@ -8502,11 +8502,11 @@ static int source_stmt_references_bridged_subfun(BCCompiler * cs, const char * s
 
 /* Detect a `name:` label definition at *pp, register it pointing at
  * cs->code_len, advance *pp past the colon, and return 1. Otherwise
- * leave *pp untouched and return 0.  Reserved-keyword check skips
- * obvious statements that can't be labels.  Used both in the line
- * scanner (before the `:` statement separator gets stripped) and in
- * source_compile_statement (for the inline `: mylabel:` case after an
- * earlier statement on the same line). */
+ * leave *pp untouched and return 0.  Follows the interpreter's
+ * tokeniser: a label is the first thing on a line and the colon
+ * follows the name directly, so `T : T` is two calls to SUB T.
+ * Reserved-keyword check skips obvious statements that can't be
+ * labels. */
 static int source_try_register_label(BCCompiler * cs, const char ** pp) {
     const char * p = *pp;
     while (*p == ' ' || *p == '\t') p++;
@@ -8515,7 +8515,6 @@ static int source_try_register_label(BCCompiler * cs, const char ** pp) {
     while (isalnum((unsigned char)*q) || *q == '_' || *q == '.') q++;
     int name_len = (int)(q - p);
     const char * cs_q = q;
-    while (*cs_q == ' ' || *cs_q == '\t') cs_q++;
     if (*cs_q != ':' || cs_q[1] == '=') return 0;
     if (name_len <= 0 || name_len > BC_MAX_LABEL_NAME) return 0;
 
@@ -8564,18 +8563,6 @@ static int source_try_register_label(BCCompiler * cs, const char ** pp) {
 static void source_compile_statement(BCSourceFrontend * fe, BCCompiler * cs, const char * stmt) {
     const char * p = stmt;
     source_skip_space(&p);
-
-    /* BASIC label definition (also handled in source_compile_line —
-     * this branch covers labels that appear after an inline `:`
-     * separator, e.g. `PRINT 1 : mylabel: PRINT 2`). The line-level
-     * scanner strips the trailing `:` before handing the statement
-     * here, so this looks for the *bare identifier* form when called
-     * from the line-level loop's reentry path. */
-    if (source_try_register_label(cs, &p)) {
-        if (*p == '\0' || *p == '\'') return;
-        source_skip_space(&p);
-        stmt = p;
-    }
 
     /* Phase 7 early-bridge: if the statement touches a user sub/fun with a
      * struct parameter or struct return, bridge the whole line.  Native
@@ -9513,17 +9500,15 @@ static void source_compile_line(BCSourceFrontend * fe, BCCompiler * cs, const ch
     bc_emit_u16(cs, (uint16_t)line_no);
     bc_crash_snapshot_cs(cs);
 
+    /* `name:` label definition at the start of the line. Register it
+     * pointing at the current code address (right after OP_LINE). */
+    source_skip_space(&p);
+    source_try_register_label(cs, &p);
+
     while (*p && !cs->has_error) {
         bc_crash_checkpoint(BC_CK_LINE_STMT_LOOP, "line: stmt loop");
         source_skip_space(&p);
         if (*p == '\0' || *p == '\'') break;
-
-        /* `name:` label definition before any statement. Register
-         * pointing at the current code address (right after OP_LINE)
-         * and continue. Multiple labels on one line are unusual but
-         * legal — the loop just runs again. Pure-label lines fall
-         * through and the outer `while` exits. */
-        if (source_try_register_label(cs, &p)) continue;
 
         const char * start = p;
         const char * kw_probe = p;

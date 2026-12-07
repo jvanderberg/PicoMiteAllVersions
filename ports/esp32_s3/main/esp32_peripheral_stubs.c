@@ -670,8 +670,6 @@ void ExtCfg(int pin, int cfg, int option) {
     }
 }
 
-void cmd_settick(void) {}
-
 void cmd_sideset(void) {}
 
 void cmd_spi(void) {}

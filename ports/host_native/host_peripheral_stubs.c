@@ -203,7 +203,6 @@ void cmd_setpin(void) {
     vm_sys_pin_setpin(pin, mode, option);
 }
 
-void cmd_settick(void) {}
 void cmd_sideset(void) {}
 void cmd_spi(void) {}
 void cmd_spi2(void) {}
@@ -528,14 +527,6 @@ unsigned int GetPeekAddr(unsigned char * p) {
 unsigned int GetPokeAddr(unsigned char * p) {
     (void)p;
     return 0;
-}
-unsigned char * GetIntAddress(unsigned char * p) {
-    if (isnamestart((uint8_t)*p)) {
-        int i = FindSubFun(p, 0);
-        if (i == -1) return findlabel(p);
-        return subfun[i];
-    }
-    return findline(getinteger(p), true);
 }
 int64_t * GetReceiveDataBuffer(unsigned char * p, unsigned int * nbr) {
     (void)p;

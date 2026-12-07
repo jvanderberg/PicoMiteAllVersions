@@ -132,6 +132,9 @@ static void esp32_runtime_service(void) {
     static int64_t next_console_us;
     static int64_t next_net_us;
     int64_t now = esp_timer_get_time();
+    /* No 1 kHz timer IRQ on this port: advance the SETTICK counters from
+     * the monotonic clock on every call. */
+    mmbasic_runtime_advance_tick_timers((uint64_t)now / 1000ULL);
     if (now >= next_console_us) {
         next_console_us = now + 1000;
         esp32_runtime_pump_input();

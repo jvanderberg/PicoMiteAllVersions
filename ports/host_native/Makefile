@@ -26,7 +26,7 @@ THIRD_PARTY_CFLAGS := -I$(REPO_ROOT)/third_party/aes \
                       -I$(REPO_ROOT)/third_party/upng
 
 # Compiler-table sizes come from ports/host_native/port_config.h
-# (which pulls in ports/bc_tables_host.h).  No build-flag dispatch.
+# (which pulls in ports/bc_tables_rp2350.h).  No build-flag dispatch.
 
 CFLAGS = -std=gnu11 -g -O0 -Wall -Wno-unused-variable -Wno-unused-function \
          -Wno-unused-but-set-variable -Wno-misleading-indentation \

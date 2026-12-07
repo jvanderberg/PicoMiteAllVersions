@@ -109,9 +109,14 @@ run_one_test() {
         PASSED=$((PASSED + 1))
         return 0
     else
-        echo "FAIL${mem_info}"
+        local crash=""
+        if [ $ec -gt 128 ]; then
+            local sig=$((ec - 128))
+            crash=" CRASHED (signal $sig, SIG$(kill -l $sig 2>/dev/null || echo '?'))"
+        fi
+        echo "FAIL${crash}${mem_info}"
         FAILED=$((FAILED + 1))
-        ERRORS="${ERRORS}\n--- $name ($mode) ---\n${output}\n"
+        ERRORS="${ERRORS}\n--- $name ($mode)${crash} ---\n${output}\n"
         return 1
     fi
 }

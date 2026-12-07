@@ -617,38 +617,6 @@ void MIPS16 cmd_library(void) {
     error("Invalid syntax");
 }
 
-// set up the tick interrupt
-void cmd_settick(void) {
-    int period;
-    int irq = 0;
-    ;
-    //    int pause=0;
-    char * s = GetTempMemory(STRINGSIZE);
-    getargs(&cmdline, 5, (unsigned char *)",");
-    strcpy(s, (char *)argv[0]);
-    if (!(argc == 3 || argc == 5)) error("Argument count");
-    if (argc == 5) irq = getint(argv[4], 1, NBRSETTICKS) - 1;
-    if (strcasecmp((char *)argv[0], "PAUSE") == 0) {
-        TickActive[irq] = 0;
-        return;
-    } else if (strcasecmp((char *)argv[0], "RESUME") == 0) {
-        TickActive[irq] = 1;
-        return;
-    } else
-        period = getint(argv[0], -1, INT_MAX);
-    if (period == 0) {
-        TickInt[irq] = NULL; // turn off the interrupt
-        TickPeriod[irq] = 0;
-        TickTimer[irq] = 0; // set the timer running
-        TickActive[irq] = 0;
-    } else {
-        TickPeriod[irq] = period;
-        TickInt[irq] = GetIntAddress(argv[2]); // get a pointer to the interrupt routine
-        TickTimer[irq] = 0;                    // set the timer running
-        InterruptUsed = true;
-        TickActive[irq] = 1;
-    }
-}
 void PO(char * s) {
     MMPrintString("OPTION ");
     MMPrintString(s);
@@ -2733,25 +2701,11 @@ int checkdetailinterrupts(void) {
     int i, v;
     char * intaddr;
     static char rti[2];
-    for (int i = 1; i <= MAXPID; i++) {
-        if (PIDchannels[i].interrupt != NULL && hal_time_us_64() > PIDchannels[i].timenext && PIDchannels[i].active) {
-            PIDchannels[i].timenext = hal_time_us_64() + (PIDchannels[i].PIDparams->T * 1000000);
-            intaddr = (char *)PIDchannels[i].interrupt;
-            goto GotAnInterrupt;
-        }
-    }
+    intaddr = (char *)mmbasic_runtime_pid_interrupt_pending();
+    if (intaddr) goto GotAnInterrupt;
 
-    // check for an  ON KEY loc  interrupt
-    if (KeyInterrupt != NULL && Keycomplete) {
-        Keycomplete = false;
-        intaddr = KeyInterrupt; // set the next stmt to the interrupt location
-        goto GotAnInterrupt;
-    }
-
-    if (OnKeyGOSUB && kbhitConsole()) {
-        intaddr = (char *)OnKeyGOSUB; // set the next stmt to the interrupt location
-        goto GotAnInterrupt;
-    }
+    intaddr = (char *)mmbasic_runtime_onkey_interrupt_pending();
+    if (intaddr) goto GotAnInterrupt;
     if (OnPS2GOSUB && PS2int) {
         /* PS2int is always false on USB-keyboard builds. */
         intaddr = (char *)OnPS2GOSUB;
@@ -2871,15 +2825,8 @@ int checkdetailinterrupts(void) {
         }
     }
 
-    // check if one of the tick interrupts is enabled and if it has occured
-    for (i = 0; i < NBRSETTICKS; i++) {
-        if (TickInt[i] != NULL && TickTimer[i] > TickPeriod[i]) {
-            // reset for the next tick but skip any ticks completely missed
-            while (TickTimer[i] > TickPeriod[i]) TickTimer[i] -= TickPeriod[i];
-            intaddr = (char *)TickInt[i];
-            if (intaddr) goto GotAnInterrupt;
-        }
-    }
+    intaddr = (char *)mmbasic_runtime_tick_interrupt_pending();
+    if (intaddr) goto GotAnInterrupt;
 
     // if no interrupt was found then return having done nothing
     return 0;
@@ -2915,20 +2862,4 @@ int MMB_HOT_FUNC(check_interrupt)(void) {
     if (!InterruptUsed) return 0;                                    // quick exit if there are no interrupts set
     if (InterruptReturn != NULL || CurrentLinePtr == NULL) return 0; // skip if we are in an interrupt or in immediate mode
     return checkdetailinterrupts();
-}
-
-// get the address for a MMBasic interrupt
-// this will handle a line number, a label or a subroutine
-// all areas of MMBasic that can generate an interrupt use this function
-unsigned char * GetIntAddress(unsigned char * p) {
-    int i;
-    if (isnamestart((uint8_t)*p)) { // if it starts with a valid name char
-        i = FindSubFun(p, 0);       // try to find a matching subroutine
-        if (i == -1)
-            return findlabel(p); // if a subroutine was NOT found it must be a label
-        else
-            return subfun[i]; // if a subroutine was found, return the address of the sub
-    }
-
-    return findline(getinteger(p), true); // otherwise try for a line number
 }

@@ -261,17 +261,12 @@ extern volatile unsigned int Timer1, Timer2, Timer3, Timer4, Timer5;
 extern volatile int CursorTimer;
 extern volatile unsigned int ScrewUpTimer;
 extern volatile unsigned int WDTimer;
-#ifndef NBRSETTICKS
-#define NBRSETTICKS 4
-#endif
 #ifndef CURSOR_ON
 #define CURSOR_ON 400
 #endif
 #ifndef CURSOR_OFF
 #define CURSOR_OFF 250
 #endif
-extern volatile int TickTimer[NBRSETTICKS];
-extern volatile unsigned char TickActive[NBRSETTICKS];
 
 static pthread_t host_sim_tick_thread;
 static atomic_int host_sim_tick_running;
@@ -299,8 +294,7 @@ static void * host_sim_tick_body(void * unused) {
         if (++CursorTimer > CURSOR_OFF + CURSOR_ON) CursorTimer = 0;
         if (ScrewUpTimer) ScrewUpTimer--;
         if (WDTimer) WDTimer--; /* on device triggers watchdog; here just counts */
-        for (int i = 0; i < NBRSETTICKS; ++i)
-            if (TickActive[i]) TickTimer[i]++;
+        /* SETTICK counters advance in host_time.c from the monotonic clock. */
     }
     return NULL;
 }

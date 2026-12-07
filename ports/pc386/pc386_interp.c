@@ -3,83 +3,28 @@
  * driver but real implementations of MMBasic commands that ride on top
  * of pc386's runtime:
  *
- *   SETTICK period_ms, handler [, irq]   — periodic callback
  *   IRETURN                              — return from a tick handler
  *   WATCHDOG ms / OFF / (bare = kick)    — soft watchdog
  *   MM.INFO(...)                         — runtime query
- *   GetIntAddress(handler-name)          — resolve handler ref to addr
  *
+ * SETTICK and GetIntAddress are shared (shared/mmbasic/mm_misc_shared.c).
  * The poll-based driver (which advances TickTimer, fires handlers, and
  * SoftResets on watchdog expiry) lives in pc386_runtime.c's
- * check_interrupt(). This file just wires the BASIC verbs to it.
+ * check_interrupt().
  */
 
 #include "MMBasic_Includes.h"
 #include "Hardware_Includes.h"
 
-extern volatile int TickTimer[];
-extern int TickPeriod[];
-extern unsigned char * TickInt[];
-extern volatile unsigned char TickActive[];
 extern unsigned char * InterruptReturn;
 extern unsigned char * nextstmt;
 extern int g_LocalIndex;
 extern void pc386_watchdog_kick(uint32_t period_ms);
 
-extern int FindSubFun(unsigned char * p, int type);
-extern unsigned char * findlabel(unsigned char * p);
-extern unsigned char * findline(int linenbr, int mustfind);
-extern unsigned char * subfun[];
 extern short gui_font_width, gui_font_height;
 extern int gui_fcolour, gui_bcolour;
 
-/* ---------- GetIntAddress -------------------------------------------- */
-
-unsigned char * GetIntAddress(unsigned char * p) {
-    if (isnamestart((uint8_t)*p)) {
-        int i = FindSubFun(p, 0);
-        if (i == -1) return findlabel(p);
-        return subfun[i];
-    }
-    return findline(getinteger(p), 1);
-}
-
-/* ---------- SETTICK / IRETURN ---------------------------------------- */
-
-void cmd_settick(void) {
-    int period, irq = 0;
-    char * s = GetTempMemory(STRINGSIZE);
-    getargs(&cmdline, 5, (unsigned char *)",");
-    /* Canonical SETTICK accepts argc == 3 or 5. The forms are:
-     *   SETTICK period, handler [, irq]
-     *   SETTICK PAUSE / RESUME, anything [, irq]      (middle arg ignored)
-     * Note: `SETTICK PAUSE` alone is NOT valid — the period-or-keyword
-     * arg is mandatory and so is the (placeholder) handler arg. */
-    if (!(argc == 3 || argc == 5)) error("Argument count");
-    strcpy(s, (char *)argv[0]);
-    if (argc == 5) irq = getint(argv[4], 1, 4) - 1;
-    if (strcasecmp((char *)argv[0], "PAUSE") == 0) {
-        TickActive[irq] = 0;
-        return;
-    }
-    if (strcasecmp((char *)argv[0], "RESUME") == 0) {
-        TickActive[irq] = 1;
-        return;
-    }
-    period = getint(argv[0], -1, 0x7FFFFFFF);
-    if (period == 0) {
-        TickInt[irq] = NULL;
-        TickPeriod[irq] = 0;
-        TickTimer[irq] = 0;
-        TickActive[irq] = 0;
-    } else {
-        TickPeriod[irq] = period;
-        TickInt[irq] = GetIntAddress(argv[2]);
-        TickTimer[irq] = 0;
-        InterruptUsed = 1; /* match canonical MM_Misc.c */
-        TickActive[irq] = 1;
-    }
-}
+/* ---------- IRETURN ------------------------------------------------- */
 
 void cmd_ireturn(void) {
     if (InterruptReturn == NULL) error("Not in interrupt");

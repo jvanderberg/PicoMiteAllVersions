@@ -36,6 +36,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
 #include "hal/hal_calendar.h"
 #include <time.h>
 #include <string.h>
+#include <limits.h>
 #include "xregex.h"
 #include "aes.h"
 
@@ -425,6 +426,54 @@ static unsigned char * mm_misc_current_command_start(void) {
     return cmdline - sizeof(CommandToken);
 }
 
+// get the address for a MMBasic interrupt
+// this will handle a line number, a label or a subroutine
+// all areas of MMBasic that can generate an interrupt use this function
+unsigned char * GetIntAddress(unsigned char * p) {
+    int i;
+    if (isnamestart((uint8_t)*p)) { // if it starts with a valid name char
+        i = FindSubFun(p, 0);       // try to find a matching subroutine
+        if (i == -1)
+            return findlabel(p); // if a subroutine was NOT found it must be a label
+        else
+            return subfun[i]; // if a subroutine was found, return the address of the sub
+    }
+
+    return findline(getinteger(p), true); // otherwise try for a line number
+}
+
+// set up the tick interrupt
+void cmd_settick(void) {
+    int period;
+    int irq = 0;
+    ;
+    //    int pause=0;
+    char * s = GetTempMemory(STRINGSIZE);
+    getargs(&cmdline, 5, (unsigned char *)",");
+    strcpy(s, (char *)argv[0]);
+    if (!(argc == 3 || argc == 5)) error("Argument count");
+    if (argc == 5) irq = getint(argv[4], 1, NBRSETTICKS) - 1;
+    if (strcasecmp((char *)argv[0], "PAUSE") == 0) {
+        TickActive[irq] = 0;
+        return;
+    } else if (strcasecmp((char *)argv[0], "RESUME") == 0) {
+        TickActive[irq] = 1;
+        return;
+    } else
+        period = getint(argv[0], -1, INT_MAX);
+    if (period == 0) {
+        TickInt[irq] = NULL; // turn off the interrupt
+        TickPeriod[irq] = 0;
+        TickTimer[irq] = 0; // set the timer running
+        TickActive[irq] = 0;
+    } else {
+        TickPeriod[irq] = period;
+        TickInt[irq] = GetIntAddress(argv[2]); // get a pointer to the interrupt routine
+        TickTimer[irq] = 0;                    // set the timer running
+        InterruptUsed = true;
+        TickActive[irq] = 1;
+    }
+}
 void cmd_pause(void) {
     static int interrupted = false;
     MMFLOAT f;

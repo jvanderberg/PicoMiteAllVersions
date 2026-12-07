@@ -190,6 +190,22 @@ void mmbasic_runtime_interrupt_leave_state(
     bool * temp_memory_changed,
     char * current_interrupt_name);
 
+/*
+ * Portable interrupt sources, shared by every dispatcher (the Pico
+ * checkdetailinterrupts and mmbasic_runtime_check_interrupt). Each returns
+ * the interrupt target and consumes the event, or NULL if none is pending.
+ */
+unsigned char * mmbasic_runtime_pid_interrupt_pending(void);
+unsigned char * mmbasic_runtime_onkey_interrupt_pending(void);
+unsigned char * mmbasic_runtime_tick_interrupt_pending(void);
+
+/*
+ * Advance the SETTICK counters by the milliseconds elapsed since the
+ * previous call. For ports with no 1 kHz timer interrupt; call it from a
+ * routine that runs at least once per interpreted statement.
+ */
+void mmbasic_runtime_advance_tick_timers(uint64_t now_ms);
+
 unsigned char * mmbasic_runtime_interrupt_prepare_sub_return(
     unsigned int ireturn_token,
     unsigned int token_base,

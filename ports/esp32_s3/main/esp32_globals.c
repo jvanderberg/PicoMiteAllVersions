@@ -40,18 +40,6 @@ void SoftReset(void) {
     esp_restart();
 }
 
-/* Interrupt-source address resolver. This is used by WEB TCP INTERRUPT
- * and the generic MMBasic interrupt machinery to resolve a line number,
- * label, or SUB name into tokenized program memory. */
-unsigned char * GetIntAddress(unsigned char * p) {
-    if (isnamestart((uint8_t)*p)) {
-        int i = FindSubFun(p, 0);
-        if (i == -1) return findlabel(p);
-        return subfun[i];
-    }
-    return findline(getinteger(p), true);
-}
-
 /* Stdio scope doesn't expose hardware register peek/poke. Return zero
  * so BASIC PEEK("...") / POKE paths error out cleanly via their
  * address-zero checks. */
