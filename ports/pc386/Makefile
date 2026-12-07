@@ -187,7 +187,7 @@ CORE_SRCS += shared/gfx/gfx_box_shared.c shared/gfx/gfx_circle_shared.c shared/g
 CORE_SRCS += shared/gfx/gfx_cls_shared.c shared/gfx/gfx_text_shared.c shared/gfx/gfx_console_shared.c
 CORE_SRCS += shared/mmbasic/mm_misc_shared.c shared/mmbasic/options_ini.c core/mmbasic/OptionCommands.c
 CORE_SRCS += shared/peripheral/pwm_cmd.c shared/peripheral/i2c_config.c shared/peripheral/uart_config.c shared/peripheral/spi_config.c
-CORE_SRCS += core/mmbasic/Draw.c shared/gfx/RGB121.c shared/gfx/Tilemap.c core/mmbasic/FileIO.c $(AUDIO_SHARED_CORE_SRCS) drivers/bmp_decoder/BmpDecoder.c third_party/regex/re.c third_party/picojpeg/picojpeg.c
+CORE_SRCS += core/mmbasic/Draw.c shared/gfx/RGB121.c shared/gfx/Tilemap.c core/mmbasic/FileIO.c $(AUDIO_SHARED_CORE_SRCS) drivers/bmp_decoder/BmpDecoder.c third_party/regex/re.c third_party/regex/regex.c third_party/picojpeg/picojpeg.c
 CORE_SRCS += core/mmbasic/XModem.c
 
 CORE_STATE_SRCS = display_state.c pin_state.c option_state.c audio_state.c
@@ -409,6 +409,12 @@ $(BUILD_DIR)/bc/%.o: $(REPO_ROOT)/%.c
 # -Os/inline-asm caveat that keeps the rest of the kernel at -O2 does not apply.
 $(BUILD_DIR)/bc/runtime/vm/bc_source.o: CFLAGS += -Os
 $(BUILD_DIR)/bc/runtime/vm/bc_vm.o: CFLAGS += -Os
+# The vendored regex engine is portable C too, and the device builds also
+# compile it for size.
+$(BUILD_DIR)/core/third_party/regex/regex.o: CFLAGS += -Os
+# The WAV/FLAC/MP3 stream decoders: this port's OPL3 audio plays no streamed
+# PCM, so their speed does not matter here.
+$(BUILD_DIR)/core/shared/audio/audio_stream.o: CFLAGS += -Os
 
 $(BUILD_DIR)/simvm/%.o: $(REPO_ROOT)/ports/vm_sys_sim/%.c
 	@mkdir -p $(dir $@)

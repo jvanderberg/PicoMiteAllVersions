@@ -70,30 +70,6 @@ int SaveNextData = 0;
 struct sa_data datastore[MAXRESTORE];
 int restorepointer = 0;
 uint64_t g_flag = 0;
-const uint8_t pinlist[] = { //this is a Basic program to print out the status of all the pins
-    1, 132, 128, 95, 113, 37, 0,
-    1, 153, 128, 95, 113, 37, 144, 48, 32, 204, 32, 241, 109, 97, 120, 32, 103, 112, 41, 0,
-    1, 168, 128, 34, 71, 80, 34, 130, 186, 95, 113, 37, 41, 44, 32, 241, 112, 105, 110, 110, 111, 32, 34, 71, 80, 34, 130, 186,
-    95, 113, 37, 41, 41, 44, 241, 112, 105, 110, 32, 241, 112, 105, 110, 110, 111, 32, 34, 71, 80, 34, 130, 186, 95, 113, 37, 41, 41, 41, 0,
-    1, 166, 128, 0,
-    1, 147, 128, 95, 113, 37, 0, 0};
-const uint8_t i2clist[] = { //this is a Basic program to print out the I2C devices connected to the SYSTEM I2C pins
-    1, 132, 128, 105, 110, 116, 101, 103, 101, 114, 32, 95, 97, 100, 0,
-    1, 132, 128, 105, 110, 116, 101, 103, 101, 114, 32, 120, 95, 44, 121, 95, 0,
-    1, 168, 128, 34, 32, 72, 69, 88, 32, 32, 48, 32, 32, 49, 32, 32, 50, 32, 32, 51, 32, 32, 52, 32, 32, 53, 32, 32, 54, 32, 32, 55, 32, 32,
-    56, 32, 32, 57, 32, 32, 65, 32, 32, 66, 32, 32, 67, 32, 32, 68, 32, 32, 69, 32, 32, 70, 34, 0,
-    1, 153, 128, 121, 95, 32, 144, 32, 48, 32, 204, 32, 55, 0,
-    1, 168, 128, 34, 32, 34, 59, 32, 164, 121, 95, 44, 32, 49, 41, 59, 32, 34, 48, 58, 32, 34, 59, 0,
-    1, 153, 128, 120, 95, 32, 144, 32, 48, 32, 204, 32, 49, 53, 0,
-    1, 161, 128, 95, 97, 100, 32, 144, 32, 121, 95, 32, 133, 32, 49, 54, 32, 130, 32, 120, 95, 0,
-    1, 158, 128, 241, 83, 89, 83, 84, 69, 77, 32, 73, 50, 67, 41, 144, 34, 73, 50, 67, 34, 32, 203, 32, 228, 128, 99, 104,
-    101, 99, 107, 32, 95, 97, 100, 32, 199, 32, 229, 128, 32, 99, 104, 101, 99, 107, 32, 95, 97, 100, 0,
-    1, 158, 128, 243, 68, 41, 32, 144, 32, 48, 32, 203, 0,
-    1, 158, 128, 95, 97, 100, 32, 144, 32, 48, 32, 203, 32, 168, 128, 34, 45, 45, 32, 34, 59, 0,
-    1, 158, 128, 95, 97, 100, 32, 143, 32, 48, 32, 203, 32, 168, 128, 164, 95, 97, 100, 44, 32, 50, 41, 59, 34, 32, 34, 59, 0,
-    1, 139, 128, 0, 1, 168, 128, 34, 45, 45, 32, 34, 59, 0, 1, 143, 128, 0, 1, 166, 128, 120, 95, 0,
-    1, 168, 128, 0, 1, 166, 128, 121, 95, 0, 1, 147, 128, 120, 95, 44, 121, 95, 0,
-    1, 147, 128, 95, 97, 100, 0, 0};
 // stack to keep track of nested FOR/NEXT loops
 struct s_forstack g_forstack[MAXFORLOOPS + 1];
 int g_forindex;
@@ -877,13 +853,12 @@ void MIPS16 cmd_list(void) {
 		 * requires the RP2350A package. On every other target this
 		 * branch is a no-op. */
         if (!rp2350a) error("Incompatible board, RP2350A only");
-        CallExecuteProgram((char *)pinlist);
+        checkend(p);
+        ListPins();
         return;
     } else if ((p = checkstring(cmdline, (unsigned char *)"SYSTEM I2C"))) {
-        if (I2C0locked || I2C1locked)
-            CallExecuteProgram((char *)i2clist);
-        else
-            error("System I2c not defined");
+        checkend(p);
+        ListSystemI2C();
         return;
     } else if ((p = checkstring(cmdline, (unsigned char *)"COMMANDS"))) {
         int ListCnt = 2;
@@ -3394,7 +3369,7 @@ unsigned char * CheckIfTypeSpecified(unsigned char * p, int * type, int AllowDef
     return tp;
 }
 
-unsigned char * SetValue(unsigned char * p, int t, void * v) {
+unsigned char * SetValue(unsigned char * p, int t, void * v, int maxlen) {
     MMFLOAT f;
     int64_t i64;
     unsigned char * s;
@@ -3402,6 +3377,7 @@ unsigned char * SetValue(unsigned char * p, int t, void * v) {
     strcpy(TempCurrentSubFunName, (char *)CurrentSubFunName); // save the current sub/fun name
     if (t & T_STR) {
         p = evaluate(p, &f, &i64, &s, &t, true);
+        if (*s > maxlen) error("String too long"); // the variable's or the member's LENGTH
         Mstrcpy(v, s);
     } else if (t & T_NBR) {
         p = evaluate(p, &f, &i64, &s, &t, false);
@@ -3540,7 +3516,7 @@ void MIPS16 cmd_dim(void) {
                                     else
                                         error("Unsupported member type in initialisation");
 
-                                    p = SetValue(p, member->type, member_ptr);
+                                    p = SetValue(p, member->type, member_ptr, member->size);
                                     member_ptr += elem_size;
 
                                     skipspace(p);
@@ -3562,7 +3538,7 @@ void MIPS16 cmd_dim(void) {
                         }
                         do {
                             p++; // step over the opening bracket or terminating comma
-                            p = SetValue(p, type, v);
+                            p = SetValue(p, type, v, g_vartbl[VIndexSave].size);
                             if (type & T_STR) v = (char *)v + g_vartbl[VIndexSave].size + 1;
                             if (type & T_NBR) v = (char *)v + sizeof(MMFLOAT);
                             if (type & T_INT) v = (char *)v + sizeof(int64_t);
@@ -3572,7 +3548,7 @@ void MIPS16 cmd_dim(void) {
                         if (*p != ')') error("Number of initialising values");
                         if (j != 0) error("Number of initialising values");
                     } else
-                        SetValue(p, type, v);
+                        SetValue(p, type, v, g_vartbl[VIndexSave].size);
                 }
                 type = ImpliedType;
             } else {
@@ -4696,14 +4672,18 @@ void replaceAlpha(char * str, const char * replacements[MMEND]) {
             char alpha = str[i + 2];                              // Extract the letter 'alpha'
             const char * replacement = replacements[alpha - 'A']; // Get the replacement string
 
-            // Copy the replacement string into the buffer
-            strcpy(&buffer[bufferIndex], replacement);
-            bufferIndex += strlen(replacement);
+            // Copy the replacement string into the buffer, as much as fits
+            int rlen = strlen(replacement);
+            if (bufferIndex + rlen > STRINGSIZE - 1) rlen = STRINGSIZE - 1 - bufferIndex;
+            memcpy(&buffer[bufferIndex], replacement, rlen);
+            bufferIndex += rlen;
 
             i += 4; // Move past "~(X)"
-        } else {
+        } else if (bufferIndex < STRINGSIZE - 1) {
             // Copy the current character to the buffer
             buffer[bufferIndex++] = str[i++];
+        } else {
+            break; // the buffer is full: the rest of the line is dropped
         }
     }
 
@@ -4879,8 +4859,10 @@ void execute(char * mycmd) {
     // first save the current token buffer in case we are in immediate mode
     // we have to fool the tokeniser into thinking that it is processing a program line entered at the console
     skipspace(mycmd);
-    strcpy((char *)inpbuf, (const char *)getCstring((unsigned char *)mycmd));                     // then copy the argument
-    if (!(toupper(inpbuf[0]) == 'R' && toupper(inpbuf[1]) == 'U' && toupper(inpbuf[2]) == 'N')) { //convert the string to upper case
+    strcpy((char *)inpbuf, (const char *)getCstring((unsigned char *)mycmd)); // then copy the argument
+    // the word RUN, not any text that starts with R, U, N (runs = 5, running = 1)
+    unsigned char * rp = checkstring(inpbuf, (unsigned char *)"RUN");
+    if (rp == NULL) { //convert the string to upper case
         while (inpbuf[i]) {
             if (inpbuf[i] == 34) {
                 if (toggle == 0)
@@ -4907,23 +4889,13 @@ void execute(char * mycmd) {
         if (CurrentLinePtr) nextstmt = ttp;
         return;
     } else {
-        unsigned char * p = inpbuf;
-        //		char* q;
-        //		char fn[STRINGSIZE] = { 0 };
+        // the RUN token, then the text after the word (fixed offsets assumed
+        // "RUN" and one space: a bare RUN moved strlen - 4 = (size_t)-1 bytes)
         unsigned short tkn = GetCommandValue((unsigned char *)"RUN");
         tknbuf[0] = (tkn & 0x7f) + C_BASETOKEN;
         tknbuf[1] = (tkn >> 7) + C_BASETOKEN; //tokens can be 14-bit
-        p[0] = (tkn & 0x7f) + C_BASETOKEN;
-        p[1] = (tkn >> 7) + C_BASETOKEN; //tokens can be 14-bit
-        memmove(&p[2], &p[4], strlen((char *)p) - 4);
-        /*		if ((q = strchr((char *)p, ':'))) {
-			q--;
-			*q = '0';
-		}*/
-        p[strlen((char *)p) - 2] = 0;
-        //		MMPrintString(fn); PRet();
-        //		CloseAudio(1);
-        strcpy((char *)tknbuf, (char *)inpbuf);
+        strcpy((char *)tknbuf + 2, (char *)rp);
+        tknbuf[strlen((char *)tknbuf) + 1] = 0;
         if (CurrentlyPlaying != P_NOTHING) CloseAudio(1);
         longjmp(jmprun, 1);
     }

@@ -596,13 +596,13 @@ void cmd_longString(void) {
         int i, j;
         getargs(&tp, 5, (unsigned char *)",");
         if (argc != 5) error("Argument count");
-        int64_t nbr = getinteger(argv[2]);
-        i = nbr;
+        int64_t nbr = getint(argv[2], 0, 0x7FFFFFFF);
         j = parseintegerarray(argv[0], &dest, 1, 1, NULL, true) - 1;
         q = (char *)&dest[1];
         dest[0] = 0;
         p = (char *)getstring(argv[4]);
         if (nbr > *p) nbr = *p;
+        i = nbr; // the count cut to the string's length
         p++;
         if (j * 8 < dest[0] + nbr) error("Integer array too small");
         while (i--) *q++ = *p++;
@@ -621,7 +621,7 @@ void cmd_longString(void) {
         q = (char *)&dest[1];
         parseintegerarray(argv[2], &src, 2, 1, NULL, false);
         p = (char *)&src[1];
-        nbr = i = getinteger(argv[4]);
+        nbr = i = getint(argv[4], 0, 0x7FFFFFFF);
         if (nbr > src[0]) nbr = i = src[0];
         if (j * 8 < i) error("Destination array too small");
         while (i--) *q++ = *p++;
@@ -640,7 +640,7 @@ void cmd_longString(void) {
         q = (char *)&dest[1];
         parseintegerarray(argv[2], &src, 2, 1, NULL, false);
         p = (char *)&src[1];
-        nbr = i = getinteger(argv[4]);
+        nbr = i = getint(argv[4], 0, 0x7FFFFFFF);
         if (nbr > src[0]) {
             nbr = i = src[0];
         } else
@@ -664,11 +664,11 @@ void cmd_longString(void) {
         p = (char *)&src[1];
         start = getint(argv[4], 1, src[0]);
         if (argc == 7)
-            nbr = getinteger(argv[6]);
+            nbr = getint(argv[6], 0, 0x7FFFFFFF);
         else
             nbr = src[0];
         p += start - 1;
-        if (nbr + start > src[0]) {
+        if (nbr > src[0] - start + 1) { // (nbr + start could overflow)
             nbr = src[0] - start + 1;
         }
         i = nbr;
@@ -993,8 +993,8 @@ void fun_LGetStr(void) {
     s += (start - 1);
     p = (char *)sret + 1;
     *sret = nbr;
-    while (nbr--) *p++ = *s++;
-    *p = 0;
+    while (nbr--) *p++ = *s++; // (no terminating zero: the string is length-prefixed, and at 255 characters it
+                               // would land one byte past the 256-byte temporary string)
     targ = T_STR;
 }
 
@@ -1053,12 +1053,24 @@ void fun_LInstr(void) {
         MtoC((unsigned char *)srch);
         temp = findvar(argv[6], V_FIND);
         if (!(g_vartbl[g_VarIndex].type & T_NBR)) error("Invalid variable");
+        if (start < 0 || start > src[0]) { // a start outside the string finds nothing, as in the plain form
+            iret = 0;
+            if (temp) *temp = 0.0;
+            targ = T_INT;
+            return;
+        }
+        // &str[start + 8] is src[0] - start bytes with no terminator: search a
+        // terminated copy so the matcher can't run off the end of the array.
+        int hay_len = (int)(src[0] - start);
+        char * hay = (char *)GetTempMemory(hay_len + 1);
+        memcpy(hay, &str[start + 8], hay_len);
+        hay[hay_len] = 0;
         reti = regcomp(&regex, srch, 0);
         if (reti) {
             regfree(&regex);
             error("Could not compile regex");
         }
-        reti = regexec(&regex, &str[start + 8], 1, &pmatch, 0);
+        reti = regexec(&regex, hay, 1, &pmatch, 0);
         if (!reti) {
             iret = pmatch.rm_so + 1 + start;
             if (temp) *temp = (MMFLOAT)(pmatch.rm_eo - pmatch.rm_so);
@@ -1365,7 +1377,8 @@ void fun_format(void) {
             error("Illegal character in format specification");
     }
     if (inspec != 2) error("Format specification not found");
-    sret = GetTempMemory(STRINGSIZE); // this will last for the life of the command
+    // literal text (up to 253) + the field (up to 250): CtoM then refuses over 255
+    sret = GetTempMemory(2 * STRINGSIZE);
     sprintf((char *)sret, (char *)fmt, getnumber(argv[0]));
     CtoM(sret);
     targ = T_STR;

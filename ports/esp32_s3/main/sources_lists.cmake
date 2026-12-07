@@ -117,6 +117,7 @@ set(DEVICE_FACING_SRCS
     ${REPO_ROOT}/drivers/bmp_decoder/BmpDecoder.c
     ${REPO_ROOT}/drivers/i2c_bus/I2C.c
     ${REPO_ROOT}/third_party/regex/re.c
+    ${REPO_ROOT}/third_party/regex/regex.c
     ${REPO_ROOT}/third_party/picojpeg/picojpeg.c
 )
 

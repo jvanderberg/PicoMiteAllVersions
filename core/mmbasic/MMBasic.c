@@ -1835,11 +1835,14 @@ unsigned char * getFstring(unsigned char * p) {
     for (int i = 1; i <= *tp; i++)
         if (tp[i] == '\\') tp[i] = '/';
     if ((toupper(tp[1]) == 'A' || toupper(tp[1]) == 'B' || toupper(tp[1]) == 'C') && tp[2] == ':' && !(tp[3] == '/')) {
+        if (tp[0] >= MAXSTRLEN) error("Pathname too long"); // no room for the '/'
         memmove(&tp[4], &tp[3], tp[0] - 2);
         tp[3] = '/';
         tp[0]++;
     }
     MtoC(tp);
+    // the path buffers are char[FF_MAX_LFN]
+    if (strlen((char *)tp) >= FF_MAX_LFN) error("Filename > % characters", FF_MAX_LFN - 1);
     return tp;
 }
 
@@ -3325,12 +3328,14 @@ void MIPS16 error(char * msg, ...) {
         }
     }
     int line_num = -2;
-    if (CurrentLinePtr) {
-        tp = p = (char *)ProgMemory;
-        if (Option.LIBRARY_FLASH_SIZE == MAX_PROG_SIZE && CurrentLinePtr < LibMemory + MAX_PROG_SIZE)
-            tp = p = (char *)LibMemory;
-        //if(*CurrentLinePtr != T_NEWLINE && CurrentLinePtr < ProgMemory + MAX_PROG_SIZE) {
-        if (*CurrentLinePtr != T_NEWLINE && ((CurrentLinePtr < ProgMemory + MAX_PROG_SIZE) || (Option.LIBRARY_FLASH_SIZE == MAX_PROG_SIZE && CurrentLinePtr < LibMemory + MAX_PROG_SIZE))) {
+    /* A bridged statement from a FRUN file is reported by its FRUN line
+     * below: CurrentLinePtr then points at the bridge's buffer. */
+    int in_prog = CurrentLinePtr >= ProgMemory && CurrentLinePtr < ProgMemory + MAX_PROG_SIZE;
+    int in_lib = Option.LIBRARY_FLASH_SIZE == MAX_PROG_SIZE && CurrentLinePtr >= LibMemory &&
+                 CurrentLinePtr < LibMemory + MAX_PROG_SIZE;
+    if (CurrentLinePtr && bc_bridge_last_vm_line <= 0 && (in_prog || in_lib)) {
+        tp = p = (char *)(in_lib ? LibMemory : ProgMemory);
+        if (*CurrentLinePtr != T_NEWLINE) {
             // normally CurrentLinePtr points to a T_NEWLINE token but in this case it does not
             // so we have to search for the start of the line and set CurrentLinePtr to that
             while (*p != 0xff) {
@@ -3607,7 +3612,7 @@ void MIPS16 MMB_HOT_FUNC(ClearVars)(int level, bool all) {
                 hashnext = hashcurrent = g_hashlist[i].hash;
                 hashnext++;
                 hashnext %= MAXVARS / 2;
-                if (((g_vartbl[hashcurrent].type & (T_STR | T_STRUCT)) || g_vartbl[hashcurrent].dims[0] != 0) && !(g_vartbl[hashcurrent].type & T_PTR) && ((uint32_t)g_vartbl[hashcurrent].val.s < (uint32_t)MMHeap + heap_memory_size) && ((uint32_t)g_vartbl[hashcurrent].val.s > (uint32_t)MMHeap)) {
+                if (((g_vartbl[hashcurrent].type & (T_STR | T_STRUCT)) || g_vartbl[hashcurrent].dims[0] != 0) && !(g_vartbl[hashcurrent].type & T_PTR) && ((unsigned char *)g_vartbl[hashcurrent].val.s < MMHeap + heap_memory_size) && ((unsigned char *)g_vartbl[hashcurrent].val.s >= MMHeap)) {
                     FreeMemorySafe((void **)&g_vartbl[hashcurrent].val.s);
                     // free any memory (if allocated) — T_STRUCT included so struct locals
                     // get their GetMemory-allocated backing buffer released on scope exit
@@ -3627,7 +3632,7 @@ void MIPS16 MMB_HOT_FUNC(ClearVars)(int level, bool all) {
     } else {
         for (i = 0; i < MAXVARS; i++) {
             if (((g_vartbl[i].type & (T_STR | T_STRUCT)) || g_vartbl[i].dims[0] != 0) && !(g_vartbl[i].type & T_PTR)) {
-                if ((uint32_t)g_vartbl[i].val.s > (uint32_t)MMHeap && (uint32_t)g_vartbl[i].val.s < (uint32_t)MMHeap + heap_memory_size) {
+                if ((unsigned char *)g_vartbl[i].val.s >= MMHeap && (unsigned char *)g_vartbl[i].val.s < MMHeap + heap_memory_size) {
                     FreeMemorySafe((void **)&g_vartbl[i].val.s); // free any memory (if allocated)
                 }
             }
@@ -3636,7 +3641,7 @@ void MIPS16 MMB_HOT_FUNC(ClearVars)(int level, bool all) {
              * is always false and this branch is a no-op. */
             if (all) {
                 if (((g_vartbl[i].type & (T_STR | T_STRUCT)) || g_vartbl[i].dims[0] != 0) && !(g_vartbl[i].type & T_PTR)) {
-                    if ((uint32_t)g_vartbl[i].val.s > (uint32_t)PSRAMbase && (uint32_t)g_vartbl[i].val.s < (uint32_t)PSRAMbase + PSRAMsize) {
+                    if (PSRAMsize && (uintptr_t)g_vartbl[i].val.s >= PSRAMbase && (uintptr_t)g_vartbl[i].val.s < PSRAMbase + PSRAMsize) {
                         FreeMemorySafe((void **)&g_vartbl[i].val.s); // free any memory (if allocated)
                     }
                 }

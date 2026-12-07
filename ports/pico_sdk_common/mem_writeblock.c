@@ -65,6 +65,7 @@ void MIPS16 SaveProgramToRAM(unsigned char * pm, int msg, uint8_t * ram) {
     int nbr, i, n, SaveSizeAddr;
     multi = false;
     uint32_t storedupdates[MAXCFUNCTION], updatecount = 0, realmemsave;
+    int toolong = 0; // a line over MAXSTRLEN, reported as such at exiterror
     initFonts();
     hal_keyboard_clear_repeat_state();
     memcpy(buf, tknbuf, STRINGSIZE); // save the token buffer because we are going to use it
@@ -78,12 +79,18 @@ void MIPS16 SaveProgramToRAM(unsigned char * pm, int msg, uint8_t * ram) {
             if (*pm == TAB) {
                 do {
                     *p++ = ' ';
-                    if ((p - inpbuf) >= MAXSTRLEN) goto exiterror;
+                    if ((p - inpbuf) >= MAXSTRLEN) {
+                        toolong = 1;
+                        goto exiterror;
+                    }
                 } while ((p - inpbuf) % 2);
             } else {
                 if (isprint((uint8_t)*pm)) {
                     *p++ = *pm;
-                    if ((p - inpbuf) >= MAXSTRLEN) goto exiterror;
+                    if ((p - inpbuf) >= MAXSTRLEN) {
+                        toolong = 1;
+                        goto exiterror;
+                    }
                 }
             }
             prevchar = *pm++;
@@ -348,7 +355,7 @@ exiterror:
     MemWriteByte(0);
     MemWriteByte(0); // terminate the program in flash
     MemWriteClose();
-    error("Not enough memory");
+    error(toolong ? "Line is too long" : "Not enough memory");
 }
 int MemLoadProgram(unsigned char * fname, unsigned char * ram) {
     int fnbr;

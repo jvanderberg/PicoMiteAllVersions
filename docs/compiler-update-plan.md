@@ -66,6 +66,7 @@ Confirmed gaps, in addition to survey §2.3 (V1–V9):
 | C17 | VM runtime errors use their own wording: "Division by zero" (interpreter: "Divide by zero"), "Array index out of bounds" ("Index out of bounds"; a negative index is "Dimensions", a wrong subscript count "Array dimensions"), "SQR of negative number" / "LOG of non-positive number" ("Negative argument"; `LOG(0)` is "Divide by zero"), "RETURN without GOSUB" ("Nothing to return to"), "STRING$ count out of range" ("300 is invalid (valid is 0 to 255)"), "Call stack overflow" ("Too many nested SUB/FUN", reported on the SUB line). | `bc_vm.c`, `vm_sys_*.c` |
 | C18 | The VM skips argument range checks the interpreter makes: `MID$` start 0 or negative length, `LEFT$`/`RIGHT$` negative count, `CHR$(300)`, `FIELD$` index 0, `CINT` overflow ("Number too large"), too many arguments to a FUNCTION ("Argument list"). | `bc_vm.c`, `bc_source.c` |
 | C19 | Errors that behave differently: READ of a string into a number ("Expected a number", reported on the DATA line); `FOR … STEP 0` (the VM raises an error, the interpreter loops). | `bc_vm.c` |
+| C20 | VM file commands resolve paths with their own code instead of the interpreter's: a name longer than the path buffer is silently cut short (and a different file opened), errors are "File error" where the interpreter names the fault ("Could not find the path", "Filename > n characters"), and CHDIR stores the path without its drive. | `vm_sys_file.c` |
 
 Constraints:
 - **RP2040 compile tables:** 16 KB code, 128 slots, 32 SUBs (`ports/bc_tables_rp2040.h`), against a 128 KB heap. FRUN together with FASTGFX already doesn't fit.
@@ -108,8 +109,8 @@ Nothing else can be judged without these.
 - [x] **Fidelity corpus** `ports/host_native/tests/fidelity/`, run by
   `run_fidelity_tests.sh` and gated in `validate_all.sh`. Each test carries
   `GAP:` / `STATUS: open|fixed` / `FIX:` headers; the runner fails when a
-  fixed test fails or an open test passes. 22 tests cover C1–C3, C5–C9, C11,
-  C15–C19 and V1, V3–V9 (V2 inside C6). The corpus README explains why C4, C10, C12
+  fixed test fails or an open test passes. 23 tests cover C1–C3, C5–C9, C11,
+  C15–C20 and V1, V3–V9 (V2 inside C6). The corpus README explains why C4, C10, C12
   and C13 have no test yet.
 - [x] **Benchmark harness** `ports/host_native/run_benchmarks.sh` over
   upstream's kernels, vendored unchanged in `demos/bench/upstream/`, and our
@@ -204,13 +205,14 @@ Independent of fallback, and shippable on its own.
   - Interrupt SUBs the VM can't compile run through the bridge, with `InterruptReturn` honoured.
   - Test with Phase 0's tick timer.
 - [ ] **Bridge state flow:** local strings get their own storage (C2); by-ref parameters go through `local_ref_val` (C3); local arrays sync back and rebind (C4).
-- [ ] **Typed bridged functions:** type multi-type functions (`Eval(`, `MM.Info(`) by context (C8). Support all `MM.INFO(` forms by bridging (V7) and `STR$(x, m, n)` (V8).
+- [x] **Typed bridged functions** (C8): a bridged function that chooses its result type at run time is typed from its sub-function keyword (`MATH`, `STR2BIN`, `SPRITE`, `GPS`), the called function (`CALL("name")`) or the assignment target (`EVAL`, `CALL`); the bridge converts an integer or float result to the compiled type. `CHOICE` compiles natively and evaluates only the selected value. Tests `t272_runtime_typed_functions`, fidelity `c08`.
+- [ ] **Bridged MM.INFO and STR$:** all `MM.INFO(` forms by bridging (V7) and `STR$(x, m, n)` (V8).
 - [ ] **TRACE** prints line numbers in the VM (C9).
-- [ ] **Runtime errors as the interpreter raises them:** the interpreter's wording (C17), its argument range checks (C18), and READ / `STEP 0` behaviour (C19). LENGTH on string scalars (C15) and `LOCAL … LENGTH` (C16).
+- [ ] **Runtime errors as the interpreter raises them:** the interpreter's wording (C17), its argument range checks (C18), READ / `STEP 0` behaviour (C19), and file paths and file errors through the interpreter's path code (C20). LENGTH on string scalars (C15) and `LOCAL … LENGTH` (C16).
 - [ ] **Remaining VM rows from the true-up survey:** whole-array copy (V3), `DO UNTIL` (V4, interpreter side), MIN/MAX on long lines (V6), the `INT` range error matching the interpreter (W13), `Choice`, `MM.END` and assignment on the first `=` (W5, W7, W8) where the VM shares the bug.
 - [ ] **Audit and test the rest:** CHAIN (today it would act on the bridge's copy of the program), RUN inside a program, `CONTINUE` after Ctrl-C, `MM.STARTUP`, `END` inside nested calls.
 
-Exit: every fidelity test for C1–C19 and V1–V9 passes in compare mode.
+Exit: every fidelity test for C1–C20 and V1–V9 passes in compare mode.
 
 ## Phase 4 — Bridge on shared storage
 
@@ -267,7 +269,7 @@ The new leg exposed VM bugs, fixed with this phase:
   reports it: `[n] statement` from the program in memory, then `Error : …`,
   with no `[VM line n]` tag or VM state dump (`bc_vm_error_line_ptr()`).
   The compare harness's `EXPECT_ERROR_LINE:` header checks the line in the
-  interpreter and compiled-RUN legs. The messages themselves are C17–C19.
+  interpreter and compiled-RUN legs. The messages themselves are C17–C20.
 
 ## Phase 7 — SHADOW on device
 

@@ -58,6 +58,7 @@ static int read_logical_line(const char ** linep, char * out, size_t out_cap,
     while (*line) {
         const char * eol = find_line_end(line);
         size_t len = (size_t)(eol - line);
+        if (out_len + len >= MAXSTRLEN) return -1; // as the device loader: refused, not cut
         if (out_len + len > out_cap - 1) len = (out_cap - 1) - out_len;
         memcpy(out + out_len, line, len);
         out_len += len;
@@ -87,6 +88,7 @@ static int read_batch_line(const char ** linep, char * out, size_t out_cap) {
     if (*line == '\0') return 0;
     eol = find_line_end(line);
     len = (size_t)(eol - line);
+    if (len >= MAXSTRLEN) return -1; // as the device loader: refused, not cut
     if (len > out_cap - 1) len = out_cap - 1;
     memcpy(out, line, len);
     out[len] = '\0';
@@ -130,6 +132,12 @@ int mmbasic_tokenise_source_to_progmem(const char * source, unsigned flags) {
             has_line = read_batch_line(&line, logical, sizeof(logical));
         }
         if (!has_line) break;
+        if (has_line < 0) {
+            /* A line over MAXSTRLEN: leave an empty program, not a cut line. */
+            ProgMemory[0] = ProgMemory[1] = 0;
+            PSize = 0;
+            error("Line is too long");
+        }
 
         len = strlen(logical);
         if (len == 0) continue;

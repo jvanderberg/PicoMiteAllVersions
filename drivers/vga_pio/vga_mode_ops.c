@@ -418,7 +418,7 @@ XGA:
 #endif
             }
 #ifdef rp2350
-            if (LayerBuf > (uint8_t *)PSRAMbase && LayerBuf < (uint8_t *)(PSRAMbase + 1024 * 1024 * 16)) {
+            if (LayerBuf >= (uint8_t *)PSRAMbase && LayerBuf < (uint8_t *)(PSRAMbase + 1024 * 1024 * 16)) {
                 FreeMemory((void *)LayerBuf);
                 error("Layer Buffer must be in tightly coupled RAM, declare before other variables");
             }

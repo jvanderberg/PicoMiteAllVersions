@@ -1648,6 +1648,79 @@ uint32_t __get_MSP(void) {
  * ESP32 port (which doesn't compile MM_Misc.c) can reuse the same
  * drivecheck + lfs_stat / f_stat routing. */
 
+/* MM.INFO(PINNO name): the physical pin of a GPn name, a pin alias or a
+ * string expression giving one. */
+static int mminfo_pinno(unsigned char * tp) {
+    int pin, ret;
+    MMFLOAT f;
+    int64_t i64;
+    unsigned char * ss;
+    int t = 0;
+    char code, *ptr;
+    char * string = GetTempMemory(STRINGSIZE);
+    skipspace(tp);
+    ret = port_pinno_alias_for_name((const char *)tp);
+    if (ret) return ret;
+    if (codecheck(tp)) evaluate(tp, &f, &i64, &ss, &t, false);
+    if (t & T_STR) {
+        ptr = (char *)getCstring(tp);
+        strcpy(string, ptr);
+    } else {
+        strcpy(string, (char *)tp);
+    }
+    ret = port_pinno_alias_for_name((const char *)string);
+    if (ret) return ret;
+    if (!(code = codecheck((unsigned char *)string)))
+        string += 2;
+    else
+        error("Syntax");
+    pin = getinteger((unsigned char *)string);
+    if (!code) pin = codemap(pin);
+    if (port_pin_is_reserved_alias(pin)) return pin;
+    if (IsInvalidPin(pin)) error("Invalid pin");
+    return pin;
+}
+
+/* MM.INFO(PIN n): what pin n is used for, as a C string in out. */
+static void mminfo_pin_text(int pin, char * out) {
+    const char * reserved = port_pin_reserved_label(pin);
+    if (reserved) {
+        strcpy(out, reserved);
+        return;
+    }
+    if (IsInvalidPin(pin))
+        strcpy(out, "Invalid");
+    else
+        strcpy(out, PinFunction[ExtCurrentConfig[pin] & 0xFF]);
+    if (ExtCurrentConfig[pin] & EXT_BOOT_RESERVED) {
+        strcpy(out, "Boot Reserved : ");
+        strcat(out, pinsearch(pin));
+    }
+    if (ExtCurrentConfig[pin] & EXT_COM_RESERVED) strcat(out, ": Reserved for function");
+    if (ExtCurrentConfig[pin] & EXT_DS18B20_RESERVED) strcat(out, ": In use for DS18B20");
+}
+
+/* LIST PINS: each GP pin, its physical pin and its use, one line each as
+ * PRINT "GP"+STR$(n), MM.INFO(PINNO ...), MM.INFO(PIN ...) prints them. */
+void ListPins(void) {
+    char name[8];
+    char * text = (char *)GetTempMemory(STRINGSIZE);
+    int maxgp = (HAL_PORT_GPIO_COUNT > 30 && !rp2350a) ? 47 : 29; // MM.INFO(MAX GP)
+    for (int gp = 0; gp <= maxgp; gp++) {
+        sprintf(name, "GP%d", gp);
+        int pin = mminfo_pinno((unsigned char *)name);
+        MMPrintString(name);
+        MMputchar('\t', 0);              // PRINT's comma
+        if (pin >= 0) MMputchar(' ', 0); // the space PRINT puts before a number
+        PInt(pin);
+        MMputchar('\t', 0);
+        mminfo_pin_text(pin, text);
+        MMPrintString(text);
+        MMPrintString("\r\n");
+        CheckAbort();
+    }
+}
+
 void MIPS16 fun_info(void) {
     unsigned char * tp;
     sret = GetTempMemory(STRINGSIZE); // this will last for the life of the command
@@ -2086,44 +2159,7 @@ void MIPS16 fun_info(void) {
             error("Syntax");
     } else if (*ep == 'p' || *ep == 'P') {
         if ((tp = checkstring(ep, (unsigned char *)"PINNO"))) {
-            int pin;
-            MMFLOAT f;
-            int64_t i64;
-            unsigned char * ss;
-            int t = 0;
-            char code, *ptr;
-            char * string = GetTempMemory(STRINGSIZE);
-            skipspace(tp);
-            iret = port_pinno_alias_for_name((const char *)tp);
-            if (iret) {
-                targ = T_INT;
-                return;
-            }
-            if (codecheck(tp)) evaluate(tp, &f, &i64, &ss, &t, false);
-            if (t & T_STR) {
-                ptr = (char *)getCstring(tp);
-                strcpy(string, ptr);
-            } else {
-                strcpy(string, (char *)tp);
-            }
-            iret = port_pinno_alias_for_name((const char *)string);
-            if (iret) {
-                targ = T_INT;
-                return;
-            }
-            if (!(code = codecheck((unsigned char *)string)))
-                string += 2;
-            else
-                error("Syntax");
-            pin = getinteger((unsigned char *)string);
-            if (!code) pin = codemap(pin);
-            if (port_pin_is_reserved_alias(pin)) {
-                iret = pin;
-                targ = T_INT;
-                return;
-            }
-            if (IsInvalidPin(pin)) error("Invalid pin");
-            iret = pin;
+            iret = mminfo_pinno(tp);
             targ = T_INT;
             return;
         } else if ((tp = checkstring(ep, (unsigned char *)"PERSISTENT"))) {
@@ -2165,25 +2201,7 @@ void MIPS16 fun_info(void) {
             if (!(code = codecheck(tp))) tp += 2;
             pin = getinteger(tp);
             if (!code) pin = codemap(pin);
-            {
-                const char * reserved = port_pin_reserved_label(pin);
-                if (reserved) {
-                    strcpy((char *)sret, reserved);
-                    CtoM(sret);
-                    targ = T_STR;
-                    return;
-                }
-            }
-            if (IsInvalidPin(pin))
-                strcpy((char *)sret, "Invalid");
-            else
-                strcpy((char *)sret, PinFunction[ExtCurrentConfig[pin] & 0xFF]);
-            if (ExtCurrentConfig[pin] & EXT_BOOT_RESERVED) {
-                strcpy((char *)sret, "Boot Reserved : ");
-                strcat((char *)sret, pinsearch(pin));
-            }
-            if (ExtCurrentConfig[pin] & EXT_COM_RESERVED) strcat((char *)sret, ": Reserved for function");
-            if (ExtCurrentConfig[pin] & EXT_DS18B20_RESERVED) strcat((char *)sret, ": In use for DS18B20");
+            mminfo_pin_text(pin, (char *)sret);
             CtoM(sret);
             targ = T_STR;
             return;

@@ -284,6 +284,7 @@ void fun_str2bin(void) {
     char * p;
     p = (char *)getstring(argv[2]);
     int len = p[0];
+    if (len > 8) error("String length"); // map holds 8 bytes: no type takes more, so check before copying
     map.l = 0;
     for (j = 0; j < len; j++) map.c[j] = p[j + 1];
     if (argc == 5) { // big endian so swap byte order
@@ -1366,7 +1367,7 @@ void MMB_DISPATCH_FUNC(fun_ternary)(void) {
     int t = T_NOTYPE;
     getargs(&ep, 5, (unsigned char *)",");
     if (argc != 5) error("Syntax");
-    int which = getnumber(argv[0]);
+    int which = (getnumber(argv[0]) != 0); // any non-zero value is true, 0.5 too
     if (which) {
         evaluate(argv[2], &f, &i64, &s, &t, false);
     } else {

@@ -75,6 +75,11 @@ static const mm_runtime_adapter host_boot_adapter = {
 static char interp_output[CAPTURE_SIZE];
 static char vm_output[CAPTURE_SIZE];
 static char compiled_output[CAPTURE_SIZE];
+
+/* A program the loader refuses (a line over 255 characters): the error it
+ * printed, reported by the interpreter and compiled-RUN legs as their run. */
+static int g_load_failed;
+static char load_output[CAPTURE_SIZE];
 static char * capture_buf = NULL;
 static char * capture_ptr = NULL;
 static int capture_remaining = 0;
@@ -332,7 +337,13 @@ char * read_basic_source_file(const char * filename) {
  * Run via the old interpreter with output capture.
  * Returns 0 on normal completion, non-zero on error.
  */
+extern int host_error_reported; /* host_runtime.c: error() reported an error */
+
 static int run_interpreter(char * output, int outsize) {
+    if (g_load_failed) {
+        snprintf(output, outsize, "%s", load_output);
+        return 1;
+    }
     start_capture(output, outsize);
     int result = 0;
 
@@ -342,15 +353,16 @@ static int run_interpreter(char * output, int outsize) {
     ClearRuntime(true);
     MMErrMsg[0] = '\0';
     MMerrno = 0;
+    host_error_reported = 0;
     mmbasic_runtime_port_begin();
     PrepareProgram(1);
     if (setjmp(mark) == 0) {
         mark_armed = 1;
         ExecuteProgram(ProgMemory);
-        result = host_runtime_timed_out() ? 2 : (MMErrMsg[0] ? 1 : 0);
+        result = host_runtime_timed_out() ? 2 : (host_error_reported ? 1 : 0);
     } else {
         error_in_recovery = 0;
-        result = host_runtime_timed_out() ? 2 : (MMErrMsg[0] ? 1 : 0);
+        result = host_runtime_timed_out() ? 2 : (host_error_reported ? 1 : 0);
     }
 
     host_runtime_finish();
@@ -373,14 +385,15 @@ static int run_bytecode_vm_source(const char * source, const char * source_name,
     ClearRuntime(true);
     MMErrMsg[0] = '\0';
     MMerrno = 0;
+    host_error_reported = 0;
     mmbasic_runtime_port_begin();
     if (setjmp(mark) == 0) {
         mark_armed = 1;
         bc_run_source_string(source, source_name);
-        result = host_runtime_timed_out() ? 2 : (MMErrMsg[0] ? 1 : 0);
+        result = host_runtime_timed_out() ? 2 : (host_error_reported ? 1 : 0);
     } else {
         error_in_recovery = 0;
-        result = host_runtime_timed_out() ? 2 : (MMErrMsg[0] ? 1 : 0);
+        result = host_runtime_timed_out() ? 2 : (host_error_reported ? 1 : 0);
     }
 
     host_runtime_finish();
@@ -394,6 +407,10 @@ static int run_bytecode_vm_source(const char * source, const char * source_name,
  * doesn't. Returns 0 on normal completion, non-zero on error.
  */
 static int run_compiled(char * output, int outsize) {
+    if (g_load_failed) {
+        snprintf(output, outsize, "%s", load_output);
+        return 1;
+    }
     start_capture(output, outsize);
     int result = 0;
     unsigned char saved_compile = Option.Compile;
@@ -404,6 +421,7 @@ static int run_compiled(char * output, int outsize) {
     ClearRuntime(true);
     MMErrMsg[0] = '\0';
     MMerrno = 0;
+    host_error_reported = 0;
     mmbasic_runtime_port_begin();
     Option.Compile = 1;
     if (setjmp(mark) == 0) {
@@ -412,10 +430,10 @@ static int run_compiled(char * output, int outsize) {
         strcpy((char *)inpbuf, "RUN");
         tokenise(true);
         ExecuteProgram(tknbuf);
-        result = host_runtime_timed_out() ? 2 : (MMErrMsg[0] ? 1 : 0);
+        result = host_runtime_timed_out() ? 2 : (host_error_reported ? 1 : 0);
     } else {
         error_in_recovery = 0;
-        result = host_runtime_timed_out() ? 2 : (MMErrMsg[0] ? 1 : 0);
+        result = host_runtime_timed_out() ? 2 : (host_error_reported ? 1 : 0);
     }
     Option.Compile = saved_compile;
 
@@ -488,6 +506,7 @@ static int run_repl(void) {
     ClearRuntime(true);
     MMErrMsg[0] = '\0';
     MMerrno = 0;
+    host_error_reported = 0;
 
     /* Terminal geometry. Option.Height/Width are signed char, so clamp
      * to [SCREENHEIGHT, 127] / [SCREENWIDTH, 127]. Fall back if we can't
@@ -754,14 +773,15 @@ int main(int argc, char ** argv) {
         vm_sys_file_reset();
         MMErrMsg[0] = '\0';
         MMerrno = 0;
+        host_error_reported = 0;
         mmbasic_runtime_port_begin();
         if (setjmp(mark) == 0) {
             mark_armed = 1;
             bc_run_immediate(immediate_line);
-            rc = MMErrMsg[0] ? 1 : 0;
+            rc = host_error_reported ? 1 : 0;
         } else {
             error_in_recovery = 0;
-            rc = MMErrMsg[0] ? 1 : 0;
+            rc = host_error_reported ? 1 : 0;
         }
         host_runtime_finish();
         stop_capture();
@@ -904,11 +924,20 @@ int main(int argc, char ** argv) {
     if (!source_text) return 1;
 
     if (mode != MODE_VM_SOURCE_ONLY) {
-        if (mmbasic_tokenise_source_to_progmem(source_text,
-                                               MMBASIC_SOURCE_FLAGS_HOST_LOAD) != 0) {
-            free(source_text);
-            return 1;
+        /* The loader reports a refused program through error(), as LOAD
+         * does at the prompt. */
+        mmbasic_runtime_port_begin();
+        start_capture(load_output, CAPTURE_SIZE);
+        if (setjmp(mark) == 0) {
+            mark_armed = 1;
+            g_load_failed = mmbasic_tokenise_source_to_progmem(source_text,
+                                                               MMBASIC_SOURCE_FLAGS_HOST_LOAD) != 0;
+        } else {
+            error_in_recovery = 0;
+            g_load_failed = 1;
         }
+        stop_capture();
+        mark_armed = 0;
     }
 
     if (mode == MODE_INTERP_ONLY) {

@@ -976,6 +976,34 @@ void i2c2Check(unsigned char * p) {
     int ret = hal_i2c_master_read(1, (uint8_t)addr, &rxdata, 1, 0, 1000);
     I2C_SetStatusFromHal(ret);
 }
+/* LIST SYSTEM I2C: the devices on OPTION SYSTEM I2C's bus, as a table of the
+ * addresses 0 to 7F. Each address from 1 is probed as I2C CHECK / I2C2 CHECK
+ * probe one (a one-byte read, 1 ms timeout) and shown if it answers. */
+void ListSystemI2C(void) {
+    char s[8];
+    if (!(I2C0locked || I2C1locked)) error("System I2c not defined");
+    int bus = I2C0locked ? 0 : 1;
+    if (!(bus ? I2C2_enabled : I2C_enabled)) error("I2C not open");
+    MMPrintString(" HEX  0  1  2  3  4  5  6  7  8  9  A  B  C  D  E  F\r\n");
+    for (int addr = 0; addr < 0x80; addr++) {
+        uint8_t rxdata;
+        int found = 0;
+        if ((addr & 15) == 0) {
+            sprintf(s, " %X0: ", addr >> 4);
+            MMPrintString(s);
+        }
+        if (addr) {
+            I2C_SetStatusFromHal(hal_i2c_master_read(bus, (uint8_t)addr, &rxdata, 1, 0, 1000));
+            found = (mmI2Cvalue == 0);
+        }
+        if (found) {
+            sprintf(s, "%02X ", addr);
+            MMPrintString(s);
+        } else
+            MMPrintString("-- ");
+        if ((addr & 15) == 15) MMPrintString("\r\n");
+    }
+}
 // receive data from an I2C slave - master mode
 void i2cReceive(unsigned char * p) {
     int addr, i2c_options, rcvlen;

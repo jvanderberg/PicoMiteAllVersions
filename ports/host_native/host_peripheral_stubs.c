@@ -1,7 +1,7 @@
 /*
  * host_peripheral_stubs.c — no-op stubs for commands/functions tied to
  * hardware the host build doesn't carry (I2C, SPI, PWM, PIO, GPS, UART,
- * CPU-specific pins, IR, watchdog, AES, xregex, etc.).
+ * CPU-specific pins, IR, watchdog, AES, etc.).
  *
  * Every symbol either returns a safe zero, silently no-ops, or errors
  * out if the user invokes a clearly-unsupported command on host.
@@ -539,22 +539,9 @@ uint32_t getFreeHeap(void) {
     return 0;
 }
 
-int xregcomp(void * preg, const char * pattern, int cflags) {
-    (void)preg;
-    (void)pattern;
-    (void)cflags;
-    return -1;
-}
-int xregexec(void * preg, const char * string, int nmatch, void * pmatch, int eflags) {
-    (void)preg;
-    (void)string;
-    (void)nmatch;
-    (void)pmatch;
-    (void)eflags;
-    return -1;
-}
-void xregfree(void * preg) {
-    (void)preg;
+/* LIST PINS: the host has no GPIO pins. */
+void ListPins(void) {
+    error("Not supported on host");
 }
 
 void AES_init_ctx(void * ctx, const uint8_t * key) {

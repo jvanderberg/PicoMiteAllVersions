@@ -82,32 +82,46 @@ old plan's "everything waits on `catchup-integration`" rule.
 One commit per item (or per tightly-related pair), each with a test that
 crashed or corrupted before the fix.
 
-- [ ] M1 `STR2BIN` overrun — `748fdc4`
-- [ ] M2 tokeniser MIN/MAX rewrite overflow; refuse a tokenised line > 255
+- [x] M1 `STR2BIN` overrun — `748fdc4`; test `t274_str2bin_long_string`
+- [x] M2 tokeniser MIN/MAX rewrite overflow; refuse a tokenised line > 255
   bytes with `Line is too long` (do not adopt upstream's other line-length
-  changes). Fix V6 (VM rejects the same line) in the same change.
-- [ ] M3 `DIM … LENGTH n = "longer"` — `9749c83`. Decide truncate vs error to
-  match upstream exactly.
-- [ ] M4 `FORMAT$` buffer — `02120e4`
-- [ ] M5 `LONGSTRING LOAD/LEFT/RIGHT/MID/COPY` — `8d44510`
-- [ ] M6 `LGETSTR$` off-by-one — `3654b6e`
-- [ ] M7 `LINSTR` negative start — `7b807c7`
-- [ ] M8 `MATH AES128/BASE64` output LENGTH — `51a1a57`
-- [ ] M9 BLIT odd-width nibble buffers (5 sites) — `4f51062`
-- [ ] M10 `LOAD JPG` greyscale row overrun — `8ade6c8`
-- [ ] M11 `SPRITE LOAD` bounds — `830e0cf`, `0c918d8`
-- [ ] M12 path-buffer length checks in `FileIO.c` — `0518dfc`. Test via a
-  POSIX-routed FS path on host; note memory `FF_MAX_LFN=63` truncation.
-- [ ] M13 `MATH CHI` table index
-- [ ] M14 hxcmod pattern/song bounds — `1da5d48`
-- [ ] M15 heap-start block never freed (`>` → `>=`) — `b61ed31`. Benchmark a
-  string-heavy program before/after; record in the commit.
-- [ ] M16 `EXECUTE "runs = 5"` parsed as RUN — `94d4da1`
-- [ ] M17 `pinlist[]`/`i2clist[]` stale tokens. Replace both stored programs
-  with C (as upstream did for I2C in `be4905b`) so token-table edits can never
-  break them again. Test `LIST PINS` output on host.
-- [ ] Re-check the "Suspected" bounds items (§2.4: PNG size overflow) and fix
-  those that hold up.
+  changes). Fix V6 (VM rejects the same line) in the same change. Every
+  loader (host, flash, XMODEM, VM source) refuses the line; tests
+  `t271_long_line_min_calls`, fidelity `v06` (fixed).
+- [x] M3 `DIM … LENGTH n = "longer"` — `9749c83`: "String too long", as
+  upstream; test `t276_dim_length_initialiser`.
+- [x] M4 `FORMAT$` buffer — `02120e4`; test `t275_format_long_result`
+- [x] M5 `LONGSTRING LOAD/LEFT/RIGHT/MID/COPY` — `8d44510`; test `t273_string_buffer_bounds`
+- [x] M6 `LGETSTR$` off-by-one — `3654b6e`; test `t273_string_buffer_bounds`
+- [x] M7 `LINSTR` negative start — `7b807c7`; test `t273_string_buffer_bounds`.
+  The regular-expression forms of `INSTR`/`LINSTR` were stubs off the Pico:
+  every port now links `third_party/regex/regex.c`, and the VM bridges the
+  four-argument `INSTR`.
+- [x] M8 `MATH AES128/BASE64` output LENGTH — `51a1a57`; test `t277_base64_short_output`
+- [x] M9 BLIT odd-width nibble buffers (5 sites) — `4f51062` (device display
+  paths; no host test)
+- [x] M10 `LOAD JPG` greyscale row overrun — `8ade6c8` (device decode path)
+- [x] M11 `SPRITE LOAD` bounds — `830e0cf`, `0c918d8` (device sprite path)
+- [x] M12 path-buffer length checks in `FileIO.c` — `0518dfc`: one checked
+  `splitfilepath` for OPEN/LOAD/KILL/COPY/FILES/RENAME, checked `fullpath`,
+  CHDIR, MKDIR/RMDIR, `#INCLUDE`; device `FF_MAX_LFN` 64 so the buffers hold
+  the manual's 63 characters. Test `t280_long_file_names` (interpreter; the
+  VM's own path code is compiler-plan C20).
+- [x] M13 `MATH CHI` table index; tests `t273`, `t278_chi_needs_2d_table`,
+  `t279_chi_option_base_1`
+- [x] M14 hxcmod pattern/song bounds — `1da5d48`
+- [x] M15 heap-start block never freed (`>` → `>=`) — `b61ed31`. A
+  string-heavy host benchmark ran in the same time with the same free RAM
+  before and after.
+- [x] M16 `EXECUTE "runs = 5"` parsed as RUN — `94d4da1`; test `t273_string_buffer_bounds`
+- [x] M17 `pinlist[]`/`i2clist[]` stale tokens: `ListPins()` (MM_Misc.c,
+  sharing MM.INFO's PINNO/PIN code) and `ListSystemI2C()` (I2C.c) replace
+  both stored programs. Test `t281_list_pins_i2c` (the host has no pins or
+  system I2C, so it checks the errors and that no variables are left).
+- [x] Re-check the "Suspected" bounds items (§2.4: PNG size overflow) and fix
+  those that hold up: upng refuses a width or height of 0 or over 16384, and
+  sizes its buffers in 64 bits (its inflate buffer had been one byte a
+  scanline short for some narrow images).
 
 Exit: all T1 tests green in compare mode; `validate_all.sh` green.
 
@@ -124,7 +138,8 @@ Exit: all T1 tests green in compare mode; `validate_all.sh` green.
 - [ ] W5 assignment on first `=` (interp `cmd_let` and `bc_source.c`) — `ad5caaf`
 - [ ] W6 struct member as index — V7 RC1 #7
 - [ ] W7 `SUB MM.END` on falling off the end (both engines) — `8a9e3b6`
-- [ ] W8 `CHOICE` truthiness (both engines)
+- [x] W8 `CHOICE` truthiness (both engines): any non-zero condition is true;
+  the VM compiles CHOICE natively. Test `t272_runtime_typed_functions`.
 - [ ] W9 `ERROR "50% off"` format string — `3bc65b5`
 - [ ] W10 `MySub (a-b)\8-1` argument parsing (interp) and VM support — V7 RC5
 - [ ] W11 `REDIM` 32-char truncation — `884269c`

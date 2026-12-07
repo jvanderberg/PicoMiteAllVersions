@@ -1024,12 +1024,16 @@ void port_select_error_prompt_font(void) {}
 void port_clear_runtime_display_reset(void) {}
 
 /* MMBasic.c error() display hooks — host has no WriteBuf/DisplayBuf
- * or LCD panel, so both stub to no-ops. */
+ * or LCD panel. error() calls the banner hook only for an error it
+ * reports (not one ON ERROR SKIP / IGNORE handles), so the test harness
+ * uses it to tell a failed run from one that handled its errors. */
+int host_error_reported;
 void port_error_restore_console_surface(void) {}
 void port_error_show_lcd_banner(int line_num, const char * source_line, const char * err_msg) {
     (void)line_num;
     (void)source_line;
     (void)err_msg;
+    host_error_reported = 1;
 }
 
 /* MMBasic.c FindSubFun hash-lookup hook — host has no funtbl hash

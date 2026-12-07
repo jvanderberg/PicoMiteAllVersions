@@ -882,7 +882,7 @@ void MIPS64 MMB_HOT_FUNC(FreeMemory)(unsigned char * addr) {
      * non-WEB. The PSRAM bitmap helpers live in drivers/psram_heap/
      * and have no-op stubs on non-PSRAM targets. */
     if (PSRAMsize &&
-        addr > (unsigned char *)PSRAMbase &&
+        addr >= (unsigned char *)PSRAMbase &&
         addr < (unsigned char *)(PSRAMbase + PSRAMsize)) {
         do {
             bits = SBitsGet(addr);
@@ -1128,7 +1128,7 @@ int MemSize(void * addr) { //returns the amount of heap memory allocated to an a
     int bits;
     /* PSRAM range (rp2350 non-WEB only — PSRAMsize == 0 elsewhere). */
     if (PSRAMsize &&
-        addr > (void *)PSRAMbase &&
+        addr >= (void *)PSRAMbase &&
         addr < (void *)(PSRAMbase + PSRAMsize)) {
         do {
             bits = SBitsGet(addr);

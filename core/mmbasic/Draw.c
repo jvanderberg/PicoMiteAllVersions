@@ -2827,7 +2827,8 @@ void docompressed(char * fc, int x1, int y1, int w, int h, int8_t blank) {
      * when the user hasn't set WriteBuf via FRAMEBUFFER WRITE. */
     if (!WriteBuf) { //direct to screen
         if (blank == -1) {
-            char tobuff[w / 2], *to;
+            char tobuffs[256], *to;                                                                               // a row on the stack up to 512 pixels; w comes from the data (up to 32767)
+            char * tobuff = ((w + 1) / 2 <= (int)sizeof(tobuffs)) ? tobuffs : (char *)GetTempMemory((w + 1) / 2); // (an odd width's last pixel takes a byte)
             int ww = w;
             int xx1 = x1;
             if (x1 < 0) {
@@ -2861,8 +2862,9 @@ void docompressed(char * fc, int x1, int y1, int w, int h, int8_t blank) {
                 if (ww > 0 && xx1 < HRes) copyframetoscreen((unsigned char *)tobuff, xx1, xx1 + ww - 1, y, y, 0);
             }
         } else {
-            char tobuff[w / 2], *to;
-            getnextnibble(&fc, 1); //reset the decoder
+            char tobuffs[256], *to;                                                                               // a row on the stack up to 512 pixels; w comes from the data (up to 32767)
+            char * tobuff = ((w + 1) / 2 <= (int)sizeof(tobuffs)) ? tobuffs : (char *)GetTempMemory((w + 1) / 2); // (an odd width's last pixel takes a byte)
+            getnextnibble(&fc, 1);                                                                                //reset the decoder
             for (int y = y1; y < y1 + h; y++) {
                 int x = x1;
                 while (1) {
@@ -2987,7 +2989,8 @@ void cmd_blitmemory(void) {
         if (!WriteBuf) {
             if (blank == -1) {
                 char * fc = from;
-                char tobuff[w / 2], *to;
+                char tobuffs[256], *to;                                                                               // a row on the stack up to 512 pixels; w comes from the data (up to 32767)
+                char * tobuff = ((w + 1) / 2 <= (int)sizeof(tobuffs)) ? tobuffs : (char *)GetTempMemory((w + 1) / 2); // (an odd width's last pixel takes a byte)
                 int ww = w;
                 int xx1 = x1;
                 if (x1 < 0) {
@@ -3022,8 +3025,9 @@ void cmd_blitmemory(void) {
                 }
             } else {
                 char * fc = from;
-                char tobuff[w / 2], *to;
-                getnextuncompressednibble(&fc, 1); //reset the decoder
+                char tobuffs[256], *to;                                                                               // a row on the stack up to 512 pixels; w comes from the data (up to 32767)
+                char * tobuff = ((w + 1) / 2 <= (int)sizeof(tobuffs)) ? tobuffs : (char *)GetTempMemory((w + 1) / 2); // (an odd width's last pixel takes a byte)
+                getnextuncompressednibble(&fc, 1);                                                                    //reset the decoder
                 for (int y = y1; y < y1 + h; y++) {
                     int x = x1;
                     while (1) {
@@ -3247,7 +3251,8 @@ int blitother(void) {
                 copyframetoscreen((void *)s, 0, HRes - 1, y2, y2 + h - 1, 0);
             } else {
                 if (screen320 && Option.DISPLAY_TYPE != SSD1963_4_16) x2 *= 2;
-                char tobuff[w / 2], *to;
+                char tobuffs[256], *to;                                                                               // a row on the stack up to 512 pixels; w comes from the data (up to 32767)
+                char * tobuff = ((w + 1) / 2 <= (int)sizeof(tobuffs)) ? tobuffs : (char *)GetTempMemory((w + 1) / 2); // (an odd width's last pixel takes a byte)
                 for (int y = y1, yo = y2; y < y1 + h; y++, yo++) {
                     char * fc = (char *)s + y * HRes / 2 + x1 / 2;
                     getnextuncompressednibble(&fc, 1 + (x1 & 1)); //reset the decoder
@@ -3570,57 +3575,23 @@ void MIPS16 closeallsprites(void) {
     sprites_in_use = 0;
     hideall = 0;
 }
+// an edge of the screen as a collision (0xF1 left, 0xF2 top, 0xF4 right, 0xF8
+// bottom), while there is room in collisions[]: an edge left out is reported
+// by a later move, as its bit in edges stays clear
+static void edgecollision(int bnbr, int * n, int out, int bit) {
+    if (!out)
+        spritebuff[bnbr].edges &= ~bit;
+    else if (!(spritebuff[bnbr].edges & bit) && *n < MAXCOLLISIONS) {
+        spritebuff[bnbr].edges |= bit;
+        spritebuff[bnbr].collisions[(*n)++] = (char)(0xF0 | bit);
+    }
+}
 void checklimits(int bnbr, int * n) {
-    int maxW = HRes;
-    int maxH = VRes;
-    spritebuff[bnbr].collisions[*n] = 0;
-    if (spritebuff[bnbr].x < 0) {
-        if (!(spritebuff[bnbr].edges & 1)) {
-            spritebuff[bnbr].edges |= 1;
-            spritebuff[bnbr].collisions[*n] = (char)0xF1;
-            (*n)++;
-        }
-    } else
-        spritebuff[bnbr].edges &= ~1;
-
-    if (spritebuff[bnbr].y < 0) {
-        if (!(spritebuff[bnbr].edges & 2)) {
-            spritebuff[bnbr].edges |= 2;
-            if (spritebuff[bnbr].collisions[*n] & 0xF0)
-                spritebuff[bnbr].collisions[*n] |= 0xF2;
-            else {
-                spritebuff[bnbr].collisions[*n] = (char)0xF2;
-                (*n)++;
-            }
-        }
-    } else
-        spritebuff[bnbr].edges &= ~2;
-
-    if (spritebuff[bnbr].x + spritebuff[bnbr].w > maxW) {
-        if (!(spritebuff[bnbr].edges & 4)) {
-            spritebuff[bnbr].edges |= 4;
-            if (spritebuff[bnbr].collisions[*n] & 0xF0)
-                spritebuff[bnbr].collisions[*n] |= 0xF4;
-            else {
-                spritebuff[bnbr].collisions[*n] = (char)0xF4;
-                (*n)++;
-            }
-        }
-    } else
-        spritebuff[bnbr].edges &= ~4;
-
-    if (spritebuff[bnbr].y + spritebuff[bnbr].h > maxH) {
-        if (!(spritebuff[bnbr].edges & 8)) {
-            spritebuff[bnbr].edges |= 8;
-            if (spritebuff[bnbr].collisions[*n] & 0xF0)
-                spritebuff[bnbr].collisions[*n] |= 0xF8;
-            else {
-                spritebuff[bnbr].collisions[*n] = (char)0xF8;
-                (*n)++;
-            }
-        }
-    } else
-        spritebuff[bnbr].edges &= ~8;
+    if (*n <= MAXCOLLISIONS) spritebuff[bnbr].collisions[*n] = 0;
+    edgecollision(bnbr, n, spritebuff[bnbr].x < 0, 1);
+    edgecollision(bnbr, n, spritebuff[bnbr].y < 0, 2);
+    edgecollision(bnbr, n, spritebuff[bnbr].x + spritebuff[bnbr].w > HRes, 4);
+    edgecollision(bnbr, n, spritebuff[bnbr].y + spritebuff[bnbr].h > VRes, 8);
 }
 void ProcessCollisions(int bnbr) {
     int k, j = 1, n = 1, bcol = 1;
@@ -3944,29 +3915,53 @@ void MIPS16 loadsprite(unsigned char * p) {
         number = getinteger(argv[2]);
         if (argc == 5) height = getinteger(argv[4]);
         if (height == 0) height = width;
+        // a line of the file is at most MAXSTRLEN characters, and width * height
+        // must not overflow (a sprite's height is a short)
+        if (width < 1 || width > MAXSTRLEN || height < 1 || height > 32767 || number < 1) {
+            FileClose(fnbr);
+            error((char *)"Invalid sprite file");
+        }
         bnbr = startsprite;
-        if (number + startsprite > MAXBLITBUF) {
+        if (number + startsprite - 1 > MAXBLITBUF) { // the last is number + startsprite - 1
             FileClose(fnbr);
             error((char *)"Maximum of % sprites", MAXBLITBUF);
         }
-        while (!MMfeof(fnbr) && bnbr <= number + startsprite) { // while waiting for the end of file
+        while (!MMfeof(fnbr) && bnbr < number + startsprite) { // while waiting for the end of file
             if (newsprite) {
                 newsprite = 0;
-                if (spritebuff[bnbr].spritebuffptr == NULL) spritebuff[bnbr].spritebuffptr = (char *)GetMemory((width * height + 1) >> 1);
-                if (spritebuff[bnbr].blitstoreptr == NULL) spritebuff[bnbr].blitstoreptr = (char *)GetMemory((width * height + 1) >> 1);
-                spritebuff[bnbr].w = width;
-                spritebuff[bnbr].h = height;
-                spritebuff[bnbr].master = 0;
-                spritebuff[bnbr].mymaster = -1;
-                spritebuff[bnbr].x = 10000;
-                spritebuff[bnbr].y = 10000;
-                spritebuff[bnbr].layer = -1;
-                spritebuff[bnbr].next_x = 10000;
-                spritebuff[bnbr].next_y = 10000;
-                spritebuff[bnbr].active = false;
-                spritebuff[bnbr].lastcollisions = 0;
-                spritebuff[bnbr].edges = 0;
+                if (spritebuff[bnbr].spritebuffptr != NULL) {
+                    // an existing sprite, as SPRITE READ: the image must fit its
+                    // buffer, and a copy's or a master's state stays
+                    if (spritebuff[bnbr].mymaster != -1) {
+                        FileClose(fnbr);
+                        error((char *)"Can't read into a copy");
+                    }
+                    if (spritebuff[bnbr].master > 0) {
+                        FileClose(fnbr);
+                        error((char *)"Copies exist");
+                    }
+                    if (!(spritebuff[bnbr].w == width && spritebuff[bnbr].h == height)) {
+                        FileClose(fnbr);
+                        error((char *)"Existing buffer is incorrect size");
+                    }
+                } else {
+                    spritebuff[bnbr].spritebuffptr = (char *)GetMemory((width * height + 1) >> 1);
+                    if (spritebuff[bnbr].blitstoreptr == NULL) spritebuff[bnbr].blitstoreptr = (char *)GetMemory((width * height + 1) >> 1);
+                    spritebuff[bnbr].w = width;
+                    spritebuff[bnbr].h = height;
+                    spritebuff[bnbr].master = 0;
+                    spritebuff[bnbr].mymaster = -1;
+                    spritebuff[bnbr].x = 10000;
+                    spritebuff[bnbr].y = 10000;
+                    spritebuff[bnbr].layer = -1;
+                    spritebuff[bnbr].next_x = 10000;
+                    spritebuff[bnbr].next_y = 10000;
+                    spritebuff[bnbr].active = false;
+                    spritebuff[bnbr].lastcollisions = 0;
+                    spritebuff[bnbr].edges = 0;
+                }
                 q = spritebuff[bnbr].spritebuffptr;
+                toggle = 0; // (each sprite's first pixel is the low nibble of its first byte)
                 lc = height;
             }
             while (lc--) {
@@ -4486,7 +4481,7 @@ void cmd_sprite(void) {
         if (spritebuff[bnbr].spritebuffptr != NULL) {
             if (*argv[2] == '#') argv[2]++;
             c1 = cpy = (int)getint(argv[2], 1, MAXBLITBUF);
-            n1 = nbr = (int)getint(argv[4], 1, MAXBLITBUF - 1);
+            n1 = nbr = (int)getint(argv[4], 1, MAXBLITBUF + 1 - cpy); // (the last is MAXBLITBUF)
 
             while (n1) {
                 if (spritebuff[c1].spritebuffptr != NULL) error((char *)"Buffer already in use %", c1);
@@ -4508,7 +4503,7 @@ void cmd_sprite(void) {
                 spritebuff[cpy].mymaster = bnbr;
                 spritebuff[cpy].master = -1;
                 spritebuff[cpy].edges = 0;
-                spritebuff[bnbr].master |= ((int64_t)1 << (int64_t)cpy);
+                spritebuff[bnbr].master++; // how many copies are open
                 spritebuff[bnbr].lastcollisions = 0;
                 spritebuff[cpy].active = false;
                 nbr--;
@@ -4554,8 +4549,8 @@ void cmd_sprite(void) {
             }
             if (spritebuff[bnbr].mymaster == -1)
                 FreeMemorySafe((void **)&spritebuff[bnbr].spritebuffptr);
-            else
-                spritebuff[spritebuff[bnbr].mymaster].master &= ~(1 << bnbr);
+            else if (spritebuff[spritebuff[bnbr].mymaster].master > 0)
+                spritebuff[spritebuff[bnbr].mymaster].master--; // one copy fewer
             FreeMemorySafe((void **)&spritebuff[bnbr].blitstoreptr);
             spritebuff[bnbr].spritebuffptr = NULL;
             spritebuff[bnbr].blitstoreptr = NULL;

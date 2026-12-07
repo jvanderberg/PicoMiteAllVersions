@@ -43,6 +43,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
 #include <time.h> /* get_epoch returns time_t */
 
 extern void OtherOptions(void);
+extern void ListPins(void); // LIST PINS
 extern int InterruptUsed;
 extern int OptionErrorCheck;
 

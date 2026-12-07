@@ -795,10 +795,18 @@ void bc_bridge_call_fun(BCVMState * vm, uint16_t fun_idx, const uint8_t * args, 
     targ = ret_type;
     tokentbl[fun_idx].fptr();
 
-    /* Capture result before cleanup */
+    /* Capture result before cleanup.  Functions that choose their result
+     * type at run time report it in targ; convert a number to the type the
+     * compiled code expects, as the interpreter's assignment would. */
     MMFLOAT result_f = fret;
     int64_t result_i = iret;
     unsigned char * result_s = sret;
+    if (targ != ret_type) {
+        if (ret_type == T_STR && (targ & (T_NBR | T_INT))) error("Expected a string");
+        if (ret_type != T_STR && (targ & T_STR)) error("Expected a number");
+        if (ret_type == T_NBR && (targ & T_INT)) result_f = (MMFLOAT)iret;
+        if (ret_type == T_INT && (targ & T_NBR)) result_i = FloatToInt64(fret);
+    }
 
     /* Sync modified variables back to VM.  See bc_bridge_call_cmd for why
      * the local frame must be dropped before sync_mmbasic_to_vm. */

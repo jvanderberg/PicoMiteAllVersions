@@ -636,6 +636,15 @@ int FileLoadCMM2Program(char * fname, bool message) {
     (void)message;
     return 0;
 }
+
+/* LIST PINS lists RP2350A GP pins; cmd_list refuses it on this board first. */
+void ListPins(void) {
+    error("Incompatible board, RP2350A only");
+}
+/* LIST SYSTEM I2C: this board has no I2C bus, so there is never a system one. */
+void ListSystemI2C(void) {
+    error("System I2c not defined");
+}
 void SaveProgramToFlash(unsigned char * pm, int msg) {
     (void)msg;
     if (!pm) return;
@@ -655,27 +664,6 @@ static unsigned char pc386_xchg_byte_noop(unsigned char d) {
     return d;
 }
 unsigned char (*xchg_byte)(unsigned char) = pc386_xchg_byte_noop;
-
-/* xregex — vendored regex engine. MMBasic uses it for OPTION REGEX
- * but BASIC programs rarely touch it. Stubbed; vendor xregex sources
- * in a future stage if needed. */
-int xregcomp(void * p, const char * re, int opts) {
-    (void)p;
-    (void)re;
-    (void)opts;
-    return -1;
-}
-int xregexec(const void * p, const char * s, size_t n, void * m, int flags) {
-    (void)p;
-    (void)s;
-    (void)n;
-    (void)m;
-    (void)flags;
-    return -1;
-}
-void xregfree(void * p) {
-    (void)p;
-}
 
 /* bc_fastgfx — bytecode VM hooks for FASTGFX. */
 void bc_fastgfx_create(void) {

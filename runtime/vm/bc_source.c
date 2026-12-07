@@ -118,6 +118,11 @@ static void source_emit_syscall(BCCompiler * cs, uint16_t sysid, uint8_t argc,
                                 const uint8_t * aux, uint8_t auxlen);
 static void source_emit_syscall_noaux(BCCompiler * cs, uint16_t sysid, uint8_t argc);
 static int source_ctrlval_numeric_hint = 0;
+/* Right-hand side of the assignment being compiled and the type of its
+ * target.  A bridged function whose result type is only known at run time
+ * (EVAL, CALL) takes the target's type when it is the whole right-hand side. */
+static const char * source_rhs_start = NULL;
+static uint8_t source_rhs_type = 0;
 
 static void source_skip_space(const char ** pp) {
     while (**pp == ' ' || **pp == '\t') (*pp)++;
@@ -1253,6 +1258,120 @@ static int source_name_eq(const char * name, int name_len, const char * want) {
     return name_len == want_len && strncasecmp(name, want, want_len) == 0;
 }
 
+/* Number of commas at the top level of an argument list that starts just
+ * after its opening parenthesis. */
+static int source_top_level_commas(const char * p) {
+    int depth = 0, commas = 0;
+    for (; *p; p++) {
+        if (*p == '"') {
+            p++;
+            while (*p && *p != '"') p++;
+            if (!*p) break;
+        } else if (*p == '(') {
+            depth++;
+        } else if (*p == ')') {
+            if (depth-- == 0) break;
+        } else if (*p == ',' && depth == 0) {
+            commas++;
+        }
+    }
+    return commas;
+}
+
+/* Upper-cased leading keyword of a bridged function's argument list. */
+static void source_bridge_first_word(const char * args, char * out, int out_size) {
+    int n = 0;
+    while (*args == ' ' || *args == '\t') args++;
+    while (n < out_size - 1 && (isalnum((unsigned char)*args) || *args == '_'))
+        out[n++] = (char)toupper((unsigned char)*args++);
+    out[n] = 0;
+}
+
+static int source_word_in(const char * word, const char * const * list) {
+    for (; *list; list++)
+        if (strcmp(word, *list) == 0) return 1;
+    return 0;
+}
+
+/* Result type of a bridged function whose token-table entry allows more than
+ * one type: the interpreter decides at run time, the VM needs it now.  The
+ * type follows from the sub-function keyword, the called function, or the
+ * assignment target.  Returns 0 when the entry has a single type or the
+ * function is not one of these. */
+static uint8_t source_bridge_result_type(BCCompiler * cs, const char * name, int name_len,
+                                         const char * name_src, const char * args,
+                                         uint8_t tok_flags) {
+    int ntypes = !!(tok_flags & T_NBR) + !!(tok_flags & T_INT) + !!(tok_flags & T_STR);
+    if (ntypes < 2) return 0;
+    char word[16];
+    source_bridge_first_word(args, word, sizeof(word));
+
+    if (source_name_eq(name, name_len, "MATH")) {
+        static const char * const cplx_real[] = {"C_REAL", "C_IMAG", "C_MOD", "C_PHASE", "C_CARG", NULL};
+        static const char * const ints[] = {"CRC8", "CRC12", "CRC16", "CRC32", "CROSSING", "BASE64", NULL};
+        if (word[0] == 'C' && word[1] == '_') return source_word_in(word, cplx_real) ? T_NBR : T_INT;
+        return source_word_in(word, ints) ? T_INT : T_NBR;
+    }
+    if (source_name_eq(name, name_len, "STR2BIN")) {
+        static const char * const flts[] = {"SINGLE", "DOUBLE", NULL};
+        return source_word_in(word, flts) ? T_NBR : T_INT;
+    }
+    if (source_name_eq(name, name_len, "SPRITE")) {
+        static const char * const flts[] = {"V", "D", NULL};
+        return source_word_in(word, flts) ? T_NBR : T_INT;
+    }
+    if (source_name_eq(name, name_len, "GPS")) {
+        static const char * const strs[] = {"TIME", "DATE", NULL};
+        static const char * const flts[] = {"LATITUDE", "LONGITUDE", "SPEED", "TRACK",
+                                            "ALTITUDE", "DOP", "GEOID", NULL};
+        if (source_word_in(word, strs)) return T_STR;
+        return source_word_in(word, flts) ? T_NBR : T_INT;
+    }
+    if (source_name_eq(name, name_len, "CALL") || source_name_eq(name, name_len, "EVAL")) {
+        if (source_name_eq(name, name_len, "CALL")) {
+            /* CALL("name", ...) with a literal name has the function's type. */
+            const char * q = args;
+            while (*q == ' ' || *q == '\t') q++;
+            if (*q == '"') {
+                const char * lit = ++q;
+                while (*q && *q != '"') q++;
+                int lit_len = (int)(q - lit);
+                if (*q == '"') q++;
+                while (*q == ' ' || *q == '\t') q++;
+                if (lit_len > 0 && (*q == ',' || *q == ')')) {
+                    int sf_len = lit_len;
+                    char last = lit[lit_len - 1];
+                    if (last == '$' || last == '%' || last == '!') sf_len--;
+                    int sf_idx = bc_find_subfun(cs, lit, sf_len);
+                    if (sf_idx >= 0 && cs->subfuns[sf_idx].return_type != 0)
+                        return cs->subfuns[sf_idx].return_type;
+                }
+            }
+        }
+        if (name_src == source_rhs_start && source_rhs_type != 0) {
+            /* The call is the whole right-hand side: check nothing follows
+             * its closing parenthesis. */
+            int depth = 1;
+            const char * q = args;
+            while (*q && depth > 0) {
+                if (*q == '"') {
+                    q++;
+                    while (*q && *q != '"') q++;
+                    if (*q) q++;
+                    continue;
+                }
+                if (*q == '(') depth++;
+                if (*q == ')') depth--;
+                q++;
+            }
+            while (*q == ' ' || *q == '\t') q++;
+            if (depth == 0 && (*q == 0 || *q == ':' || *q == '\'')) return source_rhs_type;
+        }
+        return T_NBR;
+    }
+    return 0;
+}
+
 // Parses an `AS <type>` clause.  Returns T_INT / T_NBR / T_STR / T_STRUCT and
 // sets *struct_idx_out (−1 unless type is T_STRUCT).  Returns 0 if no `AS` is
 // present or the name after `AS` doesn't resolve to a known type — the caller
@@ -1762,6 +1881,7 @@ static uint8_t source_parse_primary(BCSourceFrontend * fe, BCCompiler * cs, cons
         char name[MAXVARLEN + 1];
         int name_len = 0;
         uint8_t type = 0;
+        const char * name_src = p;
         if (!source_parse_varname(&p, name, &name_len, &type)) {
             bc_set_error(cs, "Expected variable");
             *pp = p;
@@ -1904,7 +2024,9 @@ static uint8_t source_parse_primary(BCSourceFrontend * fe, BCCompiler * cs, cons
             return T_STR;
         }
 
-        if (source_name_eq(name, name_len, "INSTR") && *after_name == '(') {
+        if (source_name_eq(name, name_len, "INSTR") && *after_name == '(' &&
+            source_top_level_commas(after_name + 1) < 3) {
+            /* The four-argument (regular expression) form is bridged. */
             p = after_name + 1;
             uint8_t first_type = source_parse_expression(fe, cs, &p);
             if (!source_expect_char(cs, &p, ',', "Expected ',' in INSTR")) return 0;
@@ -2187,6 +2309,54 @@ static uint8_t source_parse_primary(BCSourceFrontend * fe, BCCompiler * cs, cons
             return T_INT;
         }
 
+        if (source_name_eq(name, name_len, "CHOICE") && *after_name == '(') {
+            /* Only the selected expression is evaluated, as in the
+             * interpreter.  Any non-zero condition, 0.5 included, is true. */
+            p = after_name + 1;
+            uint8_t cond_type = source_parse_expression(fe, cs, &p);
+            if (cond_type == T_NBR) {
+                bc_emit_byte(cs, OP_PUSH_FLT);
+                bc_emit_f64(cs, 0.0);
+                bc_emit_byte(cs, OP_NE_F);
+            } else if (cond_type != T_INT)
+                bc_set_error(cs, "Expected a number");
+            if (!source_expect_char(cs, &p, ',', "Syntax")) return 0;
+            uint32_t to_else = source_emit_jmp_placeholder(cs, OP_JZ);
+            uint8_t a_type = source_parse_expression(fe, cs, &p);
+            if (!source_expect_char(cs, &p, ',', "Syntax")) return 0;
+            uint32_t a_end = cs->code_len;
+            uint32_t to_end = source_emit_jmp_placeholder(cs, OP_JMP);
+            source_patch_jmp_here(cs, to_else);
+            uint8_t b_type = source_parse_expression(fe, cs, &p);
+            if (!source_expect_char(cs, &p, ')', "Syntax")) return 0;
+            if (cs->has_error) {
+                *pp = p;
+                return 0;
+            }
+            uint8_t r_type = a_type;
+            if (a_type != b_type) {
+                if ((a_type | b_type) & T_STR) {
+                    bc_set_error(cs, "Choice values must both be strings or both be numbers");
+                    *pp = p;
+                    return 0;
+                }
+                r_type = T_NBR;
+                if (a_type == T_INT) {
+                    /* Convert at the end of the first value: everything
+                     * after it moves up one byte, so both jumps that cross
+                     * the insertion point grow by one. */
+                    source_insert_byte(cs, a_end, OP_CVT_I2F);
+                    to_end++;
+                    bc_patch_i16(cs, to_else, (int16_t)(a_end + 1 + 3 - (to_else + 2)));
+                } else {
+                    bc_emit_byte(cs, OP_CVT_I2F);
+                }
+            }
+            source_patch_jmp_here(cs, to_end);
+            *pp = p;
+            return r_type;
+        }
+
         if ((source_name_eq(name, name_len, "MIN") ||
              source_name_eq(name, name_len, "MAX")) &&
             *after_name == '(') {
@@ -2263,7 +2433,20 @@ static uint8_t source_parse_primary(BCSourceFrontend * fe, BCCompiler * cs, cons
                 /* Determine return type and bridge opcode */
                 uint8_t ret_type;
                 uint8_t bridge_op;
-                if (source_ctrlval_numeric_hint && source_name_eq(name, name_len, "CTRLVAL")) {
+                uint8_t dyn_type = 0;
+                if ((tok_flags & T_FUN) && *after_name == '(')
+                    dyn_type = source_bridge_result_type(cs, name, name_len, name_src,
+                                                         after_name + 1, tok_flags);
+                if (dyn_type == T_STR) {
+                    ret_type = T_STR;
+                    bridge_op = OP_BRIDGE_FUN_S;
+                } else if (dyn_type == T_INT) {
+                    ret_type = T_INT;
+                    bridge_op = OP_BRIDGE_FUN_I;
+                } else if (dyn_type == T_NBR) {
+                    ret_type = T_NBR;
+                    bridge_op = OP_BRIDGE_FUN_F;
+                } else if (source_ctrlval_numeric_hint && source_name_eq(name, name_len, "CTRLVAL")) {
                     ret_type = T_NBR;
                     bridge_op = OP_BRIDGE_FUN_F;
                 } else if (tok_flags & T_STR) {
@@ -2803,6 +2986,21 @@ static uint8_t source_parse_expression(BCSourceFrontend * fe, BCCompiler * cs, c
     return left;
 }
 
+static uint8_t source_parse_rhs(BCSourceFrontend * fe, BCCompiler * cs, const char ** pp,
+                                uint8_t vtype) {
+    const char * saved_start = source_rhs_start;
+    uint8_t saved_type = source_rhs_type;
+    const char * q = *pp;
+    source_skip_space(&q);
+    source_rhs_start = q;
+    source_rhs_type = (vtype & T_STR) ? T_STR : (vtype & T_INT) ? T_INT
+                                                                : T_NBR;
+    uint8_t etype = source_parse_expression(fe, cs, pp);
+    source_rhs_start = saved_start;
+    source_rhs_type = saved_type;
+    return etype;
+}
+
 static void source_compile_assignment(BCSourceFrontend * fe, BCCompiler * cs, const char ** pp) {
     const char * p = *pp;
 
@@ -2998,7 +3196,7 @@ static void source_compile_assignment(BCSourceFrontend * fe, BCCompiler * cs, co
         }
         p++;
 
-        uint8_t etype = source_parse_expression(fe, cs, &p);
+        uint8_t etype = source_parse_rhs(fe, cs, &p, vtype);
         if (cs->has_error) {
             *pp = p;
             return;
@@ -3030,7 +3228,7 @@ static void source_compile_assignment(BCSourceFrontend * fe, BCCompiler * cs, co
     p++;
 
     uint32_t expr_start = cs->code_len;
-    uint8_t etype = source_parse_expression(fe, cs, &p);
+    uint8_t etype = source_parse_rhs(fe, cs, &p, vtype);
     if (cs->has_error) {
         *pp = p;
         return;
@@ -9862,9 +10060,10 @@ static void source_update_continuation_setting(const char * line, unsigned char 
 
 static int source_read_logical_line(const char ** pp, char * line, size_t line_cap,
                                     int * physical_line_io, int * line_no_out,
-                                    unsigned char * continuation) {
+                                    unsigned char * continuation, int * too_long) {
     const char * p = *pp;
     size_t out_len = 0;
+    if (too_long) *too_long = 0;
     int line_no = *physical_line_io;
 
     if (*p == '\0') return 0;
@@ -9875,6 +10074,7 @@ static int source_read_logical_line(const char ** pp, char * line, size_t line_c
         size_t len;
         while (*p && *p != '\n' && *p != '\r') p++;
         len = (size_t)(p - start);
+        if (out_len + len >= MAXSTRLEN && too_long) *too_long = 1; // the interpreter's loader refuses it
         if (out_len + len > line_cap - 1) len = (line_cap - 1) - out_len;
         memcpy(line + out_len, start, len);
         out_len += len;
@@ -9917,7 +10117,7 @@ static void source_prescan_types(BCCompiler * cs, const char * source) {
     struct s_structdef * sd = NULL;
     int in_asm = 0;
 
-    while (source_read_logical_line(&p, line, sizeof(line), &physical_line, &line_no, &continuation)) {
+    while (source_read_logical_line(&p, line, sizeof(line), &physical_line, &line_no, &continuation, NULL)) {
         const char * lp = line;
         source_skip_space(&lp);
         if (isdigit((unsigned char)*lp)) {
@@ -10032,7 +10232,7 @@ static void source_predeclare_subfuns(BCCompiler * cs, const char * source) {
     int current_sf = -1;
 
     while (!cs->has_error &&
-           source_read_logical_line(&p, line, sizeof(line), &physical_line, &line_no, &continuation)) {
+           source_read_logical_line(&p, line, sizeof(line), &physical_line, &line_no, &continuation, NULL)) {
         /* Skip lines inside '!ASM blocks */
         const char * lp = line;
         source_skip_space(&lp);
@@ -10189,8 +10389,14 @@ int bc_compile_source(BCCompiler * cs, const char * source, const char * source_
     unsigned char continuation = 0;
     while (!cs->has_error) {
         char line[STRINGSIZE + 1];
-        if (!source_read_logical_line(&p, line, sizeof(line), &physical_line, &fe.line_no, &continuation))
+        int too_long;
+        if (!source_read_logical_line(&p, line, sizeof(line), &physical_line, &fe.line_no, &continuation, &too_long))
             break;
+        if (too_long) {
+            cs->current_line = fe.line_no;
+            bc_set_error(cs, "Line is too long");
+            break;
+        }
         /* Per-line checkpoint so a crash points to the logical line being compiled. */
         char _ck_lbl[32];
         snprintf(_ck_lbl, sizeof(_ck_lbl), "compile line %d", fe.line_no);

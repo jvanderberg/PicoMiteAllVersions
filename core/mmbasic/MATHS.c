@@ -699,6 +699,8 @@ int parseany(unsigned char * tp, MMFLOAT ** a1float, int64_t ** a1int, unsigned 
         error("Syntax");
     return *length;
 }
+static int aes_outmax = 255; // the output string's size (its LENGTH), set by parseAES / parseB64 for returnAES
+
 unsigned char * parseAES(uint8_t * p, int ivadd, uint8_t * keyx, uint8_t * ivx, int64_t ** outint, unsigned char ** outstr, MMFLOAT ** outfloat, int * card2) {
     int64_t *a1int = NULL, *a2int = NULL, *a3int = NULL, *a4int = NULL;
     unsigned char *a1str = NULL, *a2str = NULL, *a3str = NULL, *a4str = NULL;
@@ -722,6 +724,7 @@ unsigned char * parseAES(uint8_t * p, int ivadd, uint8_t * keyx, uint8_t * ivx, 
     unsigned char * inx = (unsigned char *)GetTempMemory(*card2 + 16);
     length = 0;
     card3 = parseany(argv[4], &a3float, &a3int, &a3str, &length, false);
+    aes_outmax = a3str ? g_vartbl[g_VarIndex].size : 255; // a LENGTH string is shorter
     if (card3 != *card2 + ivadd && a3str == NULL) error("Array size mismatch");
     if (argc == 7) {
         length = 0;
@@ -795,6 +798,7 @@ unsigned char * parseB64(uint8_t * p, int64_t ** outint, unsigned char ** outstr
     *card1 = parseany(argv[0], &a1float, &a1int, &a1str, &length, false);
     length = 0;
     *card2 = parseany(argv[2], &a3float, &a3int, &a3str, &length, false);
+    aes_outmax = a3str ? g_vartbl[g_VarIndex].size : 255; // a LENGTH string is shorter
     unsigned char * keyx = (unsigned char *)GetTempMemory(b64e_size(*card1) + 1);
     if (a1int != NULL) {
         for (int i = 0; i < *card1; i++) {
@@ -849,12 +853,12 @@ void returnAES(int64_t * outint, MMFLOAT * outflt, uint8_t * outstr, uint8_t * i
         }
     } else if (outstr != NULL) {
         if (iv) {
-            if (card + 16 >= 256) error("Too many elements for string output");
+            if (card + 16 > aes_outmax) error("Too many elements for string output");
             memcpy(&outstr[1], iv, 16);
             memcpy(&outstr[17], inx, card);
             *outstr = card + 16;
         } else {
-            if (card >= 256) error("Too many elements for string output");
+            if (card > aes_outmax) error("Too many elements for string output");
             memcpy(&outstr[1], inx, card);
             *outstr = card;
         }
@@ -2276,11 +2280,13 @@ void fun_math(void) {
                 getargs(&tp, 1, (unsigned char *)",");
                 if (!(argc == 1)) error("Argument count");
                 parsenumberarray(argv[0], &a1float, &a1int, 1, 2, dims, false);
-                numcols = dims[0];
-                numrows = dims[1];
-                df = numcols * numrows;
-                numcols += (1 - g_OptionBase);
-                numrows += (1 - g_OptionBase);
+                numcols = dims[0] + 1 - g_OptionBase;
+                numrows = dims[1] + 1 - g_OptionBase;
+                df = (numcols - 1) * (numrows - 1);
+                // chitable[] holds critical values for df 1..50 only. df 0 is a
+                // single row or column, which has no degrees of freedom.
+                if (df < 1) error("Needs at least 2 rows and 2 columns");
+                if (df > 50) error("Too many degrees of freedom (max 50)");
                 MMFLOAT ** observed = alloc2df(numcols, numrows);
                 MMFLOAT ** expected = alloc2df(numcols, numrows);
                 rows = alloc1df(numrows);

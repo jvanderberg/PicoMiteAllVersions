@@ -160,6 +160,11 @@ int FileLoadCMM2Program(char * fname, bool message) {
     return 0;
 }
 
+/* LIST PINS lists RP2350A GP pins; cmd_list refuses it on this board first. */
+void ListPins(void) {
+    error("Incompatible board, RP2350A only");
+}
+
 /* `RAM FILE LOAD <slot>, "name.bas"` reaches MemLoadProgram via the
  * shared cmd_psram. The real implementation lives in pico_sdk_common's
  * mem_writeblock.c for RP2350. ESP32 doesn't ship the legacy XIP flash

@@ -175,7 +175,9 @@ or release-note items where no single commit was isolated.
   interrupt returned. It now saves the value as-is, as upstream's #86 does.
 - CIRCLE outline gaps with aspect > 1 and width 1 — our `DrawCircle` is the
   pre-fix upstream code (`79168bf`).
-- PNG `width*height*bpp` can overflow 32 bits in our upng path.
+- **PNG `width*height*bpp` can overflow 32 bits in our upng path.** Confirmed
+  and fixed: upng refuses a width or height of 0 or over 16384 (upstream's
+  limit) and sizes its buffers in 64 bits.
 - Shapes drawn off-screen draw a line along the edge because both ends are
   clamped independently, in every driver's `DrawRectangle`
   (`draw_rgb332`, `hdmi_modes`, `spi_lcd*`, …). Upstream fixed it with one
