@@ -15,6 +15,7 @@
 
 #include "MMBasic_Includes.h"
 #include "Hardware_Includes.h"
+#include "bc_compile_option.h"
 
 extern unsigned char * InterruptReturn;
 extern unsigned char * nextstmt;
@@ -66,6 +67,7 @@ void fun_info(void) {
         targ = T_STR;
         return;
     }
+    if (bc_compile_mminfo(ep)) return;
     if (checkstring(ep, (unsigned char *)"HRES")) {
         iret = HRes;
         targ = T_INT;

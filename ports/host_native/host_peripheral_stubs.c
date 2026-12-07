@@ -20,6 +20,7 @@
 #include "host_time.h"
 #include "SPI-LCD.h"
 #include "OptionCommands.h"
+#include "bc_compile_option.h"
 
 /* host_parse_pin_arg converts a GPn textual pin argument (or a raw pin
  * number) to the VM's internal pin index. Used by cmd_setpin / fun_pin. */
@@ -243,6 +244,7 @@ void fun_info(void) {
                                unsigned char * out_sret, int * out_targ);
     unsigned char * tp;
     sret = GetTempMemory(STRINGSIZE);
+    if (bc_compile_mminfo(ep)) return;
     if (checkstring(ep, (unsigned char *)"HRES")) {
         iret = HRes;
         targ = T_INT;

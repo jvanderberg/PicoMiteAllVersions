@@ -46,6 +46,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
 #include "port_config.h"
 #include "bc_alloc.h"
 #include "bc_run_diag.h"
+#include "bc_compile_option.h"
 #define overlap (VRes % (FontTable[gui_font >> 4][1] * (gui_font & 0b1111)) ? 0 : 1)
 #include <math.h>
 void flist(int, int, int);
@@ -688,6 +689,7 @@ void MIPS16 ListProgram(unsigned char * p, int all) {
 void MIPS16 do_run(unsigned char * cmdline, bool CMM2mode) {
     // RUN [ filename$ ] [, cmd_args$ ]
     unsigned char *filename = (unsigned char *)"", *cmd_args = (unsigned char *)"";
+    const bool from_prompt = (CurrentLinePtr == NULL);
     unsigned char * cmdbuf = GetMemory(256);
     memcpy(cmdbuf, cmdline, STRINGSIZE);
     getargs(&cmdbuf, 3, (unsigned char *)",");
@@ -742,6 +744,18 @@ void MIPS16 do_run(unsigned char * cmdline, bool CMM2mode) {
     /* initMouse0 is a no-op stub on USB builds (drivers/usb_host_kbd/
      * USBKeyboard.c) since Option.MOUSE_CLOCK is never set there. */
     if (mouse0 == false && Option.MOUSE_CLOCK) initMouse0(0);
+    if (bc_run_compiled_program()) {
+        /* OPTION COMPILE: the VM ran the whole program. From the prompt,
+         * end the command line as the end of the program would; from a
+         * running program, return to the prompt. */
+        static unsigned char program_end[2] = {0, 0};
+        if (!from_prompt) {
+            do_end(false);
+            longjmp(mark, 1);
+        }
+        nextstmt = program_end;
+        return;
+    }
     nextstmt = ProgMemory;
 }
 /** @endcond */

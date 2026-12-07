@@ -191,7 +191,8 @@ struct option_s {
     uint8_t HDMId0;
     uint8_t HDMId1;
     uint8_t HDMId2;
-    unsigned char spare3[3]; //104
+    unsigned char Compile;   // OPTION COMPILE: 1 = RUN compiles the program for the VM
+    unsigned char spare3[2]; //104
     unsigned int FlashSize;  //108
     unsigned char SD_CS;
     unsigned char SYSTEM_MOSI;

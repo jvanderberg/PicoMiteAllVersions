@@ -733,6 +733,12 @@ static void host_options_write_ini(void) {
     fclose(fp);
 }
 
+/* Start from the host defaults without reading or writing options.ini. */
+void host_options_use_defaults(void) {
+    host_options_ini_enabled = 0;
+    host_options_load_ini();
+}
+
 void host_options_set_executable_path(const char * argv0) {
     const char * slash = NULL;
     if (argv0) {

@@ -600,20 +600,99 @@ void fun_tilde(void) {
     }
 }
 
+MMFLOAT arcsinus(MMFLOAT x);
+
+/* Trig cores shared by the interpreter's functions and the VM's opcodes.
+ * Angles are in radians, or degrees under OPTION ANGLE DEGREES, where a
+ * whole number of degrees reads the exact sine table. */
+MMFLOAT mm_atn(MMFLOAT x) {
+    return useoptionangle ? atan(x) * optionangle : atan(x);
+}
+
+MMFLOAT mm_atan2(MMFLOAT y, MMFLOAT x) {
+    MMFLOAT z = atan2((float)y, (float)x);
+    return useoptionangle ? z * optionangle : z;
+}
+
+MMFLOAT mm_sin(MMFLOAT t) {
+    if (useoptionangle) {
+        if (t == (int)t) {
+            int integerPart = (int)t;
+            // Modulus 360 and ensure it's in the range [0, 359]
+            return sinetab[(integerPart % 360 + 360) % 360];
+        }
+        return sin(t / optionangle);
+    }
+    return sin(t);
+}
+
+MMFLOAT mm_cos(MMFLOAT t) {
+    if (useoptionangle) {
+        if (t == (int)t) {
+            int integerPart = (int)t;
+            // Modulus 360 and ensure it's in the range [0, 359]
+            return sinetab[(integerPart % 360 + 450) % 360];
+        }
+        return cos(t / optionangle);
+    }
+    return cos(t);
+}
+
+MMFLOAT mm_tan(MMFLOAT t) {
+    if (useoptionangle) {
+        if (t == (int)t) {
+            int integerPart = (int)t;
+            // Modulus 360 and ensure it's in the range [0, 359]
+            MMFLOAT cosval = sinetab[(integerPart % 360 + 450) % 360];
+            if (cosval == 0.0) error("Overflow");
+            return sinetab[(integerPart % 360 + 360) % 360] / cosval;
+        }
+        return tan(t / optionangle);
+    }
+    return tan(t);
+}
+
+MMFLOAT mm_asin(MMFLOAT f) {
+    MMFLOAT r;
+    if (f < -1.0 || f > 1.0) error("Number out of bounds");
+    if (f == 1.0) {
+        r = M_PI_2;
+    } else if (f == -1.0) {
+        r = -M_PI_2;
+    } else {
+        r = arcsinus(f);
+    }
+    if (useoptionangle) r *= optionangle;
+    return r;
+}
+
+MMFLOAT mm_acos(MMFLOAT f) {
+    MMFLOAT r;
+    if (f < -1.0L || f > 1.0L) error("Number out of bounds");
+    if (f == 1.0L) {
+        r = 0.0L;
+    } else if (f == -1.0L) {
+        r = M_PI;
+    } else {
+        r = M_PI_2 - arcsinus(f);
+    }
+    if (useoptionangle) r *= optionangle;
+    return r;
+}
+
 // return the arctangent of a number in radians
 void fun_atn(void) {
-    fret = useoptionangle ? atan(getnumber(ep)) * optionangle : atan(getnumber(ep));
+    fret = mm_atn(getnumber(ep));
     targ = T_NBR;
 }
 
 void fun_atan2(void) {
-    MMFLOAT y, x, z;
+    MMFLOAT y, x;
     getargs(&ep, 3, (unsigned char *)",");
     if (argc != 3) error("Syntax");
     y = getnumber(argv[0]);
     x = getnumber(argv[2]);
-    z = atan2((float)y, (float)x);
-    fret = useoptionangle ? z * optionangle : z;
+    fret = mm_atan2(y, x);
     targ = T_NBR;
 }
 
@@ -698,17 +777,7 @@ void fun_cint(void) {
 }
 
 void fun_cos(void) {
-    if (useoptionangle) {
-        MMFLOAT t = getnumber(ep);
-        if (t == (int)t) {
-            int integerPart = (int)t;
-            // Modulus 360 and ensure it's in the range [0, 359]
-            fret = sinetab[(integerPart % 360 + 450) % 360];
-        } else
-            fret = cos(getnumber(ep) / optionangle);
-    } else {
-        fret = cos(getnumber(ep));
-    }
+    fret = mm_cos(getnumber(ep));
     targ = T_NBR;
 }
 
@@ -971,17 +1040,7 @@ void fun_sgn(void) {
 // Return the sine of the argument 'number' in radians.
 // n = SIN( number )
 void fun_sin(void) {
-    if (useoptionangle) {
-        MMFLOAT t = getnumber(ep);
-        if (t == (int)t) {
-            int integerPart = (int)t;
-            // Modulus 360 and ensure it's in the range [0, 359]
-            fret = sinetab[(integerPart % 360 + 360) % 360];
-        } else
-            fret = sin(getnumber(ep) / optionangle);
-    } else {
-        fret = sin(getnumber(ep));
-    }
+    fret = mm_sin(getnumber(ep));
     targ = T_NBR;
 }
 
@@ -996,19 +1055,7 @@ void fun_sqr(void) {
 }
 
 void fun_tan(void) {
-    if (useoptionangle) {
-        MMFLOAT t = getnumber(ep);
-        if (t == (int)t) {
-            int integerPart = (int)t;
-            // Modulus 360 and ensure it's in the range [0, 359]
-            MMFLOAT cosval = sinetab[(integerPart % 360 + 450) % 360];
-            if (cosval == 0.0) error("Overflow");
-            fret = sinetab[(integerPart % 360 + 360) % 360] / cosval;
-        } else
-            fret = tan(getnumber(ep) / optionangle);
-    } else {
-        fret = tan(getnumber(ep));
-    }
+    fret = mm_tan(getnumber(ep));
     targ = T_NBR;
 }
 
@@ -1269,32 +1316,14 @@ MMFLOAT arcsinus(MMFLOAT x) {
 // Return the arcsine (in radians) of the argument 'number'.
 // n = ASIN(number)
 void fun_asin(void) {
-    MMFLOAT f = getnumber(ep);
-    if (f < -1.0 || f > 1.0) error("Number out of bounds");
-    if (f == 1.0) {
-        fret = M_PI_2;
-    } else if (f == -1.0) {
-        fret = -M_PI_2;
-    } else {
-        fret = arcsinus(f);
-    }
-    if (useoptionangle) fret *= optionangle;
+    fret = mm_asin(getnumber(ep));
     targ = T_NBR;
 }
 
 // Return the arccosine (in radians) of the argument 'number'.
 // n = ACOS(number)
 void fun_acos(void) {
-    MMFLOAT f = getnumber(ep);
-    if (f < -1.0L || f > 1.0L) error("Number out of bounds");
-    if (f == 1.0L) {
-        fret = 0.0L;
-    } else if (f == -1.0L) {
-        fret = M_PI;
-    } else {
-        fret = M_PI_2 - arcsinus(f);
-    }
-    if (useoptionangle) fret *= optionangle;
+    fret = mm_acos(getnumber(ep));
     targ = T_NBR;
 }
 

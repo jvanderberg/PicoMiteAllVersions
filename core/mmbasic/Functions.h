@@ -36,6 +36,15 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
 #define RADCONV (MMFLOAT)57.2957795130823229 // Used when converting degrees -> radians and vice versa
 #define Rad(a) (((MMFLOAT)a) / RADCONV)
 
+/* Trig shared by the interpreter and the VM; they honour OPTION ANGLE. */
+MMFLOAT mm_sin(MMFLOAT t);
+MMFLOAT mm_cos(MMFLOAT t);
+MMFLOAT mm_tan(MMFLOAT t);
+MMFLOAT mm_atn(MMFLOAT x);
+MMFLOAT mm_atan2(MMFLOAT y, MMFLOAT x);
+MMFLOAT mm_asin(MMFLOAT f);
+MMFLOAT mm_acos(MMFLOAT f);
+
 #endif
 
 /*  @endcond */

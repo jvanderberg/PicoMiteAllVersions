@@ -6,11 +6,14 @@
  * and compares the results.
  *
  * Usage:
- *   ./mmbasic_test program.bas          Compare interpreter oracle vs source VM
+ *   ./mmbasic_test program.bas          Compare the interpreter oracle with the
+ *                                      source VM and with RUN under OPTION COMPILE ON
  *   ./mmbasic_test program.bas --interp Run interpreter oracle only
  *   ./mmbasic_test program.bas --vm     Run raw-source VM only
  *   ./mmbasic_test program.bas --vm-source
  *                                      Alias for --vm
+ *   ./mmbasic_test program.bas --run-compiled
+ *                                      RUN with OPTION COMPILE ON only
  *   ./mmbasic_test program.bas --source-compare
  *                                      Alias for default compare
  */
@@ -27,6 +30,7 @@ char * getcwd(char * buf, size_t size);
 #include "Hardware_Includes.h"
 #include "bytecode.h"
 #include "bc_alloc.h"
+#include "bc_compile_option.h"
 #include "vm_sys_pin.h"
 #include "vm_sys_file.h"
 #include "vm_host_fat.h"
@@ -70,6 +74,7 @@ static const mm_runtime_adapter host_boot_adapter = {
 #define CAPTURE_SIZE (64 * 1024)
 static char interp_output[CAPTURE_SIZE];
 static char vm_output[CAPTURE_SIZE];
+static char compiled_output[CAPTURE_SIZE];
 static char * capture_buf = NULL;
 static char * capture_ptr = NULL;
 static int capture_remaining = 0;
@@ -364,10 +369,47 @@ static int run_bytecode_vm_source(const char * source, const char * source_name,
     return result;
 }
 
+/*
+ * Run the program in ProgMemory with RUN under OPTION COMPILE ON, the path
+ * a device takes: the VM when the program compiles, the interpreter when it
+ * doesn't. Returns 0 on normal completion, non-zero on error.
+ */
+static int run_compiled(char * output, int outsize) {
+    start_capture(output, outsize);
+    int result = 0;
+    unsigned char saved_compile = Option.Compile;
+
+    vm_host_fat_reset();
+    vm_sys_file_reset();
+    vm_sys_pin_reset();
+    ClearRuntime(true);
+    MMErrMsg[0] = '\0';
+    MMerrno = 0;
+    mmbasic_runtime_port_begin();
+    Option.Compile = 1;
+    if (setjmp(mark) == 0) {
+        mark_armed = 1;
+        CurrentLinePtr = NULL;
+        strcpy((char *)inpbuf, "RUN");
+        tokenise(true);
+        ExecuteProgram(tknbuf);
+        result = host_runtime_timed_out() ? 2 : (MMErrMsg[0] ? 1 : 0);
+    } else {
+        error_in_recovery = 0;
+        result = host_runtime_timed_out() ? 2 : (MMErrMsg[0] ? 1 : 0);
+    }
+    Option.Compile = saved_compile;
+
+    host_runtime_finish();
+    stop_capture();
+    return result;
+}
+
 typedef enum {
     MODE_SOURCE_COMPARE = 0,
     MODE_INTERP_ONLY,
     MODE_VM_SOURCE_ONLY,
+    MODE_RUN_COMPILED_ONLY,
     MODE_IMMEDIATE,
     MODE_TRY_COMPILE,
     MODE_REPL,
@@ -479,8 +521,6 @@ static int run_repl(void) {
 }
 
 int main(int argc, char ** argv) {
-    host_options_set_executable_path(argc > 0 ? argv[0] : NULL);
-
     HostMode mode = MODE_SOURCE_COMPARE;
     int timeout_ms = 0;
     const char * screenshot_path = NULL;
@@ -502,6 +542,7 @@ int main(int argc, char ** argv) {
         printf("  %s program.bas --vm -O0 Disable VM frontend peephole opts\n", argv[0]);
         printf("  %s program.bas --vm -O1 Enable VM frontend peephole opts\n", argv[0]);
         printf("  %s program.bas --vm-source Alias for --vm\n", argv[0]);
+        printf("  %s program.bas --run-compiled RUN with OPTION COMPILE ON only\n", argv[0]);
         printf("  %s program.bas --source-compare Alias for default compare\n", argv[0]);
         printf("  %s program.bas --interp --timeout-ms 100 --screenshot out.ppm\n", argv[0]);
         printf("  %s program.bas --vm --assert-pixel 10,20,FF0000\n", argv[0]);
@@ -551,6 +592,15 @@ int main(int argc, char ** argv) {
         } else if (strcmp(argv[i], "--sim") == 0) {
             mode = MODE_SIM;
         }
+    }
+
+    /* Only the interactive REPL and simulator keep options in options.ini
+     * beside the binary. Scripted runs start from the defaults and leave
+     * the file alone, so one test's OPTION settings never reach another. */
+    if (mode == MODE_REPL || mode == MODE_SIM) {
+        host_options_set_executable_path(argc > 0 ? argv[0] : NULL);
+    } else {
+        host_options_use_defaults();
     }
 
     /* For non-immediate / non-REPL / non-SIM modes, first positional arg is
@@ -617,6 +667,8 @@ int main(int argc, char ** argv) {
             opt_level = 1;
         else if (strcmp(argv[i], "--vm-source") == 0)
             mode = MODE_VM_SOURCE_ONLY;
+        else if (strcmp(argv[i], "--run-compiled") == 0)
+            mode = MODE_RUN_COMPILED_ONLY;
         else if (strcmp(argv[i], "--source-compare") == 0)
             mode = MODE_SOURCE_COMPARE;
         else if (strcmp(argv[i], "--immediate") == 0 && i + 1 < argc) {
@@ -875,6 +927,25 @@ int main(int argc, char ** argv) {
         return (rc != 0 || pixel_failures) ? 1 : 0;
     }
 
+    if (mode == MODE_RUN_COMPILED_ONLY) {
+        printf("--- Compiled RUN ---\n");
+        int rc = run_compiled(compiled_output, CAPTURE_SIZE);
+        printf("%s", compiled_output);
+        char status[160];
+        bc_compile_status(status, sizeof(status));
+        printf("\nMM.INFO(COMPILE): %s\n", status);
+        int pixel_failures = (rc == 0) ? check_pixel_assertions("Compiled RUN", pixel_asserts, pixel_assert_count) : 0;
+        if (rc == 2)
+            printf("\n--- Timed Out ---\n");
+        else if (pixel_failures)
+            printf("\n--- Pixel Assertions Failed ---\n");
+        else
+            printf("\n--- Done ---\n");
+        free(source_text);
+        if (rc == 2) return 124;
+        return (rc != 0 || pixel_failures) ? 1 : 0;
+    }
+
     if (mode == MODE_SOURCE_COMPARE) {
         FramebufferSnapshot interp_frame = {0, 0, NULL};
         int fb_compare_failures = 0;
@@ -898,17 +969,33 @@ int main(int argc, char ** argv) {
             fb_compare_failures = compare_framebuffer_snapshot(&interp_frame);
         }
 
+        size_t vm_heap_used = bc_alloc_bytes_used();
+        size_t vm_heap_hw = bc_alloc_bytes_high_water();
+
+        printf("--- Compiled RUN ---\n");
+        bc_alloc_reset();
+        int r3 = run_compiled(compiled_output, CAPTURE_SIZE);
+        char compile_status[160];
+        bc_compile_status(compile_status, sizeof(compile_status));
+        int p3 = (r3 == 0) ? check_pixel_assertions("Compiled RUN", pixel_asserts, pixel_assert_count) : 0;
+        int fb3_failures = 0;
+        if (compare_framebuffer && r1 == 0 && r3 == 0 && interp_frame.pixels) {
+            fb3_failures = compare_framebuffer_snapshot(&interp_frame);
+        }
+
         printf("\n--- Results ---\n");
         printf("Interpreter: %s\n", r1 == 0 ? "OK" : (r1 == 2 ? "TIMEOUT" : "ERROR"));
         printf("Bytecode VM Source: %s\n", r2 == 0 ? "OK" : (r2 == 2 ? "TIMEOUT" : "ERROR"));
+        printf("Compiled RUN: %s [%s]\n", r3 == 0 ? "OK" : (r3 == 2 ? "TIMEOUT" : "ERROR"), compile_status);
 
         /* Negative test: both engines must reject this input. */
         char expect_substr[256];
         if (source_expect_both_error(source_text, expect_substr, sizeof(expect_substr))) {
-            int both_err = (r1 == 1 && r2 == 1);
+            int both_err = (r1 == 1 && r2 == 1 && r3 == 1);
             int substr_ok = (expect_substr[0] == '\0') ||
                             (strstr(interp_output, expect_substr) != NULL &&
-                             strstr(vm_output, expect_substr) != NULL);
+                             strstr(vm_output, expect_substr) != NULL &&
+                             strstr(compiled_output, expect_substr) != NULL);
             if (both_err && substr_ok) {
                 printf("Both engines rejected as expected: MATCH\n");
                 free(source_text);
@@ -918,6 +1005,7 @@ int main(int argc, char ** argv) {
             printf("EXPECT_BOTH_ERROR not satisfied!\n\n");
             printf("Interpreter output:\n---\n%s\n---\n\n", interp_output);
             printf("Bytecode VM Source output:\n---\n%s\n---\n\n", vm_output);
+            printf("Compiled RUN output:\n---\n%s\n---\n\n", compiled_output);
             free(source_text);
             free_framebuffer_snapshot(&interp_frame);
             return 1;
@@ -926,8 +1014,8 @@ int main(int argc, char ** argv) {
         /* Memory simulation report */
         {
             size_t cap = bc_alloc_bytes_capacity();
-            size_t hw = bc_alloc_bytes_high_water();
-            size_t cur = bc_alloc_bytes_used();
+            size_t hw = vm_heap_hw;
+            size_t cur = vm_heap_used;
             if (cap > 0) {
                 printf("VM heap: %zu / %zu bytes (peak %zu, %.0f%%)\n",
                        cur, cap, hw, cap ? (100.0 * hw / cap) : 0.0);
@@ -939,14 +1027,27 @@ int main(int argc, char ** argv) {
         if (pixel_assert_count > 0) {
             printf("Interpreter pixels: %s\n", p1 == 0 ? "OK" : "FAIL");
             printf("Bytecode VM Source pixels: %s\n", p2 == 0 ? "OK" : "FAIL");
+            printf("Compiled RUN pixels: %s\n", p3 == 0 ? "OK" : "FAIL");
         }
         if (compare_framebuffer) {
             printf("Framebuffer compare: %s\n", fb_compare_failures == 0 ? "OK" : "FAIL");
+            printf("Compiled RUN framebuffer compare: %s\n", fb3_failures == 0 ? "OK" : "FAIL");
         }
 
-        if (r1 != 0 || r2 != 0 || p1 != 0 || p2 != 0 || fb_compare_failures != 0) {
+        if (r1 != 0 || r2 != 0 || r3 != 0 || p1 != 0 || p2 != 0 || p3 != 0 ||
+            fb_compare_failures != 0 || fb3_failures != 0) {
             printf("\nInterpreter output:\n---\n%s\n---\n\n", interp_output);
             printf("Bytecode VM Source output:\n---\n%s\n---\n\n", vm_output);
+            printf("Compiled RUN output:\n---\n%s\n---\n\n", compiled_output);
+            free(source_text);
+            free_framebuffer_snapshot(&interp_frame);
+            return 1;
+        }
+
+        if (strcmp(interp_output, compiled_output) != 0) {
+            printf("Output: MISMATCH (compiled RUN)!\n\n");
+            printf("Interpreter output:\n---\n%s\n---\n\n", interp_output);
+            printf("Compiled RUN output:\n---\n%s\n---\n\n", compiled_output);
             free(source_text);
             free_framebuffer_snapshot(&interp_frame);
             return 1;

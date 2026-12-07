@@ -49,6 +49,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
 #include "xregex.h"
 #include "aes.h"
 #include "OptionCommands.h"
+#include "bc_compile_option.h"
 
 /* PicoCalc HW hooks — real impls are linked by PicoCalc ports; other
  * ports link stubs. */
@@ -694,6 +695,7 @@ void MIPS16 printoptions(void) {
     port_print_system_spi();
     port_print_lcd_spi();
     i2c_config_print_option();
+    option_print_common();
     if (Option.Autorun) {
         PO("AUTORUN ");
         if (Option.Autorun > 0 && Option.Autorun <= MAXFLASHSLOTS)
@@ -1649,6 +1651,7 @@ uint32_t __get_MSP(void) {
 void MIPS16 fun_info(void) {
     unsigned char * tp;
     sret = GetTempMemory(STRINGSIZE); // this will last for the life of the command
+    if (bc_compile_mminfo(ep)) return;
     if (checkstring(ep, (unsigned char *)"AUTORUN")) {
         if (Option.Autorun == false)
             strcpy((char *)sret, "Off");

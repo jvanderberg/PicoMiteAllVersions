@@ -2,7 +2,8 @@
 # run_tests.sh — Run all .bas test programs through the MMBasic host build
 #
 # Usage:
-#   ./run_tests.sh                                 Compare both engines (default)
+#   ./run_tests.sh                                 Compare the interpreter with the VM and
+#                                                  with RUN under OPTION COMPILE ON (default)
 #   ./run_tests.sh --interp                        Run all tests with interpreter only
 #   ./run_tests.sh --vm                            Run all tests with bytecode VM only
 #   ./run_tests.sh tests/t01_print.bas             Run a single test (compare mode)
@@ -33,6 +34,9 @@ SINGLE_FILE=""
 PASSED=0
 FAILED=0
 ERRORS=""
+COMPILED_VM=0
+COMPILED_TEXT=0
+COMPILED_TEXT_LIST=""
 
 # Parse arguments
 if [ $# -ge 1 ]; then
@@ -87,6 +91,16 @@ run_one_test() {
     local output
     output=$(cat "$tmpfile")
     rm -f "$tmpfile"
+
+    # Tally which engine RUN under OPTION COMPILE ON picked.
+    local compiled
+    compiled=$(echo "$output" | sed -n 's/^Compiled RUN: [A-Z]* \[\(.*\)\]$/\1/p' | tail -1)
+    if [ "$compiled" = "VM" ]; then
+        COMPILED_VM=$((COMPILED_VM + 1))
+    elif [ -n "$compiled" ]; then
+        COMPILED_TEXT=$((COMPILED_TEXT + 1))
+        COMPILED_TEXT_LIST="${COMPILED_TEXT_LIST}  ${name}: ${compiled}\n"
+    fi
 
     # Extract memory peak from output (e.g. "VM heap: 0 / 131072 bytes (peak 78336, 60%)")
     local mem_info=""
@@ -160,6 +174,12 @@ done
 
 echo ""
 echo "Results: $PASSED passed, $FAILED failed"
+if [ $((COMPILED_VM + COMPILED_TEXT)) -gt 0 ]; then
+    echo "RUN under OPTION COMPILE ON: $COMPILED_VM on the VM, $COMPILED_TEXT interpreted"
+    if [ -n "${VERBOSE_COMPILE:-}" ] && [ -n "$COMPILED_TEXT_LIST" ]; then
+        echo -e "$COMPILED_TEXT_LIST"
+    fi
+fi
 
 if [ $FAILED -gt 0 ]; then
     echo ""

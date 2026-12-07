@@ -36,6 +36,7 @@
 #include "esp32_audio_options.h"
 #include "esp32_touch_port.h"
 #include "esp32_option_ext.h"
+#include "bc_compile_option.h"
 
 extern void port_print_supported_boards(void);
 extern int port_factory_reset_board(unsigned char * p);
@@ -189,6 +190,7 @@ void printoptions(void) {
     esp32_touch_calibrate_print_option();
     hal_gui_controls_print_options();
     i2c_config_print_option();
+    option_print_common();
     if (Option.ColourCode == true) MMPrintString("OPTION COLOURCODE ON\r\n");
     if (Option.continuation) MMPrintString("OPTION CONTINUATION LINES ON\r\n");
     if (Option.Tab != 2) {
@@ -720,6 +722,7 @@ void fun_info(void) {
                                  unsigned char * out_sret, int * out_targ);
     unsigned char * tp;
     if (sret == NULL) sret = GetTempMemory(STRINGSIZE);
+    if (bc_compile_mminfo(ep)) return;
     if (checkstring(ep, (unsigned char *)"DEVICE")) {
         strcpy((char *)sret, esp32_board_profile_device_name());
         CtoM(sret);

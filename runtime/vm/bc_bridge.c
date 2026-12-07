@@ -343,6 +343,7 @@ static void sync_mmbasic_to_vm(BCVMState * vm) {
         BCArray * arr = &vm->arrays[i];
         arr->data = (BCValue *)ptr;
         arr->data_external = 1;
+        if (slot->type == T_STR) arr->str_stride = (uint16_t)(v->size + 1);
 
         int ndims = 0;
         uint32_t total = 1;
@@ -350,7 +351,7 @@ static void sync_mmbasic_to_vm(BCVMState * vm) {
             int sz = v->dims[d];
             arr->dims[d] = sz;
             if (sz > 0) {
-                total *= (uint32_t)(sz + 1);
+                total *= (uint32_t)(sz + 1 - g_OptionBase);
                 ndims = d + 1;
             }
         }
@@ -410,6 +411,7 @@ static void sync_mmbasic_to_vm(BCVMState * vm) {
             arr->data = (BCValue *)new_ptr;
             arr->data_external = 1;
         }
+        if (slot->type == T_STR && arr->data_external) arr->str_stride = (uint16_t)(v->size + 1);
 
         int ndims = 0;
         uint32_t total = 1;
@@ -417,7 +419,7 @@ static void sync_mmbasic_to_vm(BCVMState * vm) {
             int size = v->dims[d];
             arr->dims[d] = size;
             if (size > 0) {
-                total *= (uint32_t)(size + 1); /* 0..N inclusive, matches OP_DIM_ARR_* */
+                total *= (uint32_t)(size + 1 - g_OptionBase); /* OPTION BASE..N, matches OP_DIM_ARR_* */
                 ndims = d + 1;
             }
         }
@@ -644,8 +646,15 @@ void bc_bridge_call_cmd(BCVMState * vm, const uint8_t * tok, uint16_t len) {
         bc_bridge_last_stmt[sizeof(bc_bridge_last_stmt) - 1] = 0;
     }
 
-    sync_vm_to_mmbasic(vm);
-    bridge_level = sync_vm_locals_to_mmbasic(vm, local_map);
+    {
+        /* The VM's variables are declared from its side: mirror them into
+         * the interpreter's table even under OPTION EXPLICIT. */
+        int saved_explicit = OptionExplicit;
+        OptionExplicit = false;
+        sync_vm_to_mmbasic(vm);
+        bridge_level = sync_vm_locals_to_mmbasic(vm, local_map);
+        OptionExplicit = saved_explicit;
+    }
 
     if (setjmp(ErrNext) == 0) {
         if (is_cmd) {
@@ -713,7 +722,12 @@ void bc_bridge_call_cmd(BCVMState * vm, const uint8_t * tok, uint16_t len) {
     sync_mmbasic_locals_to_vm(vm, local_map);
     if (bridge_level) ClearVars(bridge_level, 1);
     g_LocalIndex = saved_local_index;
-    sync_mmbasic_to_vm(vm);
+    {
+        int saved_explicit = OptionExplicit;
+        OptionExplicit = false;
+        sync_mmbasic_to_vm(vm);
+        OptionExplicit = saved_explicit;
+    }
 
     /* Successful return — clear the diagnostic so a subsequent error
      * (outside any bridge) isn't tagged with this VM line. */
@@ -758,8 +772,15 @@ void bc_bridge_call_fun(BCVMState * vm, uint16_t fun_idx, const uint8_t * args, 
     bc_bridge_last_vm_line = (int)vm->current_line;
 
     /* Sync VM variables to MMBasic table */
-    sync_vm_to_mmbasic(vm);
-    bridge_level = sync_vm_locals_to_mmbasic(vm, local_map);
+    {
+        /* The VM's variables are declared from its side: mirror them into
+         * the interpreter's table even under OPTION EXPLICIT. */
+        int saved_explicit = OptionExplicit;
+        OptionExplicit = false;
+        sync_vm_to_mmbasic(vm);
+        bridge_level = sync_vm_locals_to_mmbasic(vm, local_map);
+        OptionExplicit = saved_explicit;
+    }
 
     /* Set up function arguments in ep */
     if (arg_len > 0) {
@@ -784,7 +805,12 @@ void bc_bridge_call_fun(BCVMState * vm, uint16_t fun_idx, const uint8_t * args, 
     sync_mmbasic_locals_to_vm(vm, local_map);
     if (bridge_level) ClearVars(bridge_level, 1);
     g_LocalIndex = saved_local_index;
-    sync_mmbasic_to_vm(vm);
+    {
+        int saved_explicit = OptionExplicit;
+        OptionExplicit = false;
+        sync_mmbasic_to_vm(vm);
+        OptionExplicit = saved_explicit;
+    }
     bc_bridge_last_vm_line = 0;
 
     /* Push result onto VM stack */

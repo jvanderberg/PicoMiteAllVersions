@@ -6,14 +6,36 @@
  * clear runtime error.
  */
 #include <stddef.h>
+#include <stdio.h>
+#include <string.h>
 #include "MMBasic.h"
+#include "FileIO.h"
+#include "Memory.h"
 #include "bc_run_diag.h"
+#include "bc_compile_option.h"
 
 int bc_bridge_last_vm_line = 0;
 char bc_bridge_last_stmt[80] = {0};
 
 void cmd_frun(void) {
     error("FRUN not available in this build");
+}
+
+int bc_run_compiled_program(void) {
+    return 0;
+}
+
+void bc_compile_status(char * out, size_t len) {
+    snprintf(out, len, "%s", Option.Compile == 1 ? "TEXT: no compiler in this build" : "OFF");
+}
+
+int bc_compile_mminfo(unsigned char * ep) {
+    if (!checkstring(ep, (unsigned char *)"COMPILE")) return 0;
+    sret = GetTempMemory(STRINGSIZE);
+    bc_compile_status((char *)sret, MAXSTRLEN);
+    CtoM(sret);
+    targ = T_STR;
+    return 1;
 }
 
 int bc_run_source_string(const char * source, const char * source_name) {

@@ -40,6 +40,7 @@
 #include "runtime/runtime.h"
 #include "shared/audio/audio_runtime.h"
 #include "shared/net/mm_net_interrupts.h"
+#include "OptionCommands.h"
 
 /* Forward declarations for output capture */
 extern void (*host_output_hook)(const char * text, int len);
@@ -750,6 +751,7 @@ void printoptions(void) {
         host_option_line("PLATFORM", (const char *)Option.platform);
     }
     i2c_config_print_option();
+    option_print_common();
     port_web_print_options();
 }
 // getConsole lives in runtime/runtime_console_input_noop.c — shared.

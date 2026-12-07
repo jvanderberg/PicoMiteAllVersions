@@ -15,6 +15,7 @@
 
 #include "bytecode.h"
 #include "bc_alloc.h"
+#include "Functions.h" /* mm_sin and the other shared trig cores */
 #include "hal/hal_time.h"
 #include "hal/hal_gui_controls.h"
 #include "hal/hal_random.h"
@@ -194,16 +195,17 @@ static uint32_t calc_array_offset(BCVMState * vm, BCArray * arr,
      * fastest.  offset = idx[0] + idx[1]*stride1 + idx[2]*stride1*stride2 …
      * This must match the interpreter's array layout so the VM can be
      * compared directly against the host oracle. */
+    /* Indices run from OPTION BASE (0 or 1) to dims[d] inclusive. */
+    const int base = g_OptionBase;
     for (int d = 0; d < ndim; d++) {
-        int dim_size = arr->dims[d] + 1; /* 0..N inclusive = N+1 elements */
-        if (indices[d] < 0 || indices[d] >= dim_size)
+        if (indices[d] < base || indices[d] > arr->dims[d])
             bc_vm_error(vm, "Array index out of bounds");
     }
-    uint32_t offset = (uint32_t)indices[0];
+    uint32_t offset = (uint32_t)(indices[0] - base);
     uint32_t stride = 1;
     for (int d = 1; d < ndim; d++) {
-        stride *= (uint32_t)(arr->dims[d - 1] + 1);
-        offset += (uint32_t)indices[d] * stride;
+        stride *= (uint32_t)(arr->dims[d - 1] + 1 - base);
+        offset += (uint32_t)(indices[d] - base) * stride;
     }
     if (offset >= arr->total_elements)
         bc_vm_error(vm, "Array index out of bounds");
@@ -401,6 +403,14 @@ void bc_vm_init(BCVMState * vm, BCCompiler * cs) {
             /* Point to a zeroed temp; will be overwritten on first STORE_S */
         }
     }
+}
+
+/* Stores a string into element `off` of a string array, enforcing the
+ * element length the array was declared with (DIM … LENGTH n). */
+static void bc_store_arr_str(BCVMState * vm, BCArray * arr, uint32_t off, const uint8_t * val) {
+    uint32_t stride = bc_array_str_stride(arr);
+    if (val[0] > stride - 1) bc_vm_error(vm, "String too long");
+    Mstrcpy((uint8_t *)arr->data + off * stride, (uint8_t *)val);
 }
 
 /* ======================================================================
@@ -2113,7 +2123,7 @@ op_load_arr_s: {
     for (int d = ndim - 1; d >= 0; d--)
         indices[d] = POP_NUMERIC_I();
     uint32_t off = calc_array_offset(vm, arr, indices, ndim);
-    PUSH_S((uint8_t *)arr->data + off * STRINGSIZE);
+    PUSH_S((uint8_t *)arr->data + off * bc_array_str_stride(arr));
     DISPATCH();
 }
 
@@ -2155,7 +2165,7 @@ op_store_arr_s: {
     for (int d = ndim - 1; d >= 0; d--)
         indices[d] = POP_NUMERIC_I();
     uint32_t off = calc_array_offset(vm, arr, indices, ndim);
-    Mstrcpy((uint8_t *)arr->data + off * STRINGSIZE, val);
+    bc_store_arr_str(vm, arr, off, val);
     DISPATCH();
 }
 
@@ -3257,7 +3267,7 @@ op_load_local_arr_s: {
     for (int d = ndim - 1; d >= 0; d--)
         indices[d] = POP_NUMERIC_I();
     uint32_t off = calc_array_offset(vm, arr, indices, ndim);
-    PUSH_S((uint8_t *)arr->data + off * STRINGSIZE);
+    PUSH_S((uint8_t *)arr->data + off * bc_array_str_stride(arr));
     DISPATCH();
 }
 
@@ -3305,7 +3315,7 @@ op_store_local_arr_s: {
     for (int d = ndim - 1; d >= 0; d--)
         indices[d] = POP_NUMERIC_I();
     uint32_t off = calc_array_offset(vm, arr, indices, ndim);
-    Mstrcpy((uint8_t *)arr->data + off * STRINGSIZE, val);
+    bc_store_arr_str(vm, arr, off, val);
     DISPATCH();
 }
 
@@ -3390,9 +3400,9 @@ op_dim_arr_i: {
     for (int d = ndim - 1; d >= 0; d--)
         dims[d] = POP_NUMERIC_I();
     for (int d = 0; d < ndim; d++) {
-        if (dims[d] <= 0) bc_vm_error(vm, "Dimensions");
+        if (dims[d] <= 0 || dims[d] < g_OptionBase) bc_vm_error(vm, "Dimensions");
         arr->dims[d] = (int)dims[d];
-        total *= (uint32_t)(dims[d] + 1); /* 0..N inclusive */
+        total *= (uint32_t)(dims[d] + 1 - g_OptionBase); /* OPTION BASE..N inclusive */
     }
     arr->total_elements = total;
     arr->data = (BCValue *)BC_ALLOC(total * sizeof(BCValue));
@@ -3413,9 +3423,9 @@ op_dim_arr_f: {
     for (int d = ndim - 1; d >= 0; d--)
         dims[d] = POP_NUMERIC_I();
     for (int d = 0; d < ndim; d++) {
-        if (dims[d] <= 0) bc_vm_error(vm, "Dimensions");
+        if (dims[d] <= 0 || dims[d] < g_OptionBase) bc_vm_error(vm, "Dimensions");
         arr->dims[d] = (int)dims[d];
-        total *= (uint32_t)(dims[d] + 1);
+        total *= (uint32_t)(dims[d] + 1 - g_OptionBase); /* OPTION BASE..N inclusive */
     }
     arr->total_elements = total;
     arr->data = (BCValue *)BC_ALLOC(total * sizeof(BCValue));
@@ -3431,14 +3441,15 @@ op_dim_arr_s: {
     if (arr->data) bc_vm_error(vm, "Array already dimensioned");
     arr->ndims = ndim;
     arr->elem_type = T_STR;
+    arr->str_stride = 0;
     uint32_t total = 1;
     int64_t dims[MAXDIM];
     for (int d = ndim - 1; d >= 0; d--)
         dims[d] = POP_NUMERIC_I();
     for (int d = 0; d < ndim; d++) {
-        if (dims[d] <= 0) bc_vm_error(vm, "Dimensions");
+        if (dims[d] <= 0 || dims[d] < g_OptionBase) bc_vm_error(vm, "Dimensions");
         arr->dims[d] = (int)dims[d];
-        total *= (uint32_t)(dims[d] + 1);
+        total *= (uint32_t)(dims[d] + 1 - g_OptionBase); /* OPTION BASE..N inclusive */
     }
     arr->total_elements = total;
     /* Contiguous layout — `total * STRINGSIZE` bytes in one block.
@@ -3468,14 +3479,15 @@ op_dim_local_arr_s: {
                                                      : T_NBR;
     arr->ndims = ndim;
     arr->elem_type = elem_type;
+    arr->str_stride = 0;
     uint32_t total = 1;
     int64_t dims[MAXDIM];
     for (int d = ndim - 1; d >= 0; d--)
         dims[d] = POP_NUMERIC_I();
     for (int d = 0; d < ndim; d++) {
-        if (dims[d] <= 0) bc_vm_error(vm, "Dimensions");
+        if (dims[d] <= 0 || dims[d] < g_OptionBase) bc_vm_error(vm, "Dimensions");
         arr->dims[d] = (int)dims[d];
-        total *= (uint32_t)(dims[d] + 1);
+        total *= (uint32_t)(dims[d] + 1 - g_OptionBase); /* OPTION BASE..N inclusive */
     }
     arr->total_elements = total;
     size_t esz = (elem_type == T_STR) ? STRINGSIZE : sizeof(BCValue);
@@ -4016,44 +4028,44 @@ op_str_bin: {
 
 op_math_sin: {
     MMFLOAT v = POP_F();
-    PUSH_F(sin(v));
+    PUSH_F(mm_sin(v));
     DISPATCH();
 }
 
 op_math_cos: {
     MMFLOAT v = POP_F();
-    PUSH_F(cos(v));
+    PUSH_F(mm_cos(v));
     DISPATCH();
 }
 
 op_math_tan: {
     MMFLOAT v = POP_F();
-    PUSH_F(tan(v));
+    PUSH_F(mm_tan(v));
     DISPATCH();
 }
 
 op_math_atn: {
     MMFLOAT v = POP_F();
-    PUSH_F(atan(v));
+    PUSH_F(mm_atn(v));
     DISPATCH();
 }
 
 op_math_asin: {
     MMFLOAT v = POP_F();
-    PUSH_F(asin(v));
+    PUSH_F(mm_asin(v));
     DISPATCH();
 }
 
 op_math_acos: {
     MMFLOAT v = POP_F();
-    PUSH_F(acos(v));
+    PUSH_F(mm_acos(v));
     DISPATCH();
 }
 
 op_math_atan2: {
     MMFLOAT x = POP_F();
     MMFLOAT y = POP_F();
-    PUSH_F(atan2(y, x));
+    PUSH_F(mm_atan2(y, x));
     DISPATCH();
 }
 
@@ -5228,36 +5240,36 @@ op_fast_loop: {
         case ROP_LOAD_ARR_I: {
             uint8_t d = *rpc++, ai = *rpc++, ir = *rpc++;
             BCArray * a = arr_ptrs[ai];
-            int64_t idx = regs[ir];
+            int64_t idx = regs[ir] - g_OptionBase;
             if (idx < 0 || idx >= (int64_t)a->total_elements)
-                bc_vm_error(vm, "Array index out of bounds (%lld)", (long long)idx);
+                bc_vm_error(vm, "Array index out of bounds (%lld)", (long long)regs[ir]);
             regs[d] = a->data[idx].i;
             break;
         }
         case ROP_STORE_ARR_I: {
             uint8_t vr = *rpc++, ai = *rpc++, ir = *rpc++;
             BCArray * a = arr_ptrs[ai];
-            int64_t idx = regs[ir];
+            int64_t idx = regs[ir] - g_OptionBase;
             if (idx < 0 || idx >= (int64_t)a->total_elements)
-                bc_vm_error(vm, "Array index out of bounds (%lld)", (long long)idx);
+                bc_vm_error(vm, "Array index out of bounds (%lld)", (long long)regs[ir]);
             a->data[idx].i = regs[vr];
             break;
         }
         case ROP_LOAD_ARR_F: {
             uint8_t d = *rpc++, ai = *rpc++, ir = *rpc++;
             BCArray * a = arr_ptrs[ai];
-            int64_t idx = regs[ir];
+            int64_t idx = regs[ir] - g_OptionBase;
             if (idx < 0 || idx >= (int64_t)a->total_elements)
-                bc_vm_error(vm, "Array index out of bounds (%lld)", (long long)idx);
+                bc_vm_error(vm, "Array index out of bounds (%lld)", (long long)regs[ir]);
             memcpy(&regs[d], &a->data[idx].f, 8);
             break;
         }
         case ROP_STORE_ARR_F: {
             uint8_t vr = *rpc++, ai = *rpc++, ir = *rpc++;
             BCArray * a = arr_ptrs[ai];
-            int64_t idx = regs[ir];
+            int64_t idx = regs[ir] - g_OptionBase;
             if (idx < 0 || idx >= (int64_t)a->total_elements)
-                bc_vm_error(vm, "Array index out of bounds (%lld)", (long long)idx);
+                bc_vm_error(vm, "Array index out of bounds (%lld)", (long long)regs[ir]);
             memcpy(&a->data[idx].f, &regs[vr], 8);
             break;
         }

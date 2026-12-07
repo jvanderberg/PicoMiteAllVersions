@@ -61,6 +61,8 @@ Confirmed gaps, in addition to survey §2.3 (V1–V9):
 | C12 | Every compile error aborts the whole compile: 266 sites in `bc_source.c` plus 10 in `bc_compiler_core.c`, first error wins (`bc_compiler_internal.h:42-50`). | `bc_source.c` |
 | C13 | The bridge keeps a second tokenised copy of the program (`bc_bridge.c:897`), and every bridge walks every slot plus `MAXVARS` per array/struct. Too slow if many statements fall back. | `bc_bridge.c` |
 | C14 | The line map takes one entry per code line and is a fixed table: 1024 entries on RP2350, ESP32-S3, pc386 and every host build, 512 on RP2040 and the CYD. A program with more code lines doesn't compile. Upstream's anchor `solar_eclipse.bas` stops at line 1994 with "Too many line map entries". | `bc_compiler_core.c:464`, `ports/bc_tables_*.h` |
+| C15 | `LENGTH` on a string scalar (`DIM s$ LENGTH 3`) is not enforced: the VM stores longer strings where the interpreter raises "String too long". Every VM path that writes a string variable needs the check (assignment, INPUT, READ, by-ref parameters, MID$, INC, SWAP). | `bc_vm.c`, `bc_source.c` |
+| C16 | `LOCAL … LENGTH n` (arrays and scalars) does not compile. | `bc_source.c` (`source_compile_local`) |
 
 Constraints:
 - **RP2040 compile tables:** 16 KB code, 128 slots, 32 SUBs (`ports/bc_tables_rp2040.h`), against a 128 KB heap. FRUN together with FASTGFX already doesn't fit.
@@ -103,8 +105,8 @@ Nothing else can be judged without these.
 - [x] **Fidelity corpus** `ports/host_native/tests/fidelity/`, run by
   `run_fidelity_tests.sh` and gated in `validate_all.sh`. Each test carries
   `GAP:` / `STATUS: open|fixed` / `FIX:` headers; the runner fails when a
-  fixed test fails or an open test passes. 17 tests cover C1–C3, C5–C9, C11
-  and V1, V3–V9 (V2 inside C6). The corpus README explains why C4, C10, C12
+  fixed test fails or an open test passes. 19 tests cover C1–C3, C5–C9, C11,
+  C15, C16 and V1, V3–V9 (V2 inside C6). The corpus README explains why C4, C10, C12
   and C13 have no test yet.
 - [x] **Benchmark harness** `ports/host_native/run_benchmarks.sh` over
   upstream's kernels, vendored unchanged in `demos/bench/upstream/`, and our
@@ -241,14 +243,22 @@ arms an interrupt (`SETTICK`, `SETPIN … , INT`, `ON KEY`, and the other
 `IntSignal` sources) also runs interpreted, with that reason. The default is
 **OFF**.
 
-- [ ] **Option storage:** `Option.Compile` in one byte of `spare3[3]` (`FileIO.h:194`), so the layout doesn't change and nobody's options reset. Values ON / OFF, default OFF; SHADOW is rejected with a clear error until Phase 7. Prompt-only, as upstream. Shown in `OPTION LIST`; carried by `OPTION DISK SAVE/LOAD`. On builds without the VM the option is accepted and RUN stays interpreted.
-- [ ] **The `do_run()` hook** (`Commands.c:688`), after `PrepareProgram()`. With the option on, compile the program in memory, turned back into text with `llist()`, and run it in the VM. This covers `RUN`, `RUN "file"`, AUTORUN and the editor. `#INCLUDE` is already expanded at load. Error line numbers match `LIST`/`EDIT` because both engines count program-memory lines.
-- [ ] **Library:** compile the library text ahead of the program, or run interpreted with the reason recorded (start with the latter).
-- [ ] **Whole-program fallback** (until Phase 5): a compile error, a capacity limit, a library, or an interrupt-arming statement (until C1) means run interpreted, with the reason in `MM.INFO(COMPILE)`. RUN never refuses a program the interpreter would run.
-- [ ] **`MM.INFO(COMPILE)`** returns `VM n% compiled` or `TEXT: <reason>`, in upstream's style.
-- [ ] Bare `FRUN` (no file) compiles the program in memory; `FRUN "file"` is unchanged.
+- [x] **Option storage:** `Option.Compile` takes one byte of the old `spare3[3]` (`FileIO.h:194`), so the layout doesn't change and nobody's options reset; OPTIONS.INI carries it as `Compile`. Values ON / OFF, default OFF; SHADOW is rejected with an error until Phase 7. Accepted in a program as well as at the prompt, as upstream; it saves only when the value changes. `OPTION LIST` shows `OPTION COMPILE ON` on every port (`option_print_common()`). On builds without the VM the option is accepted and RUN stays interpreted.
+- [x] **The `do_run()` hook** (`Commands.c`), after `PrepareProgram()`: `bc_run_compiled_program()` lists the program with `llist()`, one text line per program line, compiles it, and runs it on the VM against the `ProgMemory` and `subfun[]` that RUN already prepared, with no second tokenised copy. This covers `RUN`, `RUN "file"`, AUTORUN and the editor. From the prompt the command line then ends as at the end of a program; from a running program, control returns to the prompt.
+- [x] **Library:** run interpreted, reason `library in use`.
+- [x] **Whole-program fallback** (until Phase 5): RUN interprets the program, silently, when it uses a library, fails to compile, runs out of memory compiling, or arms an interrupt (until C1). The compiler flags `SETTICK`, `IRETURN`, `INTERRUPT`, `IR`, `KEYPAD`, `ON KEY`, `ON PS2`, `SETPIN … INTH/INTL/INTB`, and any command given a SUB name as an argument (`PLAY … , done`, `GUI INTERRUPT down`, …).
+- [x] **`MM.INFO(COMPILE)`** returns `OFF`, `ON` (nothing run yet), `VM`, or `TEXT: <reason>` (`interrupt (SETTICK)`, `compile error at line N: …`, `library in use`, `not enough memory to compile`, …) on all four `fun_info` implementations, and from compiled code. The `n% compiled` figure comes with Phase 5's coverage counters.
+- [x] Bare `FRUN` (no file) compiles the program in memory; `FRUN "file"` is unchanged.
 - [ ] **Optional:** cache the compiled program keyed by a CRC of program + library, as upstream does, if compile time on device is noticeable. Measure first.
-- [ ] Host tests: every compare-mode test also runs through the `RUN` + `OPTION COMPILE ON` path.
+- [x] Host tests: compare mode runs a third leg, `RUN` under `OPTION COMPILE ON` (`mmbasic_test --run-compiled` runs it alone), and checks its output against the interpreter's. `run_tests.sh` reports how many tests ran on the VM. `run_compile_option_tests.sh` (gated in `validate_all.sh`) covers the option, OPTION LIST, each fallback reason, MM.INFO(COMPILE) and bare FRUN. Scripted host runs no longer read or write `options.ini`, so one test's OPTION settings can't reach another.
+
+The new leg exposed VM bugs, fixed with this phase:
+
+- A string array with `LENGTH` (`DIM s$(4) LENGTH 5`) crashed the VM: it indexed the interpreter's packed `LENGTH+1`-byte elements at 256 bytes each. `BCArray.str_stride` carries the declared stride, and stores check the length (`t264`, `t265`).
+- Every `OPTION` statement except ESCAPE compiled to nothing. They now also run in the interpreter, so OPTION LIST prints and the runtime settings take effect. The bridge mirrors VM variables into the interpreter's table with OPTION EXPLICIT suspended, since the VM declared them.
+- VM arrays ignored `OPTION BASE`; indexing, DIM sizing, bridge adoption and the `'!FAST` register loop now honour it (`t266`, `t267`).
+- VM trig ignored `OPTION ANGLE`, used `asin`/`acos` without the range check, and computed `ATAN2` in double. The interpreter's functions became shared cores (`mm_sin`, `mm_cos`, `mm_tan`, `mm_atn`, `mm_atan2`, `mm_asin`, `mm_acos` in `Functions.c`) that both engines call (`t268`). This also stops `SIN`/`COS`/`TAN` evaluating their argument twice in degrees mode.
+- `MM.INFO(COMPILE)` compiles; the other non-numeric `MM.INFO` keys are still V7.
 
 ## Phase 7 — SHADOW on device
 

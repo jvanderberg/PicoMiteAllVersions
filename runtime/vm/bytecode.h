@@ -803,6 +803,11 @@ typedef struct {
     int error_line;
     char error_msg[128];
     int has_error;
+
+    /* First statement that arms a BASIC interrupt ("SETTICK", "ON KEY", …);
+     * empty when the program arms none. The VM does not dispatch
+     * interrupts, so RUN under OPTION COMPILE interprets such programs. */
+    char interrupt_use[24];
 } BCCompiler;
 
 /*
@@ -877,7 +882,13 @@ typedef struct {
                                  *     while g_vartbl uses the MMHeap
                                  *     simulator — mixing them crashes. */
     uint32_t total_elements;
+    uint16_t str_stride; /* bytes per string element (LENGTH + 1) when the
+                          * interpreter allocated the buffer; 0 = STRINGSIZE */
 } BCArray;
+
+static inline uint32_t bc_array_str_stride(const BCArray * arr) {
+    return arr->str_stride ? arr->str_stride : STRINGSIZE;
+}
 
 /*
  * VM state

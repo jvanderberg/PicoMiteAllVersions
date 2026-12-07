@@ -1533,6 +1533,63 @@ static int source_decode_escapes(BCCompiler * cs, const char * s, const char * e
     return n;
 }
 
+/* Emits a bridged interpreter function call whose arguments are the source
+ * text between `paren` (the opening '(') and `scan` (just past the matching
+ * ')'). The arguments are tokenised here; the interpreter evaluates them. */
+static void source_emit_bridge_fun_args(BCCompiler * cs, uint8_t bridge_op, int tok_idx,
+                                        const char * paren, const char * scan) {
+    uint16_t tok_len = 0;
+    unsigned char saved_inpbuf[STRINGSIZE];
+    unsigned char saved_tknbuf[STRINGSIZE];
+
+    /* Tokenize the arguments (between parens, exclusive).
+     * Prepend "?" so tokenise() enters non-firstnonwhite mode,
+     * allowing nested function tokens to be recognized.
+     * The "?" tokenizes as a 2-byte PRINT command prefix we skip. */
+    char call_text[STRINGSIZE];
+    call_text[0] = '?';
+    size_t args_len = (size_t)(scan - 1 - (paren + 1)); /* exclude outer ( and ) */
+    if (args_len >= STRINGSIZE - 2) args_len = STRINGSIZE - 2;
+    memcpy(call_text + 1, paren + 1, args_len);
+    call_text[1 + args_len] = 0;
+
+    memcpy(saved_inpbuf, inpbuf, STRINGSIZE);
+    memcpy(saved_tknbuf, tknbuf, STRINGSIZE);
+    memcpy(inpbuf, call_text, args_len + 2);
+    tokenise(1);
+
+    /* tknbuf: PRINT_cmd(2 bytes) + tokenized_args + 0x00
+     * Skip the 2-byte PRINT command prefix. */
+    unsigned char * tp = tknbuf + 2;
+    unsigned char * tp_start = tp;
+    while (*tp) {
+        if (*tp == T_LINENBR) {
+            tp += 3;
+            continue;
+        }
+        tp++;
+    }
+    tok_len = (uint16_t)(tp - tp_start);
+
+    bc_emit_byte(cs, bridge_op);
+    bc_emit_u16(cs, (uint16_t)tok_idx);
+    bc_emit_u16(cs, tok_len);
+    for (uint16_t i = 0; i < tok_len; i++)
+        bc_emit_byte(cs, tp_start[i]);
+
+    memcpy(inpbuf, saved_inpbuf, STRINGSIZE);
+    memcpy(tknbuf, saved_tknbuf, STRINGSIZE);
+}
+
+/* Index of the interpreter function `name` (as spelt in tokentbl, e.g.
+ * "MM.Info(") or -1. */
+static int source_find_fun_token(const char * name) {
+    for (int ti = 0; ti < TokenTableSize - 1; ti++) {
+        if (str_equal((const unsigned char *)name, tokentbl[ti].name)) return ti;
+    }
+    return -1;
+}
+
 static uint8_t source_parse_primary(BCSourceFrontend * fe, BCCompiler * cs, const char ** pp) {
     const char * p = *pp;
     source_skip_space(&p);
@@ -1600,6 +1657,7 @@ static uint8_t source_parse_primary(BCSourceFrontend * fe, BCCompiler * cs, cons
             *pp = q;
             return 0;
         }
+        const char * info_paren = q;
         q++;
         source_skip_space(&q);
         if (source_keyword(&q, "HRES")) {
@@ -1610,6 +1668,18 @@ static uint8_t source_parse_primary(BCSourceFrontend * fe, BCCompiler * cs, cons
             source_emit_syscall_noaux(cs, BC_SYS_MM_FONTWIDTH, 0);
         } else if (source_keyword(&q, "FONTHEIGHT")) {
             source_emit_syscall_noaux(cs, BC_SYS_MM_FONTHEIGHT, 0);
+        } else if (source_keyword(&q, "COMPILE")) {
+            /* The interpreter's fun_info answers this one (a string). */
+            source_skip_space(&q);
+            int tok_idx = source_find_fun_token("MM.INFO(");
+            if (*q != ')' || tok_idx < 0) {
+                bc_set_error(cs, "Expected ')' after MM.INFO");
+                *pp = q;
+                return 0;
+            }
+            source_emit_bridge_fun_args(cs, OP_BRIDGE_FUN_S, tok_idx, info_paren, q + 1);
+            *pp = q + 1;
+            return T_STR;
         } else {
             bc_set_error(cs, "Unsupported VM function: MM.INFO");
             *pp = q;
@@ -2207,10 +2277,6 @@ static uint8_t source_parse_primary(BCSourceFrontend * fe, BCCompiler * cs, cons
                     bridge_op = OP_BRIDGE_FUN_F;
                 }
 
-                uint16_t tok_len = 0;
-                unsigned char saved_inpbuf[STRINGSIZE];
-                unsigned char saved_tknbuf[STRINGSIZE];
-
                 if (tok_flags & T_FUN) {
                     /* Function with arguments: scan to matching ')' in source */
                     const char * paren = after_name; /* points to '(' */
@@ -2229,43 +2295,7 @@ static uint8_t source_parse_primary(BCSourceFrontend * fe, BCCompiler * cs, cons
                         return 0;
                     }
 
-                    /* Tokenize the arguments (between parens, exclusive).
-                     * Prepend "?" so tokenise() enters non-firstnonwhite mode,
-                     * allowing nested function tokens to be recognized.
-                     * The "?" tokenizes as a 2-byte PRINT command prefix we skip. */
-                    char call_text[STRINGSIZE];
-                    call_text[0] = '?';
-                    size_t args_len = (size_t)(scan - 1 - (paren + 1)); /* exclude outer ( and ) */
-                    if (args_len >= STRINGSIZE - 2) args_len = STRINGSIZE - 2;
-                    memcpy(call_text + 1, paren + 1, args_len);
-                    call_text[1 + args_len] = 0;
-
-                    memcpy(saved_inpbuf, inpbuf, STRINGSIZE);
-                    memcpy(saved_tknbuf, tknbuf, STRINGSIZE);
-                    memcpy(inpbuf, call_text, args_len + 2);
-                    tokenise(1);
-
-                    /* tknbuf: PRINT_cmd(2 bytes) + tokenized_args + 0x00
-                     * Skip the 2-byte PRINT command prefix. */
-                    unsigned char * tp = tknbuf + 2;
-                    unsigned char * tp_start = tp;
-                    while (*tp) {
-                        if (*tp == T_LINENBR) {
-                            tp += 3;
-                            continue;
-                        }
-                        tp++;
-                    }
-                    tok_len = (uint16_t)(tp - tp_start);
-
-                    bc_emit_byte(cs, bridge_op);
-                    bc_emit_u16(cs, (uint16_t)tok_idx);
-                    bc_emit_u16(cs, tok_len);
-                    for (uint16_t i = 0; i < tok_len; i++)
-                        bc_emit_byte(cs, tp_start[i]);
-
-                    memcpy(inpbuf, saved_inpbuf, STRINGSIZE);
-                    memcpy(tknbuf, saved_tknbuf, STRINGSIZE);
+                    source_emit_bridge_fun_args(cs, bridge_op, tok_idx, paren, scan);
                     p = scan; /* advance past closing ')' */
                 } else {
                     /* T_FNA: no arguments */
@@ -8560,9 +8590,103 @@ static int source_try_register_label(BCCompiler * cs, const char ** pp) {
     return 1;
 }
 
+static int source_word_is(const char * w, int len, const char * kw) {
+    return (int)strlen(kw) == len && strncasecmp(w, kw, (size_t)len) == 0;
+}
+
+/* An argument arms an interrupt when it is a bare name (optionally after
+ * keywords, as in `GUI INTERRUPT down`) naming a SUB, or, for SETPIN, an
+ * interrupt pin mode. */
+static int source_arg_arms_interrupt(BCCompiler * cs, const char * arg, const char * end, int is_setpin) {
+    const char * last = NULL;
+    int last_len = 0;
+    const char * q = arg;
+    while (q < end) {
+        if (*q == ' ' || *q == '\t') {
+            q++;
+            continue;
+        }
+        if (!isnamechar((unsigned char)*q)) return 0;
+        last = q;
+        while (q < end && isnamechar((unsigned char)*q)) q++;
+        last_len = (int)(q - last);
+    }
+    if (!last) return 0;
+    if (is_setpin && (source_word_is(last, last_len, "INTH") || source_word_is(last, last_len, "INTL") ||
+                      source_word_is(last, last_len, "INTB")))
+        return 1;
+    int sf = bc_find_subfun(cs, last, last_len);
+    return sf >= 0 && cs->subfuns[sf].return_type == 0;
+}
+
+/* Records in cs->interrupt_use the first statement that arms a BASIC
+ * interrupt: SETTICK, IRETURN (label handlers), INTERRUPT, IR, KEYPAD,
+ * ON KEY / ON PS2, SETPIN with an interrupt mode, or any command given a
+ * SUB name as an argument (PLAY …, done / GUI INTERRUPT down / …). */
+static void source_note_interrupt_use(BCCompiler * cs, const char * stmt) {
+    static const char * const arms_always[] = {"SETTICK", "IRETURN", "INTERRUPT", "IR", "KEYPAD"};
+    static const char * const never_arms[] = {"GOTO", "GOSUB", "RESTORE", "IF", "ELSEIF", "ELSE", "SUB",
+                                              "FUNCTION", "END", "EXIT", "DATA", "REM", "LOCAL", "STATIC"};
+    if (cs->interrupt_use[0]) return;
+    const char * p = stmt;
+    source_skip_space(&p);
+    const char * cmd = p;
+    while (isnamechar((unsigned char)*p)) p++;
+    int cmd_len = (int)(p - cmd);
+    if (cmd_len == 0 || cmd_len >= (int)sizeof(cs->interrupt_use)) return;
+    for (size_t i = 0; i < sizeof(never_arms) / sizeof(never_arms[0]); i++)
+        if (source_word_is(cmd, cmd_len, never_arms[i])) return;
+
+    const char * found = NULL;
+    for (size_t i = 0; i < sizeof(arms_always) / sizeof(arms_always[0]); i++)
+        if (source_word_is(cmd, cmd_len, arms_always[i])) found = arms_always[i];
+    if (!found && source_word_is(cmd, cmd_len, "ON")) {
+        const char * q = p;
+        source_skip_space(&q);
+        if (source_keyword(&q, "KEY"))
+            found = "ON KEY";
+        else if (source_keyword(&q, "PS2"))
+            found = "ON PS2";
+        else
+            return;
+    }
+    if (!found) {
+        int is_setpin = source_word_is(cmd, cmd_len, "SETPIN");
+        int depth = 0;
+        const char * arg = p;
+        for (const char * q = p;; q++) {
+            char c = *q;
+            if (c == '"') {
+                q++;
+                while (*q && *q != '"') q++;
+                if (!*q) break;
+                continue;
+            }
+            if (c == '(') {
+                depth++;
+            } else if (c == ')') {
+                if (depth) depth--;
+            } else if (c == '\0' || c == ':' || c == '\'' || (c == ',' && depth == 0)) {
+                if (source_arg_arms_interrupt(cs, arg, q, is_setpin)) {
+                    int i;
+                    for (i = 0; i < cmd_len; i++) cs->interrupt_use[i] = (char)mytoupper(cmd[i]);
+                    cs->interrupt_use[i] = '\0';
+                    return;
+                }
+                if (c != ',') break;
+                arg = q + 1;
+            }
+        }
+        return;
+    }
+    strncpy(cs->interrupt_use, found, sizeof(cs->interrupt_use) - 1);
+    cs->interrupt_use[sizeof(cs->interrupt_use) - 1] = '\0';
+}
+
 static void source_compile_statement(BCSourceFrontend * fe, BCCompiler * cs, const char * stmt) {
     const char * p = stmt;
     source_skip_space(&p);
+    source_note_interrupt_use(cs, p);
 
     /* Phase 7 early-bridge: if the statement touches a user sub/fun with a
      * struct parameter or struct return, bridge the whole line.  Native
@@ -8689,9 +8813,19 @@ static void source_compile_statement(BCSourceFrontend * fe, BCCompiler * cs, con
     }
 
     if (source_keyword(&p, "OPTION")) {
+        /* The compiler applies OPTION ESCAPE to the string constants it
+         * compiles; every OPTION also runs in the interpreter so the
+         * runtime settings (BASE, ANGLE, EXPLICIT, …) and OPTION LIST
+         * behave as under RUN. */
         const char * op = p;
         source_skip_space(&op);
         if (source_keyword(&op, "ESCAPE")) fe->escape_active = 1;
+        size_t len = source_stmt_len_before_comment(stmt);
+        if (len >= STRINGSIZE) len = STRINGSIZE - 1;
+        char tmp[STRINGSIZE];
+        memcpy(tmp, stmt, len);
+        tmp[len] = 0;
+        source_emit_bridge_for_stmt(cs, tmp);
         return;
     }
 

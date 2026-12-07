@@ -29,6 +29,7 @@
 #include "../../drivers/serial_16550/serial_16550.h"
 #include "../../drivers/vga_mode13h/vga_mode13h.h"
 #include "pc386_panic.h"
+#include "OptionCommands.h"
 
 #ifdef PC386_BOOT_TRACE
 extern void kputs(const char * s);
@@ -424,6 +425,7 @@ void printoptions(void) {
              (unsigned)(Option.pc386_sb_dma16 ? Option.pc386_sb_dma16 : 5));
     MMPrintString(line);
     i2c_config_print_option();
+    option_print_common();
     MMPrintString("OPTIONS.INI C:/OPTIONS.INI\r\n");
 }
 
