@@ -106,17 +106,21 @@ static uint8_t s_pcm_stereo_mask = 0;
 static struct {
     int active;
     int eof_sent;
+    int ever_pushed;
     int failed;
+    uint32_t rate_hz;
     uint32_t space;
     uint32_t queued;
+    uint32_t fail_budget;
     uint8_t hw_active;
     uint64_t last_query_us;
+    uint64_t fail_last_us;
 } s_stream;
 
 static void tone_apply_hw(void);
 static void sound_apply_slot_hw(int slot_idx, int reload_l, int reload_r);
 
-static int snd_open(void) {
+static int snd_open_except(int skip_slot) {
     if (s_fd >= 0) return (int)s_fd;
     if (s_unavailable) return -1;
 
@@ -126,9 +130,9 @@ static int snd_open(void) {
     } while (fd < 0 && errno == EINTR);
 
     if (fd < 0) {
-        /* Only cache ENOENT (I2S disabled in boot setup); transient errors
-         * such as ENODEV (core 1 still starting) or EBUSY retry next time. */
-        if (errno == ENOENT) {
+        /* Retry transient errors (core 1 still starting, device busy);
+         * cache permanent errors (ENOENT, EACCES, EPERM, etc.). */
+        if (errno != ENODEV && errno != EBUSY && errno != EINTR) {
             s_unavailable = 1;
         }
         return -1;
@@ -137,15 +141,21 @@ static int snd_open(void) {
     s_fd = fd;
 
     /* Re-apply any active tone or sound slots recorded while /dev/sound was
-     * unavailable (e.g. held by another process). */
+     * unavailable (e.g. held by another process). Skip `skip_slot` when the
+     * caller is about to update and apply it immediately afterward. */
     if (s_tone.active) tone_apply_hw();
     for (int slot_idx = 0; slot_idx < 4; slot_idx++) {
+        if (slot_idx == skip_slot) continue;
         if (s_sound[slot_idx].active || s_sound[slot_idx + 4].active) {
             sound_apply_slot_hw(slot_idx, s_sound[slot_idx].is_user,
                                 s_sound[slot_idx + 4].is_user);
         }
     }
     return (int)s_fd;
+}
+
+static int snd_open(void) {
+    return snd_open_except(-1);
 }
 
 static void snd_close(void) {
@@ -348,6 +358,15 @@ static void sound_start_user_hw(uint8_t ch, double freq_hz, uint8_t vl, uint8_t 
     }
 }
 
+static uint32_t sound_chan_freq_q8(const struct sound_chan * c) {
+    if (c->wave == RP_SND_WAVE_NOISE) {
+        /* 'N' = full-rate 32 kHz white noise (freq_q8 = 0);
+         * 'P' = pitched periodic noise stepped at 8x frequency. */
+        return c->is_white ? 0 : freq_to_q8(c->freq_hz * 8.0);
+    }
+    return freq_to_q8(c->freq_hz);
+}
+
 static void sound_apply_chan_hw(uint8_t ch, int reload_user) {
     if (s_fd < 0) return;
     const struct sound_chan * c = &s_sound[ch];
@@ -396,15 +415,7 @@ static void sound_apply_chan_hw(uint8_t ch, int reload_user) {
         return;
     }
 
-    uint32_t fq8;
-    if (c->wave == RP_SND_WAVE_NOISE) {
-        /* 'N' = full-rate 32 kHz white noise (freq_q8 = 0);
-         * 'P' = pitched periodic noise stepped at 8x frequency. */
-        fq8 = c->is_white ? 0 : freq_to_q8(c->freq_hz * 8.0);
-    } else {
-        fq8 = freq_to_q8(c->freq_hz);
-    }
-    voice_send(ch, c->wave, vl, vr, fq8);
+    voice_send(ch, c->wave, vl, vr, sound_chan_freq_q8(c));
 }
 
 static void sound_apply_slot_hw(int slot_idx, int reload_l, int reload_r) {
@@ -433,15 +444,71 @@ static void sound_apply_slot_hw(int slot_idx, int reload_l, int reload_r) {
         return;
     }
 
+    /* If both ears play the same built-in waveform at the same frequency,
+     * drive a single voice with both L/R volumes so mono-summed DACs never
+     * see phase cancellation across two separate voice updates. */
+    if (cl->active && cr->active && !cl->is_user && !cr->is_user &&
+        cl->wave == cr->wave && cl->is_white == cr->is_white) {
+        uint32_t fql = sound_chan_freq_q8(cl);
+        uint32_t fqr = sound_chan_freq_q8(cr);
+        if (fql == fqr) {
+            pcm_stop(ch_l);
+            user_sample_free(ch_l);
+            pcm_stop(ch_r);
+            user_sample_free(ch_r);
+            voice_stop(ch_r);
+            uint8_t vl = s_paused ? 0 : scale_slot_vol(cl->vol, s_vol_left);
+            uint8_t vr = s_paused ? 0 : scale_slot_vol(cr->vol, s_vol_right);
+            if (vl == 0 && vr == 0) {
+                voice_stop(ch_l);
+            } else {
+                voice_send(ch_l, cl->wave, vl, vr, fql);
+            }
+            return;
+        }
+    }
+
     sound_apply_chan_hw(ch_l, reload_l);
     sound_apply_chan_hw(ch_r, reload_r);
 }
 
 static void stream_mark_failed(void) {
-    s_stream.failed = 1;
+    if (!s_stream.failed) {
+        s_stream.failed = 1;
+        s_stream.fail_budget = 0;
+        s_stream.fail_last_us = hal_time_us_64();
+    }
     s_stream.space = 0;
     s_stream.queued = 0;
     s_stream.hw_active = 0;
+}
+
+/* Pace failed-stream draining at the stream's real-time sample rate so looping
+ * MODs don't spin forever inside audio_stream_service() and finite files reach
+ * EOF at roughly their natural duration. */
+static uint32_t stream_failed_budget(void) {
+    uint64_t now = hal_time_us_64();
+    if (s_paused || s_stream.rate_hz == 0) {
+        s_stream.fail_last_us = now;
+        return 0;
+    }
+    if (now > s_stream.fail_last_us) {
+        uint64_t delta_us = now - s_stream.fail_last_us;
+        if (delta_us > 1000000ULL) delta_us = 1000000ULL;
+        uint64_t add = (delta_us * (uint64_t)s_stream.rate_hz) / 1000000ULL;
+        if (add > 0) {
+            uint64_t total = (uint64_t)s_stream.fail_budget + add;
+            if (total >= 2048ULL) {
+                s_stream.fail_budget = 2048;
+                s_stream.fail_last_us = now;
+            } else {
+                s_stream.fail_budget = (uint32_t)total;
+                s_stream.fail_last_us +=
+                    (add * 1000000ULL) / (uint64_t)s_stream.rate_hz;
+            }
+        }
+    }
+    return s_stream.fail_budget;
 }
 
 static void stream_refresh_status(int force) {
@@ -520,14 +587,16 @@ void hal_audio_sound(int slot, const char * ch, const char * type,
     char t = type[0];
     if (t >= 'a' && t <= 'z') t = (char)(t - 'a' + 'A');
 
+    int slot_idx = slot - 1;
     int is_off = (t == 'O');
     if (!is_off) {
-        (void)snd_open();
+        (void)snd_open_except(slot_idx);
         if (s_paused) {
             /* Audio.c switches CurrentlyPlaying from P_PAUSE_SOUND to P_SOUND
              * on a new PLAY SOUND; unpause any other active slots to match. */
             s_paused = 0;
             for (int i = 0; i < 4; i++) {
+                if (i == slot_idx) continue;
                 if (s_sound[i].active || s_sound[i + 4].active) {
                     sound_apply_slot_hw(i, 0, 0);
                 }
@@ -535,7 +604,6 @@ void hal_audio_sound(int slot, const char * ch, const char * type,
         }
     }
 
-    int slot_idx = slot - 1;
     int sides[2] = {do_left, do_right};
     int reload[2] = {0, 0};
     for (int side = 0; side < 2; side++) {
@@ -602,7 +670,6 @@ void hal_audio_stop(void) {
     memset(s_sound, 0, sizeof s_sound);
     memset(&s_stream, 0, sizeof s_stream);
     s_paused = 0;
-    s_unavailable = 0;
 }
 
 void hal_audio_volume(int left_pct, int right_pct) {
@@ -680,17 +747,21 @@ void hal_audio_resume(void) {
         }
     }
 
-    if (s_stream.active && !s_stream.failed && s_fd >= 0) {
-        struct rp_snd_stream_ctl ctl;
-        memset(&ctl, 0, sizeof ctl);
-        ctl.op = RP_SND_STREAM_RESUME;
-        if (snd_ioctl(RP_SND_STREAM_CTL, &ctl) == 0) {
-            s_stream.space = ctl.space;
-            s_stream.queued = ctl.queued;
-            s_stream.hw_active = ctl.active;
-            s_stream.last_query_us = hal_time_us_64();
-        } else {
-            stream_mark_failed();
+    if (s_stream.active) {
+        if (s_stream.failed) {
+            s_stream.fail_last_us = hal_time_us_64();
+        } else if (s_fd >= 0) {
+            struct rp_snd_stream_ctl ctl;
+            memset(&ctl, 0, sizeof ctl);
+            ctl.op = RP_SND_STREAM_RESUME;
+            if (snd_ioctl(RP_SND_STREAM_CTL, &ctl) == 0) {
+                s_stream.space = ctl.space;
+                s_stream.queued = ctl.queued;
+                s_stream.hw_active = ctl.active;
+                s_stream.last_query_us = hal_time_us_64();
+            } else {
+                stream_mark_failed();
+            }
         }
     }
 }
@@ -729,11 +800,15 @@ int hal_audio_sample_begin(int sample_rate_hz) {
     s_paused = 0;
     s_stream.active = 1;
     s_stream.eof_sent = 0;
+    s_stream.ever_pushed = 0;
     s_stream.failed = 0;
+    s_stream.rate_hz = (uint32_t)sample_rate_hz;
     s_stream.space = req.buf_frames;
     s_stream.queued = 0;
+    s_stream.fail_budget = 0;
     s_stream.hw_active = 1;
     s_stream.last_query_us = hal_time_us_64();
+    s_stream.fail_last_us = 0;
     return 0;
 }
 
@@ -751,9 +826,16 @@ void hal_audio_sample_end(void) {
 
 int hal_audio_sample_push(const int16_t * frames, int frame_count) {
     if (!s_stream.active || !frames || frame_count <= 0) return 0;
-    /* If /dev/sound failed mid-stream, drop frames as accepted so audio_stream
-     * reaches EOF and fires any completion interrupt instead of stalling. */
-    if (s_stream.failed || s_fd < 0) return frame_count;
+    /* If /dev/sound failed mid-stream, drain at real-time pace from the
+     * time-based budget so looping MODs don't spin and finite files finish
+     * near their natural duration. */
+    if (s_stream.failed || s_fd < 0) {
+        if (!s_stream.failed) stream_mark_failed();
+        uint32_t avail = stream_failed_budget();
+        uint32_t take = ((uint32_t)frame_count < avail) ? (uint32_t)frame_count : avail;
+        s_stream.fail_budget -= take;
+        return (int)take;
+    }
 
     struct rp_snd_stream_write wr;
     memset(&wr, 0, sizeof wr);
@@ -761,9 +843,10 @@ int hal_audio_sample_push(const int16_t * frames, int frame_count) {
     wr.frames = (uint32_t)frame_count;
     if (snd_ioctl(RP_SND_STREAM_WRITE, &wr) != 0) {
         stream_mark_failed();
-        return frame_count;
+        return 0;
     }
 
+    if (wr.frames > 0) s_stream.ever_pushed = 1;
     s_stream.space = wr.space;
     s_stream.queued = wr.queued;
     s_stream.last_query_us = hal_time_us_64();
@@ -782,9 +865,9 @@ void hal_audio_sample_commit(int frame_count) {
 
 int hal_audio_sample_space(void) {
     if (!s_stream.active) return 0;
-    if (s_stream.failed) return 2048;
+    if (s_stream.failed) return (int)stream_failed_budget();
     if (s_stream.space < 256) stream_refresh_status(0);
-    if (s_stream.failed) return 2048;
+    if (s_stream.failed) return (int)stream_failed_budget();
     return (int)s_stream.space;
 }
 
@@ -793,8 +876,9 @@ int hal_audio_sample_queued(void) {
     stream_refresh_status(0);
     if (s_stream.failed) return 0;
     if (s_stream.queued > 0) return (int)s_stream.queued;
-    /* Keep the session alive while core 1 drains its final DMA/PIO tail. */
-    if (s_stream.eof_sent && s_stream.hw_active) return 1;
+    /* Keep the session alive while core 1 drains its final DMA/PIO tail
+     * (including right after the decoder exhausts, before EOF is sent). */
+    if ((s_stream.eof_sent || s_stream.ever_pushed) && s_stream.hw_active) return 1;
     return 0;
 }
 
