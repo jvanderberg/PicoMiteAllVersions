@@ -59,11 +59,20 @@
 /* Cap MOD files loaded into RAM to respect the 4 MiB ATRANS data limit. */
 #define LINUX_RP2350_MOD_MAX_BYTES (1024UL * 1024UL)
 
+/* ABI layout guards against drift from rp2350-native-linux's rp2350-sound.h. */
+_Static_assert(sizeof(void *) == 4, "RP2350 /dev/sound ioctls assume 32-bit pointers");
+_Static_assert(sizeof(struct rp_snd_voice) == 16, "rp_snd_voice size mismatch");
+_Static_assert(sizeof(struct rp_snd_sample_load) == 16, "rp_snd_sample_load size mismatch");
+_Static_assert(sizeof(struct rp_snd_pcm_play) == 8, "rp_snd_pcm_play size mismatch");
+_Static_assert(sizeof(struct rp_snd_pcm_ctl) == 4, "rp_snd_pcm_ctl size mismatch");
+_Static_assert(sizeof(struct rp_snd_stream_start) == 8, "rp_snd_stream_start size mismatch");
+_Static_assert(sizeof(struct rp_snd_stream_write) == 16, "rp_snd_stream_write size mismatch");
+_Static_assert(sizeof(struct rp_snd_stream_ctl) == 12, "rp_snd_stream_ctl size mismatch");
+
 /* PLAY LOAD SOUND target table (4096 unsigned 12-bit samples, 0..4095). */
 extern unsigned short * usertable;
 
-static int s_fd = -1;
-static volatile sig_atomic_t s_sig_fd = -1;
+static volatile sig_atomic_t s_fd = -1;
 static int s_unavailable = 0;
 
 static int s_vol_left = 100;
@@ -91,18 +100,24 @@ struct sound_chan {
 /* Channels 0..3 = slots 1..4 Left; channels 4..7 = slots 1..4 Right. */
 static struct sound_chan s_sound[RP_SND_NUM_VOICES];
 static uint8_t s_user_loaded_mask = 0;
+static uint8_t s_pcm_active_mask = 0;
+static uint8_t s_pcm_stereo_mask = 0;
 
 static struct {
     int active;
     int eof_sent;
+    int failed;
     uint32_t space;
     uint32_t queued;
     uint8_t hw_active;
     uint64_t last_query_us;
 } s_stream;
 
+static void tone_apply_hw(void);
+static void sound_apply_slot_hw(int slot_idx, int reload_l, int reload_r);
+
 static int snd_open(void) {
-    if (s_fd >= 0) return s_fd;
+    if (s_fd >= 0) return (int)s_fd;
     if (s_unavailable) return -1;
 
     int fd;
@@ -111,31 +126,59 @@ static int snd_open(void) {
     } while (fd < 0 && errno == EINTR);
 
     if (fd < 0) {
-        if (errno == ENOENT || errno == ENODEV || errno == ENXIO ||
-            errno == EACCES || errno == EPERM) {
+        /* Only cache ENOENT (I2S disabled in boot setup); transient errors
+         * such as ENODEV (core 1 still starting) or EBUSY retry next time. */
+        if (errno == ENOENT) {
             s_unavailable = 1;
         }
         return -1;
     }
 
     s_fd = fd;
-    s_sig_fd = fd;
-    return s_fd;
+
+    /* Re-apply any active tone or sound slots recorded while /dev/sound was
+     * unavailable (e.g. held by another process). */
+    if (s_tone.active) tone_apply_hw();
+    for (int slot_idx = 0; slot_idx < 4; slot_idx++) {
+        if (s_sound[slot_idx].active || s_sound[slot_idx + 4].active) {
+            sound_apply_slot_hw(slot_idx, s_sound[slot_idx].is_user,
+                                s_sound[slot_idx + 4].is_user);
+        }
+    }
+    return (int)s_fd;
 }
 
 static void snd_close(void) {
-    int fd = s_fd;
+    int fd = (int)s_fd;
     s_fd = -1;
-    s_sig_fd = -1;
     s_user_loaded_mask = 0;
+    s_pcm_active_mask = 0;
+    s_pcm_stereo_mask = 0;
     if (fd >= 0) close(fd);
 }
 
+static int any_sound_active(void) {
+    for (uint8_t ch = 0; ch < RP_SND_NUM_VOICES; ch++) {
+        if (s_sound[ch].active) return 1;
+    }
+    return 0;
+}
+
+static void snd_close_if_idle(void) {
+    if (!s_tone.active && !s_stream.active && !any_sound_active()) {
+        snd_close();
+    }
+}
+
 static int snd_ioctl(unsigned long req, void * arg) {
-    if (s_fd < 0) return -1;
+    int fd = (int)s_fd;
+    if (fd < 0) {
+        errno = EBADF;
+        return -1;
+    }
     int rc;
     do {
-        rc = ioctl(s_fd, req, arg);
+        rc = ioctl(fd, req, arg);
     } while (rc < 0 && errno == EINTR);
     return rc;
 }
@@ -181,6 +224,9 @@ static void voice_stop(uint8_t ch) {
 }
 
 static void pcm_stop(uint8_t ch) {
+    if (!(s_pcm_active_mask & (uint8_t)(1u << ch))) return;
+    s_pcm_active_mask &= (uint8_t)~(1u << ch);
+    s_pcm_stereo_mask &= (uint8_t)~(1u << ch);
     if (s_fd < 0) return;
     struct rp_snd_pcm_ctl c;
     memset(&c, 0, sizeof c);
@@ -190,7 +236,7 @@ static void pcm_stop(uint8_t ch) {
 }
 
 static void pcm_set_vol(uint8_t ch, uint8_t vol_l, uint8_t vol_r) {
-    if (s_fd < 0) return;
+    if (s_fd < 0 || !(s_pcm_active_mask & (uint8_t)(1u << ch))) return;
     struct rp_snd_pcm_ctl c;
     memset(&c, 0, sizeof c);
     c.ch = ch;
@@ -218,24 +264,35 @@ static void tone_apply_hw(void) {
 
     uint8_t vl = scale_pct(s_vol_left);
     uint8_t vr = scale_pct(s_vol_right);
+    uint32_t fl = freq_to_q8(s_tone.left_hz);
+    uint32_t fr = freq_to_q8(s_tone.right_hz);
 
-    if (s_tone.left_hz > 0.0 && vl > 0) {
-        voice_send(0, RP_SND_WAVE_SINE, vl, 0, freq_to_q8(s_tone.left_hz));
+    if (fl > 0 && fl == fr && (vl > 0 || vr > 0)) {
+        /* Equal frequency on both channels: drive a single voice with both L/R
+         * volumes so mono-summed DACs (e.g. MAX98357A) never see phase skew. */
+        voice_send(0, RP_SND_WAVE_SINE, vl, vr, fl);
+        voice_stop(1);
+        return;
+    }
+
+    if (fl > 0 && vl > 0) {
+        voice_send(0, RP_SND_WAVE_SINE, vl, 0, fl);
     } else {
         voice_stop(0);
     }
 
-    if (s_tone.right_hz > 0.0 && vr > 0) {
-        voice_send(1, RP_SND_WAVE_SINE, 0, vr, freq_to_q8(s_tone.right_hz));
+    if (fr > 0 && vr > 0) {
+        voice_send(1, RP_SND_WAVE_SINE, 0, vr, fr);
     } else {
         voice_stop(1);
     }
 }
 
-static void sound_start_user_hw(uint8_t ch, const struct sound_chan * c) {
+static void sound_start_user_hw(uint8_t ch, double freq_hz, uint8_t vl, uint8_t vr,
+                                int is_stereo) {
     if (s_fd < 0 || usertable == NULL) return;
 
-    double hz = c->freq_hz;
+    double hz = freq_hz;
     if (!(hz > 0.0)) hz = 1.0;
     if (hz > RP_SND_MAX_FREQ_HZ) hz = RP_SND_MAX_FREQ_HZ;
 
@@ -249,12 +306,17 @@ static void sound_start_user_hw(uint8_t ch, const struct sound_chan * c) {
     if (rate < 1) rate = 1;
     if (rate > 65535) rate = 65535;
 
-    /* Center 12-bit unsigned samples (0..4095) and scale to +-8192 so user
-     * wavetables match the headroom of core-1's built-in synth voices. */
+    /* Box-average each stride from the 4096-entry 12-bit unsigned table to
+     * reduce harmonic aliasing, then center and scale to +-8192 to match
+     * core-1's built-in synth voice headroom. */
     int16_t buf[256];
     int step = 4096 / n_samples;
     for (int i = 0; i < n_samples; i++) {
-        int32_t s = (int32_t)usertable[i * step] - 2048;
+        int32_t acc = 0;
+        for (int j = 0; j < step; j++) {
+            acc += (int32_t)usertable[i * step + j];
+        }
+        int32_t s = (acc / step) - 2048;
         if (s < -2048) s = -2048;
         if (s > 2047) s = 2047;
         buf[i] = (int16_t)(s << 2);
@@ -270,14 +332,6 @@ static void sound_start_user_hw(uint8_t ch, const struct sound_chan * c) {
     if (snd_ioctl(RP_SND_SAMPLE_LOAD, &sl) != 0) return;
     s_user_loaded_mask |= (uint8_t)(1u << ch);
 
-    uint8_t vl = 0, vr = 0;
-    if (!s_paused) {
-        if (ch < 4)
-            vl = scale_slot_vol(c->vol, s_vol_left);
-        else
-            vr = scale_slot_vol(c->vol, s_vol_right);
-    }
-
     struct rp_snd_pcm_play pp;
     memset(&pp, 0, sizeof pp);
     pp.ch = ch;
@@ -285,7 +339,13 @@ static void sound_start_user_hw(uint8_t ch, const struct sound_chan * c) {
     pp.vol_r = vr;
     pp.flags = RP_SND_PCM_LOOP;
     pp.id = ch;
-    (void)snd_ioctl(RP_SND_PCM_PLAY, &pp);
+    if (snd_ioctl(RP_SND_PCM_PLAY, &pp) == 0) {
+        s_pcm_active_mask |= (uint8_t)(1u << ch);
+        if (is_stereo)
+            s_pcm_stereo_mask |= (uint8_t)(1u << ch);
+        else
+            s_pcm_stereo_mask &= (uint8_t)~(1u << ch);
+    }
 }
 
 static void sound_apply_chan_hw(uint8_t ch, int reload_user) {
@@ -300,17 +360,18 @@ static void sound_apply_chan_hw(uint8_t ch, int reload_user) {
     }
 
     if (c->is_user) {
+        uint8_t vl = 0, vr = 0;
+        if (!s_paused) {
+            if (ch < 4)
+                vl = scale_slot_vol(c->vol, s_vol_left);
+            else
+                vr = scale_slot_vol(c->vol, s_vol_right);
+        }
         voice_stop(ch);
-        if (reload_user) {
-            sound_start_user_hw(ch, c);
+        if (reload_user || !(s_pcm_active_mask & (uint8_t)(1u << ch))) {
+            sound_start_user_hw(ch, c->freq_hz, vl, vr, 0);
         } else {
-            uint8_t vl = 0, vr = 0;
-            if (!s_paused) {
-                if (ch < 4)
-                    vl = scale_slot_vol(c->vol, s_vol_left);
-                else
-                    vr = scale_slot_vol(c->vol, s_vol_right);
-            }
+            s_pcm_stereo_mask &= (uint8_t)~(1u << ch);
             pcm_set_vol(ch, vl, vr);
         }
         return;
@@ -346,8 +407,45 @@ static void sound_apply_chan_hw(uint8_t ch, int reload_user) {
     voice_send(ch, c->wave, vl, vr, fq8);
 }
 
+static void sound_apply_slot_hw(int slot_idx, int reload_l, int reload_r) {
+    if (s_fd < 0 || slot_idx < 0 || slot_idx >= 4) return;
+    uint8_t ch_l = (uint8_t)slot_idx;
+    uint8_t ch_r = (uint8_t)(slot_idx + 4);
+    const struct sound_chan * cl = &s_sound[ch_l];
+    const struct sound_chan * cr = &s_sound[ch_r];
+
+    /* If both ears play wavetable 'U' at the same frequency, upload once and
+     * drive one stereo PCM channel to keep L and R strictly phase-aligned. */
+    if (cl->active && cr->active && cl->is_user && cr->is_user &&
+        cl->freq_hz == cr->freq_hz) {
+        uint8_t vl = s_paused ? 0 : scale_slot_vol(cl->vol, s_vol_left);
+        uint8_t vr = s_paused ? 0 : scale_slot_vol(cr->vol, s_vol_right);
+        voice_stop(ch_l);
+        voice_stop(ch_r);
+        pcm_stop(ch_r);
+        user_sample_free(ch_r);
+        if (reload_l || reload_r || !(s_pcm_active_mask & (uint8_t)(1u << ch_l)) ||
+            !(s_pcm_stereo_mask & (uint8_t)(1u << ch_l))) {
+            sound_start_user_hw(ch_l, cl->freq_hz, vl, vr, 1);
+        } else {
+            pcm_set_vol(ch_l, vl, vr);
+        }
+        return;
+    }
+
+    sound_apply_chan_hw(ch_l, reload_l);
+    sound_apply_chan_hw(ch_r, reload_r);
+}
+
+static void stream_mark_failed(void) {
+    s_stream.failed = 1;
+    s_stream.space = 0;
+    s_stream.queued = 0;
+    s_stream.hw_active = 0;
+}
+
 static void stream_refresh_status(int force) {
-    if (!s_stream.active || s_fd < 0) return;
+    if (!s_stream.active || s_stream.failed || s_fd < 0) return;
     uint64_t now = hal_time_us_64();
     if (!force && (now - s_stream.last_query_us) < STREAM_STATUS_MIN_INTERVAL_US) return;
 
@@ -360,9 +458,7 @@ static void stream_refresh_status(int force) {
         s_stream.hw_active = ctl.active;
         s_stream.last_query_us = now;
     } else {
-        s_stream.space = 0;
-        s_stream.queued = 0;
-        s_stream.hw_active = 0;
+        stream_mark_failed();
         s_stream.last_query_us = now;
     }
 }
@@ -431,21 +527,24 @@ void hal_audio_sound(int slot, const char * ch, const char * type,
             /* Audio.c switches CurrentlyPlaying from P_PAUSE_SOUND to P_SOUND
              * on a new PLAY SOUND; unpause any other active slots to match. */
             s_paused = 0;
-            for (uint8_t i = 0; i < RP_SND_NUM_VOICES; i++) {
-                if (s_sound[i].active) sound_apply_chan_hw(i, 0);
+            for (int i = 0; i < 4; i++) {
+                if (s_sound[i].active || s_sound[i + 4].active) {
+                    sound_apply_slot_hw(i, 0, 0);
+                }
             }
         }
     }
 
+    int slot_idx = slot - 1;
     int sides[2] = {do_left, do_right};
+    int reload[2] = {0, 0};
     for (int side = 0; side < 2; side++) {
         if (!sides[side]) continue;
-        uint8_t vch = (uint8_t)(side * 4 + (slot - 1));
+        uint8_t vch = (uint8_t)(side * 4 + slot_idx);
         struct sound_chan * c = &s_sound[vch];
 
         if (is_off) {
             memset(c, 0, sizeof *c);
-            sound_apply_chan_hw(vch, 0);
             continue;
         }
 
@@ -479,13 +578,16 @@ void hal_audio_sound(int slot, const char * ch, const char * type,
         case 'U':
             c->is_user = 1;
             c->wave = RP_SND_WAVE_OFF;
+            reload[side] = 1;
             break;
         default:
             memset(c, 0, sizeof *c);
             break;
         }
-        sound_apply_chan_hw(vch, c->is_user);
     }
+
+    sound_apply_slot_hw(slot_idx, reload[0], reload[1]);
+    if (is_off) snd_close_if_idle();
 }
 
 void hal_audio_stop(void) {
@@ -500,6 +602,7 @@ void hal_audio_stop(void) {
     memset(s_sound, 0, sizeof s_sound);
     memset(&s_stream, 0, sizeof s_stream);
     s_paused = 0;
+    s_unavailable = 0;
 }
 
 void hal_audio_volume(int left_pct, int right_pct) {
@@ -512,7 +615,7 @@ void hal_audio_volume(int left_pct, int right_pct) {
 
     if (s_fd < 0) return;
 
-    if (s_stream.active) {
+    if (s_stream.active && !s_stream.failed) {
         struct rp_snd_stream_ctl ctl;
         memset(&ctl, 0, sizeof ctl);
         ctl.op = RP_SND_STREAM_VOL;
@@ -525,8 +628,10 @@ void hal_audio_volume(int left_pct, int right_pct) {
 
     if (s_tone.active) tone_apply_hw();
 
-    for (uint8_t ch = 0; ch < RP_SND_NUM_VOICES; ch++) {
-        if (s_sound[ch].active) sound_apply_chan_hw(ch, 0);
+    for (int slot_idx = 0; slot_idx < 4; slot_idx++) {
+        if (s_sound[slot_idx].active || s_sound[slot_idx + 4].active) {
+            sound_apply_slot_hw(slot_idx, 0, 0);
+        }
     }
 }
 
@@ -544,11 +649,13 @@ void hal_audio_pause(void) {
         tone_apply_hw();
     }
 
-    for (uint8_t ch = 0; ch < RP_SND_NUM_VOICES; ch++) {
-        if (s_sound[ch].active) sound_apply_chan_hw(ch, 0);
+    for (int slot_idx = 0; slot_idx < 4; slot_idx++) {
+        if (s_sound[slot_idx].active || s_sound[slot_idx + 4].active) {
+            sound_apply_slot_hw(slot_idx, 0, 0);
+        }
     }
 
-    if (s_stream.active && s_fd >= 0) {
+    if (s_stream.active && !s_stream.failed && s_fd >= 0) {
         struct rp_snd_stream_ctl ctl;
         memset(&ctl, 0, sizeof ctl);
         ctl.op = RP_SND_STREAM_PAUSE;
@@ -567,11 +674,13 @@ void hal_audio_resume(void) {
         tone_apply_hw();
     }
 
-    for (uint8_t ch = 0; ch < RP_SND_NUM_VOICES; ch++) {
-        if (s_sound[ch].active) sound_apply_chan_hw(ch, 0);
+    for (int slot_idx = 0; slot_idx < 4; slot_idx++) {
+        if (s_sound[slot_idx].active || s_sound[slot_idx + 4].active) {
+            sound_apply_slot_hw(slot_idx, 0, 0);
+        }
     }
 
-    if (s_stream.active && s_fd >= 0) {
+    if (s_stream.active && !s_stream.failed && s_fd >= 0) {
         struct rp_snd_stream_ctl ctl;
         memset(&ctl, 0, sizeof ctl);
         ctl.op = RP_SND_STREAM_RESUME;
@@ -580,6 +689,8 @@ void hal_audio_resume(void) {
             s_stream.queued = ctl.queued;
             s_stream.hw_active = ctl.active;
             s_stream.last_query_us = hal_time_us_64();
+        } else {
+            stream_mark_failed();
         }
     }
 }
@@ -590,9 +701,8 @@ void hal_audio_resume(void) {
 
 int hal_audio_sample_begin(int sample_rate_hz) {
     if (sample_rate_hz < 1000 || sample_rate_hz > 65535) return -1;
-    if (snd_open() < 0) return -1;
-
     if (s_stream.active) hal_audio_sample_end();
+    if (snd_open() < 0) return -1;
 
     static const uint32_t ring_sizes[] = {8192, 4096, 2048};
     struct rp_snd_stream_start req;
@@ -612,13 +722,14 @@ int hal_audio_sample_begin(int sample_rate_hz) {
     }
 
     if (!started) {
-        snd_close();
+        snd_close_if_idle();
         return -1;
     }
 
     s_paused = 0;
     s_stream.active = 1;
     s_stream.eof_sent = 0;
+    s_stream.failed = 0;
     s_stream.space = req.buf_frames;
     s_stream.queued = 0;
     s_stream.hw_active = 1;
@@ -635,26 +746,23 @@ void hal_audio_sample_end(void) {
         (void)snd_ioctl(RP_SND_STREAM_CTL, &ctl);
     }
     memset(&s_stream, 0, sizeof s_stream);
-    if (!s_tone.active) {
-        int any_sound = 0;
-        for (uint8_t ch = 0; ch < RP_SND_NUM_VOICES; ch++) {
-            if (s_sound[ch].active) {
-                any_sound = 1;
-                break;
-            }
-        }
-        if (!any_sound) snd_close();
-    }
+    snd_close_if_idle();
 }
 
 int hal_audio_sample_push(const int16_t * frames, int frame_count) {
-    if (!s_stream.active || !frames || frame_count <= 0 || s_fd < 0) return 0;
+    if (!s_stream.active || !frames || frame_count <= 0) return 0;
+    /* If /dev/sound failed mid-stream, drop frames as accepted so audio_stream
+     * reaches EOF and fires any completion interrupt instead of stalling. */
+    if (s_stream.failed || s_fd < 0) return frame_count;
 
     struct rp_snd_stream_write wr;
     memset(&wr, 0, sizeof wr);
     wr.data_ptr = (uint32_t)(uintptr_t)frames;
     wr.frames = (uint32_t)frame_count;
-    if (snd_ioctl(RP_SND_STREAM_WRITE, &wr) != 0) return 0;
+    if (snd_ioctl(RP_SND_STREAM_WRITE, &wr) != 0) {
+        stream_mark_failed();
+        return frame_count;
+    }
 
     s_stream.space = wr.space;
     s_stream.queued = wr.queued;
@@ -674,22 +782,29 @@ void hal_audio_sample_commit(int frame_count) {
 
 int hal_audio_sample_space(void) {
     if (!s_stream.active) return 0;
+    if (s_stream.failed) return 2048;
     if (s_stream.space < 256) stream_refresh_status(0);
+    if (s_stream.failed) return 2048;
     return (int)s_stream.space;
 }
 
 int hal_audio_sample_queued(void) {
-    if (!s_stream.active) return 0;
+    if (!s_stream.active || s_stream.failed) return 0;
     stream_refresh_status(0);
+    if (s_stream.failed) return 0;
     if (s_stream.queued > 0) return (int)s_stream.queued;
-    /* Keep the session alive while core 1 drains its final 16 ms DMA tail. */
+    /* Keep the session alive while core 1 drains its final DMA/PIO tail. */
     if (s_stream.eof_sent && s_stream.hw_active) return 1;
     return 0;
 }
 
 void hal_audio_sample_eof(void) {
-    if (!s_stream.active || s_stream.eof_sent || s_fd < 0) return;
+    if (!s_stream.active || s_stream.eof_sent) return;
     s_stream.eof_sent = 1;
+    if (s_stream.failed || s_fd < 0) {
+        stream_mark_failed();
+        return;
+    }
 
     struct rp_snd_stream_ctl ctl;
     memset(&ctl, 0, sizeof ctl);
@@ -700,8 +815,7 @@ void hal_audio_sample_eof(void) {
         s_stream.hw_active = ctl.active;
         s_stream.last_query_us = hal_time_us_64();
     } else {
-        s_stream.queued = 0;
-        s_stream.hw_active = 0;
+        stream_mark_failed();
     }
 }
 
@@ -736,7 +850,7 @@ void linux_audio_service(void) {
     voice_stop(0);
     voice_stop(1);
     memset(&s_tone, 0, sizeof s_tone);
-    snd_close();
+    snd_close_if_idle();
     CurrentlyPlaying = P_NOTHING;
     WAVcomplete = true;
 }
@@ -747,7 +861,7 @@ void linux_audio_shutdown(void) {
 }
 
 void linux_audio_emergency_shutdown(void) {
-    int fd = (int)s_sig_fd;
-    s_sig_fd = -1;
+    int fd = (int)s_fd;
+    s_fd = -1;
     if (fd >= 0) close(fd);
 }

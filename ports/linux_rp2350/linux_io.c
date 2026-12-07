@@ -22,6 +22,7 @@
 
 #include "MMBasic_Includes.h"
 #include "Hardware_Includes.h"
+#include "hal/hal_audio_control.h"
 #include "hal/hal_pwm.h"
 #include "vm_sys_pin.h"
 #include "linux_audio.h"
@@ -76,6 +77,7 @@ void ClearExternalIO(void) {
 
 void linux_io_init(void) {
     hal_pwm_init();
+    hal_audio_init();
 }
 
 void linux_io_shutdown(void) {
