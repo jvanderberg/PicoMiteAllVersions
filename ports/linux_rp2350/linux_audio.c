@@ -130,9 +130,11 @@ static int snd_open_except(int skip_slot) {
     } while (fd < 0 && errno == EINTR);
 
     if (fd < 0) {
-        /* Retry transient errors (core 1 still starting, device busy);
-         * cache permanent errors (ENOENT, EACCES, EPERM, etc.). */
-        if (errno != ENODEV && errno != EBUSY && errno != EINTR) {
+        /* Cache only permanent filesystem/permission errors (e.g. I2S disabled
+         * in boot setup); transient errors like ENODEV, EBUSY, ETIMEDOUT, or
+         * EIO retry on the next audio call. */
+        if (errno == ENOENT || errno == ENXIO || errno == EACCES ||
+            errno == EPERM || errno == ENOTDIR) {
             s_unavailable = 1;
         }
         return -1;
@@ -498,8 +500,8 @@ static uint32_t stream_failed_budget(void) {
         uint64_t add = (delta_us * (uint64_t)s_stream.rate_hz) / 1000000ULL;
         if (add > 0) {
             uint64_t total = (uint64_t)s_stream.fail_budget + add;
-            if (total >= 2048ULL) {
-                s_stream.fail_budget = 2048;
+            if (total >= 8192ULL) {
+                s_stream.fail_budget = 8192;
                 s_stream.fail_last_us = now;
             } else {
                 s_stream.fail_budget = (uint32_t)total;
