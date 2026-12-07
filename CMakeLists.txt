@@ -72,11 +72,22 @@ else()
     endif()
 endif()
 include(cmake/pico_sdk_import.cmake)
+# Every device build uses the one SDK version pinned in
+# tools/pico_sdk_version.txt (fetch it with tools/setup_pico_sdk.sh).
+# Linker-script derivation and the RAM/flash baselines assume it.
+file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/tools/pico_sdk_version.txt PICOMITE_PICO_SDK_VERSION LIMIT_COUNT 1)
+if(NOT PICO_SDK_VERSION_STRING STREQUAL PICOMITE_PICO_SDK_VERSION AND NOT PICOMITE_ALLOW_OTHER_PICO_SDK)
+    message(FATAL_ERROR
+        "Pico SDK ${PICO_SDK_VERSION_STRING} at ${PICO_SDK_PATH}; this tree pins "
+        "${PICOMITE_PICO_SDK_VERSION}. Run tools/setup_pico_sdk.sh and point PICO_SDK_PATH at "
+        "the path it prints (or configure with -DPICOMITE_ALLOW_OTHER_PICO_SDK=ON to experiment).")
+endif()
 project(PicoMite C CXX ASM)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/bytecode_vm.cmake)
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/usb_role.cmake)
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/flash_resident_complex_math.cmake)
 if(DEFINED ENV{MMBA_RELEASE_VERSION} AND NOT "$ENV{MMBA_RELEASE_VERSION}" STREQUAL "")
     set(MMBA_RELEASE_VERSION "$ENV{MMBA_RELEASE_VERSION}")
 else()
@@ -339,6 +350,7 @@ target_include_directories(PicoMite PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/drivers/
 # real-feature backends). PORT names the directory directly.
 include(${CMAKE_SOURCE_DIR}/ports/${PORT}/port_sources.cmake)
 picomite_finalize_bytecode_vm(PicoMite)
+picomite_link_complex_math_from_flash(PicoMite)
 
 set_source_files_properties(drivers/sd_spi/mmc_stm32.c PROPERTIES COMPILE_FLAGS -O2)
 set_source_files_properties(third_party/fatfs/ff.c PROPERTIES COMPILE_FLAGS -Os)

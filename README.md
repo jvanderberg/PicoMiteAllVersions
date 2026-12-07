@@ -105,7 +105,7 @@ Open http://localhost:8000.
 
 ### Pico hardware
 
-Install the [Pico SDK 2.1.1](https://github.com/raspberrypi/pico-sdk) and export `PICO_SDK_PATH`. Then:
+Device builds use one stock [Pico SDK](https://github.com/raspberrypi/pico-sdk) version, pinned in `tools/pico_sdk_version.txt`. `tools/setup_pico_sdk.sh` fetches it (CI does the same), and `buildall.sh` uses it when `PICO_SDK_PATH` is unset. Then:
 
 ```
 ./buildall.sh
