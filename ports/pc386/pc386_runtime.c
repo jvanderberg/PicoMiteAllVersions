@@ -25,6 +25,7 @@
 #include "runtime/runtime_console_escdecode.h"
 #include "hal/hal_time.h"
 #include "hal/hal_stack.h"
+#include "hal/hal_critical.h"
 
 #include "../../drivers/i8042_kbd/i8042_kbd.h"
 #include "../../drivers/serial_16550/serial_16550.h"
@@ -153,13 +154,12 @@ int host_runtime_timed_out(void) {
  *  until IRETURN is hit.
  * ========================================================================= */
 
-/* Tick* globals + InterruptReturn/InterruptUsed live in pc386_state.c. */
+/* Tick* globals + InterruptReturn live in pc386_state.c. */
 extern volatile int TickTimer[];
 extern int TickPeriod[];
 extern unsigned char * TickInt[];
 extern volatile unsigned char TickActive[];
 extern unsigned char * InterruptReturn;
-extern int InterruptUsed;
 #define PC386_NBRSETTICKS 4
 
 /* Watchdog state: deadline (in us) past which check_interrupt SoftResets. */
@@ -209,7 +209,6 @@ int check_interrupt(void) {
             g_LocalIndex++;
             InterruptReturn = nextstmt;
             nextstmt = TickInt[i];
-            InterruptUsed = 1;
             return 1;
         }
     }
@@ -265,6 +264,17 @@ void uSec(int us) {
 uintptr_t hal_stack_floor(void) {
     extern char stack_bottom[];
     return (uintptr_t)stack_bottom + 2048;
+}
+
+/* Interrupts off, restored to what they were. */
+uint32_t hal_critical_enter(void) {
+    uint32_t flags;
+    __asm__ volatile("pushfl; popl %0; cli" : "=r"(flags)::"memory");
+    return flags;
+}
+
+void hal_critical_exit(uint32_t state) {
+    if (state & 0x200) __asm__ volatile("sti" ::: "memory"); // IF was set
 }
 
 /* DisplayPutC lives in gfx_console_shared.c — don't redefine. */

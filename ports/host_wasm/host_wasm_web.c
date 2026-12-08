@@ -2254,7 +2254,7 @@ static int wasm_tcp_server_cmd(unsigned char * arg) {
     unsigned char * tp;
     if ((tp = checkstring(arg, (unsigned char *)"INTERRUPT"))) {
         TCPreceiveInterrupt = mm_net_tcp_server_parse_interrupt(tp);
-        InterruptUsed = true;
+        IntPollArm();
         TCPreceived = 0;
         return 1;
     }
@@ -2296,7 +2296,7 @@ static int wasm_udp_cmd(unsigned char * arg) {
     unsigned char * tp = checkstring(arg, (unsigned char *)"INTERRUPT");
     if (tp) {
         UDPinterrupt = mm_net_udp_parse_interrupt(tp);
-        InterruptUsed = true;
+        IntPollArm();
         UDPreceive = false;
         return 1;
     }

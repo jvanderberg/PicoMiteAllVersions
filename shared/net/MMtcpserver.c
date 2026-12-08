@@ -195,7 +195,7 @@ int cmd_tcpserver(void) {
     tp = checkstring(cmdline, (unsigned char *)"TCP INTERRUPT");
     if (tp) {
         TCPreceiveInterrupt = mm_net_tcp_server_parse_interrupt(tp);
-        InterruptUsed = true;
+        IntPollArm();
         TCPreceived = 0;
         return 1;
     }

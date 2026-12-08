@@ -310,7 +310,7 @@ static void rp2_play_array(unsigned char * args) {
         if (!CurrentLinePtr) error("No program running");
         WAVInterrupt = (char *)GetIntAddress(argv[10]);
         WAVcomplete = false;
-        InterruptUsed = true;
+        IntPollArm();
     }
     audiorepeat = 1;
     float actualrate = freq;
@@ -346,7 +346,7 @@ static void rp2_start_file_interrupt(int local_argc, unsigned char ** local_argv
     if (local_argc == 3) {
         if (!CurrentLinePtr) error("No program running");
         WAVInterrupt = (char *)GetIntAddress(local_argv[arg_index]);
-        InterruptUsed = true;
+        IntPollArm();
     }
 }
 
@@ -482,7 +482,7 @@ static void rp2_play_modfile(unsigned char * args) {
     if (argc == 3) {
         if (!CurrentLinePtr) error("No program running");
         WAVInterrupt = (char *)GetIntAddress(argv[2]);
-        InterruptUsed = true;
+        IntPollArm();
     }
     if (!Option.AUDIO_MISO_PIN) {
         if (strchr((char *)p, '.') == NULL) strcat((char *)p, ".MOD");

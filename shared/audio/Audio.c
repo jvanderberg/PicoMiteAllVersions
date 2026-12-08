@@ -343,7 +343,7 @@ int MIPS16 audio_cmd_play_common(void) {
         if (tone_interrupt) {
             WAVInterrupt = tone_interrupt;
             WAVcomplete = false;
-            InterruptUsed = true;
+            IntPollArm();
         } else {
             WAVInterrupt = NULL;
             WAVcomplete = 0;
@@ -464,7 +464,7 @@ int MIPS16 audio_cmd_play_common(void) {
             if (!CurrentLinePtr) error("No program running");
             WAVInterrupt = (char *)GetIntAddress(argv[2]);
             WAVcomplete = false;
-            InterruptUsed = true;
+            IntPollArm();
         }
         return 1;
     }
@@ -490,7 +490,7 @@ int MIPS16 audio_cmd_play_common(void) {
             if (!CurrentLinePtr) error("No program running");
             WAVInterrupt = (char *)GetIntAddress(argv[2]);
             WAVcomplete = false;
-            InterruptUsed = true;
+            IntPollArm();
         }
         return 1;
     }
@@ -516,7 +516,7 @@ int MIPS16 audio_cmd_play_common(void) {
             if (!CurrentLinePtr) error("No program running");
             WAVInterrupt = (char *)GetIntAddress(argv[2]);
             WAVcomplete = false;
-            InterruptUsed = true;
+            IntPollArm();
         }
         return 1;
     }
@@ -542,7 +542,7 @@ int MIPS16 audio_cmd_play_common(void) {
             if (!CurrentLinePtr) error("No program running");
             WAVInterrupt = (char *)GetIntAddress(argv[2]);
             WAVcomplete = false;
-            InterruptUsed = true;
+            IntPollArm();
         }
         return 1;
     }

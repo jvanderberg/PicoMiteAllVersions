@@ -382,7 +382,7 @@ void i2cSlave(unsigned char * p) {
     I2C_Slave_Addr = addr;
     I2C_Slave_Send_IntLine = (char *)GetIntAddress(argv[2]);    // get the interrupt routine's location
     I2C_Slave_Receive_IntLine = (char *)GetIntAddress(argv[4]); // get the interrupt routine's location
-    InterruptUsed = true;
+    IntPollArm();
     I2C_Status = I2C_Status_Slave;
     if (hal_i2c_slave_enable(0, (uint8_t)I2C_Slave_Addr) != 0) {
         I2C_Status = 0;
@@ -402,7 +402,7 @@ void i2c2Slave(unsigned char * p) {
     I2C2_Slave_Addr = addr;
     I2C2_Slave_Send_IntLine = (char *)GetIntAddress(argv[2]);    // get the interrupt routine's location
     I2C2_Slave_Receive_IntLine = (char *)GetIntAddress(argv[4]); // get the interrupt routine's location
-    InterruptUsed = true;
+    IntPollArm();
     I2C2_Status = I2C_Status_Slave;
     if (hal_i2c_slave_enable(1, (uint8_t)I2C2_Slave_Addr) != 0) {
         I2C2_Status = 0;
@@ -1454,7 +1454,7 @@ void MIPS16 cmd_Nunchuck(void) {
         nunbuff[5] = 0;
         if (argc == 1) {
             nunInterruptc[5] = (char *)GetIntAddress(argv[0]); // get the interrupt location
-            InterruptUsed = true;
+            IntPollArm();
         }
         nunchuck1 = 1;
         while (nunchuck1 == 1) routinechecks();
@@ -1504,7 +1504,7 @@ void MIPS16 cmd_Classic(void) {
         uSec(5000);
         if (argc >= 1) {
             nunInterruptc[0] = (char *)GetIntAddress(argv[0]); // get the interrupt location
-            InterruptUsed = true;
+            IntPollArm();
             nunstruct[0].x1 = 0b111111111111111;
             if (argc == 3) nunstruct[0].x1 = getint(argv[2], 0, 0b111111111111111);
         }

@@ -358,7 +358,7 @@ void MIPS16 cmd_pio(void) {
         if (argc >= 9 && *argv[8]) {
             if (nbr == 0) error("Interrupt incopmpatible with continuous running");
             DMAinterruptRX = (char *)GetIntAddress(argv[8]);
-            InterruptUsed = true;
+            IntPollArm();
         }
         int dmasize = DMA_SIZE_32;
         if (argc >= 11 && *argv[10]) {
@@ -451,7 +451,7 @@ void MIPS16 cmd_pio(void) {
         if (argc >= 9 && *argv[8]) {
             if (nbr == 0) error("Interrupt incopmpatible with continuous running");
             DMAinterruptTX = (char *)GetIntAddress(argv[8]);
-            InterruptUsed = true;
+            IntPollArm();
         }
         int dmasize = DMA_SIZE_32;
         if (argc >= 11 && *argv[10]) {
@@ -543,7 +543,7 @@ void MIPS16 cmd_pio(void) {
             for (int j = 0; j < PIOMAX; j++) {
                 if (pioRXinterrupts[i][j] || pioTXinterrupts[i][j]) {
                     piointerrupt = 1;
-                    InterruptUsed = 1;
+                    IntPollArm();
                 }
             }
         }

@@ -1749,7 +1749,7 @@ void cmd_csubinterrupt(void) {
         } else {
             CSubInterrupt = (char *)GetIntAddress(argv[0]);
             CSubComplete = 0;
-            InterruptUsed = true;
+            IntPollArm();
         }
     } else
         CSubComplete = 1;
@@ -1813,6 +1813,30 @@ I/O Pin Interrupts in order of definition
 Tick Interrupts (1 to 4 in that order)
 
 ************************************************************************************************/
+
+/* Interrupt pins (SETPIN n, INTH/INTL/INTB) are watched through the GPIO
+   block's edge latches (hal_pin_edge_watch): check_interrupt() scans only
+   when one of the armed pins has latched an edge, and the scan compares
+   levels exactly as before. */
+static void IntPinsUpdate(void) {
+    if (hal_pin_edges_watched())
+        IntReady.poll |= INT_POLL_PINS;
+    else
+        IntReady.poll &= ~INT_POLL_PINS;
+}
+// start watching an interrupt pin; call before reading its level into inttbl[].last
+void IntPinArm(int pin) {
+    hal_pin_edge_watch(PinDef[pin].GPno, true);
+    IntPinsUpdate();
+}
+void IntPinDisarm(int pin) {
+    hal_pin_edge_watch(PinDef[pin].GPno, false);
+    IntPinsUpdate();
+}
+void IntPinsClear(void) {
+    hal_pin_edge_unwatch_all();
+    IntPinsUpdate();
+}
 
 // check if an interrupt has occured and if so, set the next command to the interrupt routine
 // will return true if interrupt detected or false if not
@@ -1931,6 +1955,7 @@ int checkdetailinterrupts(void) {
         goto GotAnInterrupt;
     }
 
+    hal_pin_edges_take();                 // the loop below compares levels, and any later edge latches again
     for (i = 0; i < NBRINTERRUPTS; i++) { // scan through the interrupt table
         if (inttbl[i].pin != 0) {         // if this entry has an interrupt pin set
             v = ExtInp(inttbl[i].pin);    // get the current value of the pin
@@ -1978,7 +2003,9 @@ int MMB_HOT_FUNC(check_interrupt)(void) {
     hal_gui_controls_periodic();
     hal_keyboard_service();
 
-    if (!InterruptUsed) return 0;                                    // quick exit if there are no interrupts set
+    if (!IntReady.any) return 0;                                     // quick exit: nothing signalled and nothing to poll
     if (InterruptReturn != NULL || CurrentLinePtr == NULL) return 0; // skip if we are in an interrupt or in immediate mode
+    if (!IntTake() && !((IntReady.poll & INT_POLL_PINS) && hal_pin_edges_seen()))
+        return 0; // only interrupt pins to watch, and none has moved
     return checkdetailinterrupts();
 }

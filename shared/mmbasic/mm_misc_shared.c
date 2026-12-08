@@ -460,7 +460,7 @@ void cmd_settick(void) {
         TickActive[irq] = 1;
         return;
     } else
-        period = getint(argv[0], -1, INT_MAX);
+        period = getint(argv[0], 0, INT_MAX);
     if (period == 0) {
         TickInt[irq] = NULL; // turn off the interrupt
         TickPeriod[irq] = 0;
@@ -469,8 +469,7 @@ void cmd_settick(void) {
     } else {
         TickPeriod[irq] = period;
         TickInt[irq] = GetIntAddress(argv[2]); // get a pointer to the interrupt routine
-        TickTimer[irq] = 0;                    // set the timer running
-        InterruptUsed = true;
+        TickTimer[irq] = 0;                    // set the timer running (its clock signals when it is due)
         TickActive[irq] = 1;
     }
 }

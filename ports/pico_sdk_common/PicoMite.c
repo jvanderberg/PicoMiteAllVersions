@@ -186,7 +186,6 @@ const uint8_t * flash_target_contents = (const uint8_t *)(XIP_BASE + FLASH_TARGE
 const uint8_t * flash_progmemory = (const uint8_t *)(XIP_BASE + PROGSTART);
 const uint8_t * flash_libmemory = (const uint8_t *)(XIP_BASE + PROGSTART - MAX_PROG_SIZE);
 int ticks_per_second;
-int InterruptUsed;
 int calibrate = 0;
 char id_out[12];
 MMFLOAT VCC = 3.3;

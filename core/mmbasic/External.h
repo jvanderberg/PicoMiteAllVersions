@@ -255,7 +255,6 @@ extern void CallCFuncInt2(void);
 extern void CallCFuncInt3(void);
 extern void CallCFuncInt4(void);
 
-extern int InterruptUsed;
 typedef enum {
     GPIO_Mode_IN = 0x00,  /*!< GPIO Input Mode */
     GPIO_Mode_OUT = 0x01, /*!< GPIO Output Mode */

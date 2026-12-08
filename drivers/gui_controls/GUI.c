@@ -711,7 +711,7 @@ void cmd_gui(void) {
                 GuiIntUpVector = (char *)GetIntAddress(argv[2]); // and for the up routine
             else
                 GuiIntUpVector = NULL;
-            InterruptUsed = true;
+            IntPollArm();
         }
         gui_int_down = gui_int_up = false;
         return;

@@ -387,8 +387,10 @@ void MIPS16 ExtCfg(int pin, int cfg, int option) {
     if (ExtCurrentConfig[pin] == EXT_ANA_IN || ExtCurrentConfig[pin] == EXT_ADCRAW) PinSetBit(pin, ANSELCLR);
 
     for (i = 0; i < NBRINTERRUPTS; i++)
-        if (inttbl[i].pin == pin)
+        if (inttbl[i].pin == pin) {
             inttbl[i].pin = 0; // start off by disable a software interrupt (if set) on this pin
+            IntPinDisarm(pin);
+        }
     hal_pin_set_input_enabled(PinDef[pin].GPno, false);
     hal_pin_deinit(PinDef[pin].GPno);
     hal_pin_set_input_hysteresis(PinDef[pin].GPno, true);
@@ -1233,8 +1235,10 @@ process:
         else if (value == EXT_NOT_CONFIG) {
             ExtCurrentConfig[pin] = EXT_BOOT_RESERVED;
             for (i = 0; i < NBRINTERRUPTS; i++)
-                if (inttbl[i].pin == pin)
+                if (inttbl[i].pin == pin) {
                     inttbl[i].pin = 0; // disable the software interrupt on this pin
+                    IntPinDisarm(pin);
+                }
         } else
             error("Pin %/| is reserved on startup", pin, pin);
     }
@@ -1260,6 +1264,7 @@ process:
         if (i >= NBRINTERRUPTS) error("Too many interrupts");
         inttbl[i].pin = pin;
         inttbl[i].intp = (char *)GetIntAddress(argv[4]); // get the interrupt routine's location
+        IntPinArm(pin);                                  // latch its edges from here on
         inttbl[i].last = ExtInp(pin);                    // save the current pin value for the first test
         switch (value) {                                 // and set trigger polarity
         case EXT_INT_HI:
@@ -1272,7 +1277,6 @@ process:
             inttbl[i].lohi = T_BOTH;
             break;
         }
-        InterruptUsed = true;
     }
 }
 void fun_pin(void) {
@@ -1683,7 +1687,7 @@ void cmd_ir(void) {
         if (g_vartbl[g_VarIndex].type & T_CONST) error("Cannot change a constant");
         if (g_vartbl[g_VarIndex].type & T_STR) error("Invalid variable");
         if (g_vartbl[g_VarIndex].type & T_NBR) IrVarType |= 0b10;
-        InterruptUsed = true;
+        IntPollArm();
         IrInterrupt = GetIntAddress(argv[4]); // get the interrupt location
         IrInit();
     }
@@ -1935,7 +1939,7 @@ void cmd_keypad(void) {
                 keypad_pins[i + keypadrows] = j;
             }
             PadLookup = a1float;
-            InterruptUsed = true;
+            IntPollArm();
         } else {
             PadLookup = (MMFLOAT *)PadLookupDefault;
             keypadcols = 4;
@@ -1945,7 +1949,7 @@ void cmd_keypad(void) {
             KeypadVar = findvar(argv[0], V_FIND);
             if (g_vartbl[g_VarIndex].type & T_CONST) error("Cannot change a constant");
             if (!(g_vartbl[g_VarIndex].type & T_NBR)) error("Floating point variable required");
-            InterruptUsed = true;
+            IntPollArm();
             KeypadInterrupt = GetIntAddress(argv[2]); // get the interrupt location
             for (i = 0; i < 8; i++) {
                 if (i == 7 && argc < 19) {
@@ -2737,7 +2741,7 @@ void cmd_adc(void) {
             }
         }
         if (argc == 5) {
-            InterruptUsed = true;
+            IntPollArm();
             ADCInterrupt = (char *)GetIntAddress(argv[4]); // get the interrupt location
         } else
             ADCInterrupt = NULL;
@@ -2900,7 +2904,7 @@ void MIPS16 ClearExternalIO(void) {
      * BASIC command (VGA variants). Calling unconditionally keeps core
      * port-neutral. */
     cameraclose();
-    InterruptUsed = false;
+    IntReady.any = 0;
     InterruptReturn = NULL;
     hal_adc_capture_end();
     hal_fast_timer_disable();
@@ -2995,6 +2999,7 @@ void MIPS16 ClearExternalIO(void) {
     for (i = 0; i < NBRINTERRUPTS; i++) {
         inttbl[i].pin = 0; // disable all interrupts
     }
+    IntPinsClear();
     hal_heartbeat_init_pins();
     FreeMemorySafe((void **)&ds18b20Timers);
     KeypadInterrupt = NULL;

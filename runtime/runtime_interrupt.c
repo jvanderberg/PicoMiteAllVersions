@@ -5,6 +5,7 @@
 #include "MMBasic_Includes.h"
 #include "Hardware_Includes.h"
 #include "hal/hal_time.h"
+#include "hal/hal_critical.h"
 #include "MM_Misc.h"
 #include "Memory.h"
 #include "shared/audio/audio_runtime.h"
@@ -14,6 +15,31 @@
 #ifndef MMB_HOT_FUNC
 #define MMB_HOT_FUNC(name) name
 #endif
+
+volatile IntReady_t IntReady;
+
+/* Called by an interrupt source (ISR, callback or command) when it has an
+   interrupt ready, so that check_interrupt() scans after the next statement.
+   In RAM: the millisecond timer's interrupt calls it. */
+void __not_in_flash_func(IntSignal)(void) {
+    uint32_t save = hal_critical_enter();
+    if (IntReady.count != 0xFFFF) IntReady.count++;
+    hal_critical_exit(save);
+}
+
+/* check_interrupt() saw IntReady.any set: consume one signal and scan, or scan
+   because a polled source is armed. Returns 0 when only interrupt pins are to
+   be watched (the caller asks its port whether one has moved). Sources only
+   ever add to the count, so this cannot underflow. */
+int MMB_HOT_FUNC(IntTake)(void) {
+    if (IntReady.count) {
+        uint32_t save = hal_critical_enter();
+        IntReady.count--;
+        hal_critical_exit(save);
+        return 1;
+    }
+    return (IntReady.poll & INT_POLL_SCAN) != 0;
+}
 
 /* The depth ON ERROR SKIP's count is used up at, saved with the count while an
    interrupt runs.  Interrupts do not nest, so one slot holds it. */
@@ -70,6 +96,7 @@ void MMB_HOT_FUNC(mmbasic_runtime_interrupt_leave_state)(
         *nextstmt_slot = *interrupt_return_slot;
         *interrupt_return_slot = NULL;
     }
+    IntSignal(); // scan once more: another interrupt may be due, or a level one (COM data left unread) still true
     if (local_index && *local_index && clear_vars) clear_vars((*local_index)--, true);
     if (temp_memory_changed) *temp_memory_changed = true;
     if (current_interrupt_name) *current_interrupt_name = '\0';
@@ -127,6 +154,9 @@ void mmbasic_runtime_advance_tick_timers(uint64_t now_ms) {
     for (int i = 0; i < NBRSETTICKS; i++) {
         if (!TickActive[i]) continue;
         int64_t t = (int64_t)TickTimer[i] + (int64_t)delta_ms;
+        /* the scan fires a tick once TickTimer > TickPeriod, so signal when
+           it first gets there; the scan then winds it back */
+        if (TickTimer[i] <= TickPeriod[i] && t > TickPeriod[i]) IntSignal();
         TickTimer[i] = t > 0x40000000 ? 0x40000000 : (int)t;
     }
 }
@@ -148,8 +178,9 @@ int MMB_HOT_FUNC(mmbasic_runtime_check_interrupt)(
     const mmbasic_runtime_interrupt_dispatch_adapter * adapter) {
     if (!adapter) return 0;
     if (adapter->service) adapter->service();
-    if (!InterruptUsed) return 0;
+    if (!IntReady.any) return 0; // quick exit: nothing signalled and nothing to poll
     if (InterruptReturn != NULL) return 0;
+    if (!IntTake()) return 0;
 
     /* Same priority order as the Pico checkdetailinterrupts: PID and
      * ON KEY first, the SETTICK timers last. */

@@ -6,13 +6,13 @@
 #include <stdio.h>
 
 #include "MMBasic_Includes.h"
+#include "MM_Misc.h" /* IntPollArm */
 #include "shared/net/mm_net_interrupts.h"
 #include "shared/net/mm_net_mqtt_cmd.h"
 #include "shared/net/mm_net_mqtt_hal_cmd.h"
 #include "shared/net/mm_net_state.h"
 
 extern bool optionsuppressstatus;
-extern int InterruptUsed;
 
 static int mqtt_is_connected(const mm_net_mqtt_hal_context_t * ctx) {
     return ctx->connected ? *ctx->connected : (*ctx->client != 0);
@@ -38,7 +38,7 @@ int mm_net_mqtt_hal_cmd(unsigned char * line,
 
         if (parsed.has_interrupt) {
             MQTTInterrupt = parsed.interrupt;
-            InterruptUsed = true;
+            IntPollArm();
         } else {
             MQTTInterrupt = NULL;
         }

@@ -42,7 +42,7 @@ uint8_t I2C0locked = 0;
 uint8_t I2C1locked = 0;
 unsigned char IgnorePIN = 0;
 unsigned char * InterruptReturn = NULL;
-int InterruptUsed = 0;
+volatile IntReady_t IntReady;
 int last_adc = 0;
 lfs_t lfs;
 int MMCharPos = 0;

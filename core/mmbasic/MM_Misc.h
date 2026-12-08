@@ -44,7 +44,32 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
 
 extern void OtherOptions(void);
 extern void ListPins(void); // LIST PINS
-extern int InterruptUsed;
+/* What check_interrupt() must do after each statement. It tests .any with a
+   single load: zero means no interrupt can be due, so the scan is skipped.
+   .count  interrupts signalled by their source (IntSignal) and not yet
+           scanned for. Each scan consumes one, so interrupts that arrive
+           together are served by consecutive statements.
+   .poll   armed sources without a signal of their own (INT_POLL_ bits).
+   SETTICK signals from its clock; IRETURN signals once, so a second
+   interrupt or a level still true is seen. Every other source is polled:
+   arming it sets INT_POLL_SCAN (IntPollArm), which END clears. */
+#define INT_POLL_SCAN 1 // scan every statement while such a source is armed
+#define INT_POLL_PINS 2 // interrupt pins are armed: scan when one has latched an edge
+typedef union {
+    uint32_t any;
+    struct {
+        uint16_t count;
+        uint8_t poll;
+        uint8_t spare;
+    };
+} IntReady_t;
+extern volatile IntReady_t IntReady;
+extern void IntSignal(void);
+extern int IntTake(void);
+#define IntPollArm() (IntReady.poll |= INT_POLL_SCAN)
+extern void IntPinArm(int pin);
+extern void IntPinDisarm(int pin);
+extern void IntPinsClear(void);
 extern int OptionErrorCheck;
 
 extern unsigned char * InterruptReturn;

@@ -8,7 +8,19 @@
  */
 
 #include "pico/stdlib.h"
+#include "hardware/sync.h"
 #include "hal/hal_time.h"
+#include "hal/hal_critical.h"
+
+/* Masks this core's interrupts: IntSignal's callers (the millisecond timer
+   and the interpreter) all run on core 0. */
+uint32_t __not_in_flash_func(hal_critical_enter)(void) {
+    return save_and_disable_interrupts();
+}
+
+void __not_in_flash_func(hal_critical_exit)(uint32_t state) {
+    restore_interrupts(state);
+}
 
 uint64_t hal_time_us_64(void) {
     return time_us_64();

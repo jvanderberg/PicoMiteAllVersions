@@ -4558,7 +4558,7 @@ void cmd_sprite(void) {
     } else if ((p = checkstring(cmdline, (unsigned char *)"INTERRUPT"))) {
         getargs(&p, 1, (unsigned char *)",");
         COLLISIONInterrupt = (char *)GetIntAddress(argv[0]); // get the interrupt location
-        InterruptUsed = true;
+        IntPollArm();
         return;
 
     } else if ((p = checkstring(cmdline, (unsigned char *)"NOINTERRUPT"))) {

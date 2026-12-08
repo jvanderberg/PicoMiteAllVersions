@@ -26,6 +26,7 @@
 #include "MMBasic_Includes.h"
 #include "hal/hal_time.h"
 #include "hal/hal_stack.h"
+#include "hal/hal_critical.h"
 #include "hal/hal_vm_framebuffer.h"
 
 /* ---- runtime backing storage ---- */
@@ -192,6 +193,18 @@ void uSec(int us) {
  * newlib's printf and the register-window spills below the last check. */
 uintptr_t hal_stack_floor(void) {
     return (uintptr_t)pxTaskGetStackStart(NULL) + 2048;
+}
+
+/* A spinlock section: IntSignal's callers run on either core, in tasks. */
+static portMUX_TYPE s_critical_mux = portMUX_INITIALIZER_UNLOCKED;
+uint32_t hal_critical_enter(void) {
+    portENTER_CRITICAL_SAFE(&s_critical_mux);
+    return 0;
+}
+
+void hal_critical_exit(uint32_t state) {
+    (void)state;
+    portEXIT_CRITICAL_SAFE(&s_critical_mux);
 }
 
 /* PSRAMsize / PSRAMbase / hal_psram_* live in hal_psram_esp32.c — the

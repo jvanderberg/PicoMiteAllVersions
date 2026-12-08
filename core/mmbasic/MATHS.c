@@ -1637,7 +1637,7 @@ void cmd_math(void) {
                 if (PIDchannels[channel].interrupt == NULL) error("Channel not initialised");
                 PIDchannels[channel].timenext = hal_time_us_64() + (PIDchannels[channel].PIDparams->T * 1000000);
                 PIDchannels[channel].active = true;
-                InterruptUsed = true;
+                IntPollArm();
             } else if ((pi = checkstring(tp, (unsigned char *)"STOP"))) {
                 int channel = getint(pi, 1, MAXPID);
                 if (PIDchannels[channel].interrupt == NULL) error("Channel not initialised");

@@ -2162,7 +2162,7 @@ void cmd_gamepad(void) {
         if (!(argc == 3 || argc == 5)) error("Syntax");
         n = getint(argv[0], 1, 4);
         nunInterruptc[n] = (char *)GetIntAddress(argv[2]); // get the interrupt location
-        InterruptUsed = true;
+        IntPollArm();
         nunstruct[n].x1 = 0b1111111111111111;
         if (argc == 5) nunstruct[n].x1 = getint(argv[4], 0, 0b1111111111111111);
         return;
@@ -2239,7 +2239,7 @@ void cmd_mouse(void) {
         if (!(argc == 3)) error("Syntax");
         n = getint(argv[0], 1, 4);
         nunInterruptc[n] = (char *)GetIntAddress(argv[2]); // get the interrupt location
-        InterruptUsed = true;
+        IntPollArm();
         return;
     } else if ((tp = checkstring(cmdline, (unsigned char *)"SET"))) {
         getargs(&tp, 7, (unsigned char *)",");

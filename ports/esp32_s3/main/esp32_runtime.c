@@ -244,7 +244,6 @@ uint32_t core1stack[256] = {[0] = 0x12345678};
  * handler is mid-flight. Initialized to NULL/0 — no interrupts
  * currently registered on this port. */
 unsigned char * InterruptReturn = NULL;
-int InterruptUsed = 0;
 
 /* Diagnostic timer — bumped from a 1 ms tick on Pico, observed by
  * various long-running-loop watchdog paths. ESP32 doesn't drive a

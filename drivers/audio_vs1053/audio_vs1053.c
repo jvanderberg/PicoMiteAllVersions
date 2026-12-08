@@ -229,7 +229,7 @@ void audio_vs1053_play_midifile(unsigned char * args) {
     if (argc == 3) {
         if (!CurrentLinePtr) error("No program running");
         WAVInterrupt = (char *)GetIntAddress(argv[2]);
-        InterruptUsed = true;
+        IntPollArm();
     }
     if (FatFSFileSystem) {
         FRESULT fr;

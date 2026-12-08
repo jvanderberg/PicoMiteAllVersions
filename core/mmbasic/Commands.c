@@ -1595,7 +1595,7 @@ void do_end(bool ecmd) {
         TickInt[i] = NULL;
         TickActive[i] = 0;
     }
-    InterruptUsed = 0;
+    IntReady.any = 0;
     InterruptReturn = NULL;
     KeyInterrupt = NULL; // ON KEY k ends with the program, as SETTICK does: left armed, the prompt swallowed key k
     Keycomplete = false;
@@ -3321,7 +3321,7 @@ void cmd_on(void) {
             OnPS2GOSUB = NULL; // the program wants to turn the interrupt off
         } else {
             OnPS2GOSUB = GetIntAddress(argv[0]); // get a pointer to the interrupt routine
-            InterruptUsed = true;
+            IntPollArm();
         }
         return;
     }
@@ -3333,7 +3333,7 @@ void cmd_on(void) {
                 OnKeyGOSUB = NULL; // the program wants to turn the interrupt off
             } else {
                 OnKeyGOSUB = GetIntAddress(argv[0]); // get a pointer to the interrupt routine
-                InterruptUsed = true;
+                IntPollArm();
             }
             return;
         } else {
@@ -3345,7 +3345,7 @@ void cmd_on(void) {
                     KeyInterrupt = NULL; // the program wants to turn the interrupt off
                 } else {
                     KeyInterrupt = (char *)GetIntAddress(argv[2]); // get a pointer to the interrupt routine
-                    InterruptUsed = true;
+                    IntPollArm();
                 }
             }
             return;

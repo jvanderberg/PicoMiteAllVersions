@@ -41,6 +41,21 @@
 #include "shared/audio/audio_runtime.h"
 #include "shared/net/mm_net_interrupts.h"
 #include "OptionCommands.h"
+#include "hal/hal_critical.h"
+
+/* A spinlock: host threads (the simulator's servers, the WASM runtime
+   thread's peers) can signal the interpreter; there are no signal handlers. */
+static volatile char host_critical_lock;
+uint32_t hal_critical_enter(void) {
+    while (__atomic_test_and_set(&host_critical_lock, __ATOMIC_ACQUIRE)) {
+    }
+    return 0;
+}
+
+void hal_critical_exit(uint32_t state) {
+    (void)state;
+    __atomic_clear(&host_critical_lock, __ATOMIC_RELEASE);
+}
 
 /* Forward declarations for output capture */
 extern void (*host_output_hook)(const char * text, int len);
@@ -98,7 +113,6 @@ uint8_t I2C0locked = 0;
 uint8_t I2C1locked = 0;
 unsigned char IgnorePIN = 0;
 unsigned char * InterruptReturn = NULL;
-int InterruptUsed = 0;
 int last_adc = 0;
 lfs_t lfs;
 int MMCharPos = 0;
