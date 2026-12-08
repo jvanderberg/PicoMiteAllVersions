@@ -801,11 +801,26 @@ static uint8_t * bc_vm_pop_string_value(BCVMState * vm) {
     return vm->stack[vm->sp--].s;
 }
 
+/* A float as an integer, as the interpreter's FloatToInt64 makes it: rounded
+ * half away from zero, past 2^52 truncated, out of range an error. */
+static inline int64_t bc_vm_float_to_int(BCVMState * vm, MMFLOAT x) {
+    if (isnan(x) || x < -9223372036854775808.0 || x >= 9223372036854775808.0)
+        bc_vm_error(vm, "Number too large");
+    if (x < -0xfffffffffffff || x > 0xfffffffffffff) return (int64_t)x;
+    return (x >= 0) ? (int64_t)(x + 0.5) : (int64_t)(x - 0.5);
+}
+
+/* An integer argument limited as the interpreter's getint() limits it. */
+static inline int64_t bc_vm_int_arg(BCVMState * vm, int64_t v, int lo, int hi) {
+    if (v < lo || v > hi) bc_vm_error(vm, "%lld is invalid (valid is %d to %d)", (long long)v, lo, hi);
+    return v;
+}
+
 static int64_t bc_vm_pop_numeric_i_value(BCVMState * vm) {
     if (vm->sp < 0) bc_vm_error(vm, "Stack underflow");
     if (vm->stack_types[vm->sp] == T_NBR) {
         MMFLOAT x = vm->stack[vm->sp--].f;
-        return (x >= 0) ? (int64_t)(x + 0.5) : (int64_t)(x - 0.5);
+        return bc_vm_float_to_int(vm, x);
     }
     return vm->stack[vm->sp--].i;
 }
@@ -1759,7 +1774,7 @@ void bc_vm_execute(BCVMState * vm) {
 #define TOS_I() (vm->stack[vm->sp].i)
 #define TOS_F() (vm->stack[vm->sp].f)
 #define POP_NUMERIC_I() \
-    ((vm->sp < 0) ? (bc_vm_error(vm, "Stack underflow"), (int64_t)0) : (vm->stack_types[vm->sp] == T_NBR ? ({ MMFLOAT _x = vm->stack[vm->sp--].f; (_x >= 0) ? (int64_t)(_x + 0.5) : (int64_t)(_x - 0.5); }) : POP_I()))
+    ((vm->sp < 0) ? (bc_vm_error(vm, "Stack underflow"), (int64_t)0) : (vm->stack_types[vm->sp] == T_NBR ? ({ MMFLOAT _x = vm->stack[vm->sp--].f; bc_vm_float_to_int(vm, _x); }) : POP_I()))
 #define POP_NUMERIC_F() \
     ((vm->sp < 0) ? (bc_vm_error(vm, "Stack underflow"), (MMFLOAT)0) : (vm->stack_types[vm->sp] == T_NBR ? POP_F() : (MMFLOAT)POP_I()))
 
@@ -2251,9 +2266,8 @@ op_cvt_i2f:
     DISPATCH();
 
 op_cvt_f2i: {
-    /* Match MMBasic FloatToInt64: round half away from zero */
     MMFLOAT x = vm->stack[vm->sp].f;
-    vm->stack[vm->sp].i = (x >= 0) ? (int64_t)(x + 0.5) : (int64_t)(x - 0.5);
+    vm->stack[vm->sp].i = bc_vm_float_to_int(vm, x);
     vm->stack_types[vm->sp] = T_INT;
     DISPATCH();
 }
@@ -3871,11 +3885,10 @@ op_str_len: {
 
 op_str_left: {
     /* LEFT$(str$, n) -> str$ */
-    int64_t n = POP_I();
+    int64_t n = bc_vm_int_arg(vm, POP_I(), 0, MAXSTRLEN);
     uint8_t * s = POP_S();
     uint8_t * temp = STR_TEMP();
     int slen = s ? s[0] : 0;
-    if (n < 0) n = 0;
     if (n > slen) n = slen;
     temp[0] = (uint8_t)n;
     if (n > 0) memcpy(&temp[1], &s[1], n);
@@ -3885,11 +3898,10 @@ op_str_left: {
 
 op_str_right: {
     /* RIGHT$(str$, n) -> str$ */
-    int64_t n = POP_I();
+    int64_t n = bc_vm_int_arg(vm, POP_I(), 0, MAXSTRLEN);
     uint8_t * s = POP_S();
     uint8_t * temp = STR_TEMP();
     int slen = s ? s[0] : 0;
-    if (n < 0) n = 0;
     if (n > slen) n = slen;
     temp[0] = (uint8_t)n;
     if (n > 0) memcpy(&temp[1], &s[1 + slen - (int)n], n);
@@ -3899,11 +3911,10 @@ op_str_right: {
 
 op_str_mid2: {
     /* MID$(str$, start) -> str$ (from start to end) */
-    int64_t start = POP_I();
+    int64_t start = bc_vm_int_arg(vm, POP_I(), 1, MAXSTRLEN);
     uint8_t * s = POP_S();
     uint8_t * temp = STR_TEMP();
     int slen = s ? s[0] : 0;
-    if (start < 1) start = 1;
     if (start > slen) {
         temp[0] = 0;
         PUSH_S(temp);
@@ -3917,14 +3928,13 @@ op_str_mid2: {
 }
 
 op_str_mid3: {
-    /* MID$(str$, start, len) -> str$ */
-    int64_t len = POP_I();
-    int64_t start = POP_I();
+    /* MID$(str$, start, len) -> str$; the interpreter checks the length first */
+    int64_t len = bc_vm_int_arg(vm, POP_I(), 0, MAXSTRLEN);
+    int64_t start = bc_vm_int_arg(vm, POP_I(), 1, MAXSTRLEN);
     uint8_t * s = POP_S();
     uint8_t * temp = STR_TEMP();
     int slen = s ? s[0] : 0;
-    if (start < 1) start = 1;
-    if (start > slen || len <= 0) {
+    if (start > slen || len == 0) {
         temp[0] = 0;
         PUSH_S(temp);
         DISPATCH();
@@ -4009,7 +4019,7 @@ op_str_str: {
 
 op_str_chr: {
     /* CHR$(n%) -> str$ */
-    int64_t n = POP_I();
+    int64_t n = bc_vm_int_arg(vm, POP_I(), 0, 0xff);
     uint8_t * temp = STR_TEMP();
     temp[0] = 1;
     temp[1] = (uint8_t)(n & 0xFF);
@@ -4450,7 +4460,7 @@ op_str_string: {
 op_str_field3: {
     /* FIELD$(source$, field%, delims$), matching the common 3-arg form. */
     uint8_t * delims = POP_S();
-    int64_t field = POP_I();
+    int64_t field = bc_vm_int_arg(vm, POP_I(), 1, MAXSTRLEN);
     uint8_t * src = POP_S();
     uint8_t * out = STR_TEMP();
     int start = 1;

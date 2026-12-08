@@ -4942,6 +4942,7 @@ static int source_compile_call_args(BCSourceFrontend * fe, BCCompiler * cs, cons
                                     int require_parens, int sf_idx) {
     const char * p = *pp;
     int nargs = 0;
+    uint32_t args_start = cs->code_len;
     source_skip_space(&p);
 
     int has_parens = (*p == '(');
@@ -4987,6 +4988,18 @@ static int source_compile_call_args(BCSourceFrontend * fe, BCCompiler * cs, cons
             bc_set_error(cs, "Expected ',' or ')' in argument list");
         }
         break;
+    }
+
+    /* More arguments than parameters: the interpreter raises the error when
+     * the call runs, before it evaluates any of them. */
+    if (!cs->has_error && sf_idx >= 0 && nargs > cs->subfuns[sf_idx].nparams) {
+        cs->code_len = args_start;
+        const char * msg = "Argument list";
+        uint16_t midx = bc_add_constant_string(cs, (const uint8_t *)msg, (int)strlen(msg));
+        bc_emit_byte(cs, OP_PUSH_STR);
+        bc_emit_u16(cs, midx);
+        bc_emit_byte(cs, OP_ERROR_S);
+        nargs = 0;
     }
 
     *pp = p;
