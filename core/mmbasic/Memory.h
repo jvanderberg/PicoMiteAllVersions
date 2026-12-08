@@ -66,6 +66,19 @@ extern void ClearSpecificTempMemory(void * addr);
 extern void TestStackOverflow(void);
 extern void FreeMemory(unsigned char * addr);
 extern void InitHeap(bool all);
+extern void HeapHintsReset(void); // call after anything that rewrites mmap or psmap wholesale
+/* Heap search hints: every page above a hint is in use.  FreeMemory bumps
+   heap_frees; a search that sees it change while it ran stores NULL ("start
+   at the top") rather than a hint that could hide the pages just freed. */
+extern volatile unsigned int heap_frees;
+#define HEAP_SET_HINT(hint, value, frees0) \
+    do {                                   \
+        (hint) = (value);                  \
+        if (heap_frees != (frees0))        \
+            (hint) = NULL;                 \
+    } while (0)
+extern void PSHeapFreed(unsigned char * last);
+extern void PSHeapHintReset(void);
 extern unsigned char * HeapBottom(void);
 extern int FreeSpaceOnHeap(void);
 extern int LargestContiguousHeap(void);

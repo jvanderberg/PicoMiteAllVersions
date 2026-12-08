@@ -1818,6 +1818,7 @@ void RestoreContext(bool keep) {
         PSRAM_CTX_READ_BLOCK(MMHeap, heap_memory_size + 256);
         PSRAM_CTX_READ_ARRAY(mmap);
         PSRAM_CTX_READ_BLOCK(psmap, psmap_size_bytes);
+        HeapHintsReset(); // the page maps were replaced wholesale
 #undef PSRAM_CTX_READ_SCALAR
 #undef PSRAM_CTX_READ_ARRAY
 #undef PSRAM_CTX_READ_BLOCK
@@ -1846,6 +1847,7 @@ void RestoreContext(bool keep) {
         lfs_file_read(&lfs, &lfs_file, g_hashlist, sizeof(struct s_hash) * MAXVARS / 2);
         lfs_file_read(&lfs, &lfs_file, MMHeap, heap_memory_size + 256);
         lfs_file_read(&lfs, &lfs_file, mmap, sizeof(mmap));
+        HeapHintsReset(); // the page map was replaced wholesale
         lfs_file_close(&lfs, &lfs_file);
         if (!keep) lfs_remove(&lfs, "/.vars");
     }

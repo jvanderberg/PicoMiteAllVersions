@@ -422,7 +422,7 @@ int DoRtcI2C(int addr, unsigned char * buff) {
     return !mmI2Cvalue;
 }
 void CheckI2CKeyboard(int noerror, int read) {
-    uint16_t buff;
+    uint16_t buff = 0; // the write-only half (read == 0 on I2C0) reports no key
     //	int readover=0;
     static int ctrlheld = 0;
     //	while(readover==0){

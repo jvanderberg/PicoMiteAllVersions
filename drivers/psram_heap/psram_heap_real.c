@@ -42,25 +42,57 @@ void __not_in_flash_func(SBitsSet)(unsigned char * addr, int bits) {
     *p = (bits << i) | (*p & (~(((1 << PAGEBITS) - 1) << i)));
 }
 
+/* Search hint for GetPSMemory, kept by the rules of the heap's (Memory.c):
+   every page above ps_top_hint is in use, FreeMemory widens it through
+   PSHeapFreed, the search narrows it, HeapHintsReset clears it.  Once a
+   program has filled the heap every temporary comes from PSRAM, and without
+   the hint each one walked the page map down past everything allocated here. */
+static unsigned char * volatile ps_top_hint = NULL;
+
+void PSHeapHintReset(void) {
+    ps_top_hint = NULL;
+}
+
+void __not_in_flash_func(PSHeapFreed)(unsigned char * last) {
+    unsigned char * const bottom = (unsigned char *)PSRAMbase;
+    if (ps_top_hint != NULL && last > ps_top_hint)
+        ps_top_hint = bottom + ((uintptr_t)(last - bottom) & ~(uintptr_t)(PAGESIZE - 1));
+}
+
 void __not_in_flash_func (*GetPSMemory)(int size) {
-    unsigned int j, n;
+    /* The search starts at ps_top_hint and finds exactly the block a scan
+       from the top would; a search that fails from the hint scans again from
+       the top before giving up. */
+    unsigned int j, n, k, frees0 = heap_frees;
     unsigned char * addr;
-    j = n = (size + PAGESIZE - 1) / PAGESIZE;
-    for (addr = (unsigned char *)(PSRAMbase + PSRAMsize - PAGESIZE);
-         addr >= (unsigned char *)PSRAMbase;
-         addr -= PAGESIZE) {
-        if (!(SBitsGet(addr) & PUSED)) {
-            if (--n == 0) {
-                j--;
-                SBitsSet(addr + (j * PAGESIZE), PUSED | PLAST);
-                while (j--) SBitsSet(addr + (j * PAGESIZE), PUSED);
-                memset(addr, 0, size);
-                return (void *)addr;
+    unsigned char * const bottom = (unsigned char *)PSRAMbase;
+    unsigned char * const top = (unsigned char *)(PSRAMbase + PSRAMsize - PAGESIZE);
+    unsigned char *start = ps_top_hint, *first_free;
+    k = (size + PAGESIZE - 1) / PAGESIZE;
+    if (start == NULL || start > top || start < bottom) start = top;
+    for (;;) {
+        j = n = k;
+        first_free = NULL;
+        for (addr = start; addr >= bottom; addr -= PAGESIZE) {
+            if (!(SBitsGet(addr) & PUSED)) {
+                if (first_free == NULL) first_free = addr;
+                if (--n == 0) {
+                    // every page above first_free is used; so is this block once taken
+                    HEAP_SET_HINT(ps_top_hint, (addr + (k - 1) * PAGESIZE == first_free) ? addr - PAGESIZE : first_free, frees0);
+                    j--;
+                    SBitsSet(addr + (j * PAGESIZE), PUSED | PLAST);
+                    while (j--) SBitsSet(addr + (j * PAGESIZE), PUSED);
+                    memset(addr, 0, size);
+                    return (void *)addr;
+                }
+            } else {
+                n = j;
             }
-        } else {
-            n = j;
         }
+        if (start == top) break;
+        start = top; // failed from the hint: from the top
     }
+    ps_top_hint = NULL;
     TempStringClearStart = 0;
     ClearTempMemory();
     error("Not enough PSRAM memory");

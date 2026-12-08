@@ -100,6 +100,30 @@ extern void SBitsSet(unsigned char * addr, int bits);
 extern void * GetPSMemory(int size);
 static inline unsigned int MBitsGet(unsigned char * addr);
 static inline void MBitsSet(unsigned char * addr, int bits);
+/* Search hint for the heap's top-down search (GetMemory, TryGetMemory:
+   variables, LOCAL strings and arrays, DIM, the VM's allocations).  Every page
+   above heap_top_hint is in use, so the search starts there and still finds
+   exactly the block a full scan from the top would: placement is unchanged,
+   only the walk past pages known to be used is saved.  FreeMemory widens the
+   hint, the search narrows it, and InitHeap / RestoreContext reset it (NULL
+   means "not known: start at the top").  A search that fails from the hint
+   rescans the pages above it before giving up, so a stale hint can only cost
+   time, never a false "not enough memory".
+   The bottom-up search (GetSystemMemory, temporaries) has no hint: the bottom
+   of the heap is almost always free, so it finds a page at once. */
+static unsigned char * volatile heap_top_hint = NULL;
+volatile unsigned int heap_frees = 0;
+void HeapHintsReset(void) {
+    heap_top_hint = NULL;
+    PSHeapHintReset();
+}
+static inline __attribute__((always_inline)) void HeapFreed(unsigned char * last) {
+    /* FreeMemory accepts a pointer anywhere in a block's first page, so round
+       to the page before a widened end becomes the hint */
+    heap_frees++;
+    if (heap_top_hint != NULL && last > heap_top_hint)
+        heap_top_hint = MMHeap + ((uintptr_t)(last - MMHeap) & ~(uintptr_t)(PAGESIZE - 1));
+}
 volatile char * g_StrTmp[MAXTEMPSTRINGS];         // used to track temporary string space on the heap
 volatile char g_StrTmpLocalIndex[MAXTEMPSTRINGS]; // used to track the g_LocalIndex for each temporary string space on the heap
 
@@ -881,21 +905,30 @@ void MIPS64 MMB_HOT_FUNC(FreeMemory)(unsigned char * addr) {
     /* PSRAM range check — PSRAMsize is 0 on targets without PSRAM, so
      * the PSRAM branch is a runtime no-op everywhere except rp2350
      * non-WEB. The PSRAM bitmap helpers live in drivers/psram_heap/
-     * and have no-op stubs on non-PSRAM targets. */
+     * and have no-op stubs on non-PSRAM targets.
+     * Both walks stop at the first page without PUSED: a block's pages are
+     * PUSED..PUSED|PLAST, so an unmarked page means the pointer is stale,
+     * interior or foreign, and clearing onward from there would wipe the
+     * marks of every live allocation up to the next stray PLAST. */
     if (PSRAMsize &&
         addr >= (unsigned char *)PSRAMbase &&
         addr < (unsigned char *)(PSRAMbase + PSRAMsize)) {
         do {
             bits = SBitsGet(addr);
+            if (!(bits & PUSED)) break;
             SBitsSet(addr, 0);
             addr += PAGESIZE;
         } while (bits != (PUSED | PLAST));
+        heap_frees++;
+        PSHeapFreed(addr - PAGESIZE);
     } else {
         do {
             bits = MBitsGet(addr);
+            if (!(bits & PUSED)) break;
             MBitsSet(addr, 0);
             addr += PAGESIZE;
         } while (bits != (PUSED | PLAST));
+        HeapFreed(addr - PAGESIZE);
     }
 }
 
@@ -904,6 +937,7 @@ void InitHeap(bool all) {
     int i;
     bc_run_forget_stopped(); // a program the VM keeps for CONTINUE is on the heap
     memset(mmap, 0, sizeof(mmap));
+    HeapHintsReset();
     memset(MMHeap, 0, heap_memory_size + 256);
     /* psmap is a 1-word stub on non-PSRAM ports (see drivers/psram_heap/
      * psram_heap_stub.c) so the memset is cheap everywhere. Size comes
@@ -1005,26 +1039,62 @@ void heap_scan_stats(unsigned int * used_pages,
     if (total_pages) *total_pages = total;
 }
 
+/* The top-down search shared by GetMemory and TryGetMemory: find, mark and
+   zero the first run of pages big enough for size, scanning down from the
+   highest page that can be free.  Returns NULL (with the hint left valid) if
+   the heap has no such run. */
+static inline __attribute__((always_inline)) unsigned char * TopDownFind(int size) {
+    unsigned int j, n, k;
+    unsigned char *addr, *first_free = NULL, *ff0 = NULL, *limit = MMHeap;
+    unsigned char * const top = MMHeap + heap_memory_size - PAGESIZE;
+    unsigned int frees0 = heap_frees;
+    unsigned char * start = heap_top_hint;
+    k = (size + PAGESIZE - 1) / PAGESIZE; // nbr of pages rounded up
+    if (start == NULL || start > top || start < MMHeap) start = top;
+    if (k == 1 && !(MBitsGet(start) & PUSED)) { // the usual case: one page, and the page at the hint is free
+        MBitsSet(start, PUSED | PLAST);
+        HEAP_SET_HINT(heap_top_hint, start - PAGESIZE, frees0);
+        memset(start, 0, size); // zero the memory
+        return start;
+    }
+    for (;;) {
+        j = n = k;
+        first_free = NULL;
+        for (addr = start; addr >= limit; addr -= PAGESIZE) {
+            if (!(MBitsGet(addr) & PUSED)) {
+                if (first_free == NULL) first_free = addr;
+                if (--n == 0) { // found a free slot
+                    // every page above first_free is used; so is this block once taken
+                    HEAP_SET_HINT(heap_top_hint, (addr + (k - 1) * PAGESIZE == first_free) ? addr - PAGESIZE : first_free, frees0);
+                    j--;
+                    MBitsSet(addr + (j * PAGESIZE), PUSED | PLAST);     // show that this is used and the last in the chain of pages
+                    while (j--) MBitsSet(addr + (j * PAGESIZE), PUSED); // set the other pages to show that they are used
+                    memset(addr, 0, size);                              // zero the memory
+                    return addr;
+                }
+            } else
+                n = j; // not enough space here so reset our count
+        }
+        if (start == top) break;
+        /* Failed from the hint: rescan from the top before giving up.  A run
+           the first pass missed must reach above the hint, so the rescan can
+           stop k-1 pages below it. */
+        ff0 = first_free;
+        limit = ((unsigned int)(start - MMHeap) >= (k - 1) * PAGESIZE) ? start - (k - 1) * PAGESIZE : MMHeap;
+        start = top;
+    }
+    HEAP_SET_HINT(heap_top_hint, first_free ? first_free : (ff0 ? ff0 : MMHeap - PAGESIZE), frees0);
+    return NULL;
+}
+
 void MIPS64 MMB_HOT_FUNC (*GetMemory)(int size) {
     /* PSRAM fast path on rp2350 non-WEB when the request is large
      * enough to warrant the PSRAM allocator; PSRAMsize is 0 on ports
      * without PSRAM so this branch is a runtime no-op there. */
     if (PSRAMsize && size > heap_memory_size / 2) return GetPSMemory(size);
-    unsigned int j, n, k;
-    unsigned char * addr;
-    j = n = k = (size + PAGESIZE - 1) / PAGESIZE; // nbr of pages rounded up
-    for (addr = MMHeap + heap_memory_size - PAGESIZE; addr >= MMHeap; addr -= PAGESIZE) {
-        if (!(MBitsGet(addr) & PUSED)) {
-            if (--n == 0) { // found a free slot
-                j--;
-                MBitsSet(addr + (j * PAGESIZE), PUSED | PLAST);     // show that this is used and the last in the chain of pages
-                while (j--) MBitsSet(addr + (j * PAGESIZE), PUSED); // set the other pages to show that they are used
-                memset(addr, 0, size);                              // zero the memory
-                return (void *)addr;
-            }
-        } else
-            n = j; // not enough space here so reset our count
-    }
+    unsigned char * addr = TopDownFind(size);
+    if (addr != NULL) return (void *)addr;
+    unsigned int k = (size + PAGESIZE - 1) / PAGESIZE; // nbr of pages rounded up
     // out of heap — fall back to PSRAM if the port has it
     if (PSRAMsize) return GetPSMemory(size);
     TempStringClearStart = 0;
@@ -1043,22 +1113,10 @@ void MIPS64 MMB_HOT_FUNC (*GetMemory)(int size) {
  * Used by the bytecode VM allocator so it can handle failures gracefully.
  */
 void * TryGetMemory(int size) {
-    unsigned int j, n, k;
-    unsigned char * addr;
     if (PSRAMsize && size > heap_memory_size / 2) return GetPSMemory(size);
-    j = n = k = (size + PAGESIZE - 1) / PAGESIZE;
-    for (addr = MMHeap + heap_memory_size - PAGESIZE; addr >= MMHeap; addr -= PAGESIZE) {
-        if (!(MBitsGet(addr) & PUSED)) {
-            if (--n == 0) {
-                j--;
-                MBitsSet(addr + (j * PAGESIZE), PUSED | PLAST);
-                while (j--) MBitsSet(addr + (j * PAGESIZE), PUSED);
-                memset(addr, 0, size);
-                return (void *)addr;
-            }
-        } else
-            n = j;
-    }
+    unsigned char * addr = TopDownFind(size);
+    if (addr != NULL) return (void *)addr;
+    unsigned int k = (size + PAGESIZE - 1) / PAGESIZE;
     if (PSRAMsize) return GetPSMemory(size);
     /* Record last failed alloc stats for diagnostics */
     bc_alloc_fail_size = size;

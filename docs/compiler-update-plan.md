@@ -257,6 +257,12 @@ change the SAVE CONTEXT format, and move heap sizes. See Decisions.
 
 Exit: benchmarks recorded after each step; RUN-mode speedups visible on device; VM unchanged or faster.
 
+Progress:
+
+- [x] **4.1 Heap search hint.** `GetMemory` and `TryGetMemory` share one top-down search that starts at a hint (every page above it is in use), with a one-page fast path; `GetPSMemory` keeps its own hint by the same rules. `FreeMemory` widens the hints, InitHeap and both RESTORE CONTEXT paths reset them, and a search that fails from a hint rescans from the top before giving up. Every free bumps a counter, and a search that sees it change stores no hint, on every port. `FreeMemory` stops at the first page not in use, so a stale or foreign pointer cannot clear live allocations. Test `t332`.
+  - Host, best of 3, interleaved A/B: a SUB creating 3 LOCAL arrays 2.66 → 2.14 µs interpreted, 2.90–3.32 → 0.21–0.23 µs on the VM. LOCAL string + array calls with the top 80% of the heap DIMmed: 163 → 51 ms interpreted, 119 → 3 ms on the VM. Every other kernel within noise (the search is inlined into both callers; called out of line it cost knivd 3% on the VM).
+  - Also fixed: `CheckI2CKeyboard`'s write-only half on I2C0 tested a `buff` it never read into, so stack garbage could be taken as a keypress.
+
 ## Phase 5 — VM bridge state and interrupts
 
 The VM fidelity work that depends on Phase 4: bridged locals change shape
