@@ -1,5 +1,5 @@
 ' GAP: V3 whole-array assignment silently copies nothing in the VM
-' STATUS: open
+' STATUS: fixed
 ' FIX: compiler-update-plan.md Phase 3
 ' The interpreter rejects d%() = c%() with "Dimensions"; the VM must
 ' report an error too rather than leave d%() unchanged.

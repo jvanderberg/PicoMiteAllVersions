@@ -1,5 +1,5 @@
 ' GAP: V1 MM.ErrMsg$ and MM.Errno are not set under ON ERROR in the VM
-' STATUS: open
+' STATUS: fixed
 ' FIX: compiler-update-plan.md Phase 3
 On Error Ignore
 Error "plain"

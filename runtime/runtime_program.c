@@ -1,5 +1,6 @@
 #include "runtime/runtime.h"
 
+#include <ctype.h>
 #include <string.h>
 
 #include "MMBasic_Includes.h"
@@ -140,7 +141,9 @@ int mmbasic_tokenise_source_to_progmem(const char * source, unsigned flags) {
         }
 
         len = strlen(logical);
-        if (len == 0) continue;
+        /* An empty line is kept, so program line n is source line n, as the
+         * device loader stores it; only a trailing one is dropped. */
+        if (len == 0 && (*line == 0 || (!isprint((uint8_t)*line) && line[1] == 0))) break;
         memcpy(inpbuf, logical, len);
         inpbuf[len] = '\0';
         tokenise(0);

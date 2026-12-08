@@ -1,5 +1,5 @@
 ' GAP: C6 an error in a bridged function under ON ERROR corrupts the VM
-' STATUS: open
+' STATUS: fixed
 ' FIX: compiler-update-plan.md Phase 3
 ' FORMAT$ is bridged. Also covers V2.
 s$ = "unchanged"

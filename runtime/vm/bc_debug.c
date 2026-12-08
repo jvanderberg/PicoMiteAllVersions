@@ -405,9 +405,91 @@ static const char * opcode_name(uint8_t op) {
         return "MOV_VAR";
     case OP_SYSCALL:
         return "SYSCALL";
+    case OP_PUSHREF_G:
+        return "PUSHREF_G";
+    case OP_PUSHREF_L:
+        return "PUSHREF_L";
+    case OP_PUSHREF_AELEM:
+        return "PUSHREF_AELEM";
+    case OP_DIM_LOCAL_ARR_I:
+        return "DIM_LOCAL_ARR_I";
+    case OP_DIM_LOCAL_ARR_F:
+        return "DIM_LOCAL_ARR_F";
+    case OP_DIM_LOCAL_ARR_S:
+        return "DIM_LOCAL_ARR_S";
+    case OP_FAST_LOOP:
+        return "FAST_LOOP";
+    case OP_LOAD_STRUCT_FIELD_I:
+        return "LOAD_STRUCT_FIELD_I";
+    case OP_LOAD_STRUCT_FIELD_F:
+        return "LOAD_STRUCT_FIELD_F";
+    case OP_LOAD_STRUCT_FIELD_S:
+        return "LOAD_STRUCT_FIELD_S";
+    case OP_STORE_STRUCT_FIELD_I:
+        return "STORE_STRUCT_FIELD_I";
+    case OP_STORE_STRUCT_FIELD_F:
+        return "STORE_STRUCT_FIELD_F";
+    case OP_STORE_STRUCT_FIELD_S:
+        return "STORE_STRUCT_FIELD_S";
+    case OP_LOAD_STRUCT_ELEM_I:
+        return "LOAD_STRUCT_ELEM_I";
+    case OP_LOAD_STRUCT_ELEM_F:
+        return "LOAD_STRUCT_ELEM_F";
+    case OP_LOAD_STRUCT_ELEM_S:
+        return "LOAD_STRUCT_ELEM_S";
+    case OP_STORE_STRUCT_ELEM_I:
+        return "STORE_STRUCT_ELEM_I";
+    case OP_STORE_STRUCT_ELEM_F:
+        return "STORE_STRUCT_ELEM_F";
+    case OP_STORE_STRUCT_ELEM_S:
+        return "STORE_STRUCT_ELEM_S";
+    case OP_LOAD_STRUCT_NESTED_I:
+        return "LOAD_STRUCT_NESTED_I";
+    case OP_LOAD_STRUCT_NESTED_F:
+        return "LOAD_STRUCT_NESTED_F";
+    case OP_LOAD_STRUCT_NESTED_S:
+        return "LOAD_STRUCT_NESTED_S";
+    case OP_STORE_STRUCT_NESTED_I:
+        return "STORE_STRUCT_NESTED_I";
+    case OP_STORE_STRUCT_NESTED_F:
+        return "STORE_STRUCT_NESTED_F";
+    case OP_STORE_STRUCT_NESTED_S:
+        return "STORE_STRUCT_NESTED_S";
+    case OP_MATH_ASIN:
+        return "MATH_ASIN";
+    case OP_MATH_ACOS:
+        return "MATH_ACOS";
+    case OP_MATH_ATAN2:
+        return "MATH_ATAN2";
+    case OP_TIMER:
+        return "TIMER";
+    case OP_MM_HRES:
+        return "MM_HRES";
+    case OP_MM_VRES:
+        return "MM_VRES";
+    case OP_STR_FIELD3:
+        return "STR_FIELD3";
+    case OP_FILE:
+        return "FILE";
+    case OP_PIXEL_READ:
+        return "PIXEL_READ";
+    case OP_BRIDGE_CMD:
+        return "BRIDGE_CMD";
+    case OP_BRIDGE_FUN_I:
+        return "BRIDGE_FUN_I";
+    case OP_BRIDGE_FUN_F:
+        return "BRIDGE_FUN_F";
+    case OP_BRIDGE_FUN_S:
+        return "BRIDGE_FUN_S";
 
     case OP_LINE:
         return "LINE";
+    case OP_LINE_N:
+        return "LINE_N";
+    case OP_STMT:
+        return "STMT";
+    case OP_STMT_COUNT:
+        return "STMT_COUNT";
     case OP_CHECKINT:
         return "CHECKINT";
     case OP_END:
@@ -705,6 +787,181 @@ void bc_disassemble(BCCompiler * cs) {
             uint16_t line = rd16(code + pc);
             pc += 2;
             dbg_print("  %04X: %-16s %d\r\n", start, name, line);
+            break;
+        }
+
+        /* LINE_N: lineno:16 next:16 */
+        case OP_LINE_N: {
+            uint16_t line = rd16(code + pc);
+            uint16_t next = rd16(code + pc + 2);
+            pc += 4;
+            dbg_print("  %04X: %-16s %d next %u\r\n", start, name, line, (unsigned)next);
+            break;
+        }
+
+        /* PUSHREF_G / PUSHREF_L: slot:16 type:8 */
+        case OP_PUSHREF_G:
+        case OP_PUSHREF_L: {
+            uint16_t slot = rd16(code + pc);
+            uint8_t type = code[pc + 2];
+            pc += 3;
+            if (op == OP_PUSHREF_G)
+                dbg_print("  %04X: %-16s %u (%s) type=%u\r\n", start, name, (unsigned)slot, slot_name(cs, slot),
+                          (unsigned)type);
+            else
+                dbg_print("  %04X: %-16s off=%u type=%u\r\n", start, name, (unsigned)slot, (unsigned)type);
+            break;
+        }
+
+        /* PUSHREF_AELEM: slot:16 is_local:8 ndim:8 */
+        case OP_PUSHREF_AELEM: {
+            uint16_t slot = rd16(code + pc);
+            uint8_t is_local = code[pc + 2];
+            uint8_t ndim = code[pc + 3];
+            pc += 4;
+            dbg_print("  %04X: %-16s %s %u ndim=%u\r\n", start, name, is_local ? "local" : "global", (unsigned)slot,
+                      (unsigned)ndim);
+            break;
+        }
+
+        /* DIM_LOCAL_ARR_x: slot:16 ndim:8 */
+        case OP_DIM_LOCAL_ARR_I:
+        case OP_DIM_LOCAL_ARR_F:
+        case OP_DIM_LOCAL_ARR_S: {
+            uint16_t slot = rd16(code + pc);
+            uint8_t ndim = code[pc + 2];
+            pc += 3;
+            dbg_print("  %04X: %-16s off=%u ndim=%u\r\n", start, name, (unsigned)slot, (unsigned)ndim);
+            break;
+        }
+
+        /* FAST_LOOP: total_len:16, then a block of total_len bytes */
+        case OP_FAST_LOOP: {
+            uint16_t total = rd16(code + pc);
+            pc += 2 + total;
+            dbg_print("  %04X: %-16s %u bytes\r\n", start, name, (unsigned)total);
+            break;
+        }
+
+        /* struct field: slot:16 offset:16 [size:16 for the string store] */
+        case OP_LOAD_STRUCT_FIELD_I:
+        case OP_LOAD_STRUCT_FIELD_F:
+        case OP_LOAD_STRUCT_FIELD_S:
+        case OP_STORE_STRUCT_FIELD_I:
+        case OP_STORE_STRUCT_FIELD_F:
+        case OP_STORE_STRUCT_FIELD_S: {
+            uint16_t slot = rd16(code + pc);
+            uint16_t offset = rd16(code + pc + 2);
+            pc += 4;
+            if (op == OP_STORE_STRUCT_FIELD_S) {
+                uint16_t size = rd16(code + pc);
+                pc += 2;
+                dbg_print("  %04X: %-16s %u (%s) +%u len=%u\r\n", start, name, (unsigned)slot, slot_name(cs, slot),
+                          (unsigned)offset, (unsigned)size);
+            } else {
+                dbg_print("  %04X: %-16s %u (%s) +%u\r\n", start, name, (unsigned)slot, slot_name(cs, slot),
+                          (unsigned)offset);
+            }
+            break;
+        }
+
+        /* struct element: slot:16 offset:16 elem_size:16 ndim:8 [maxstrlen:16 for the string store] */
+        case OP_LOAD_STRUCT_ELEM_I:
+        case OP_LOAD_STRUCT_ELEM_F:
+        case OP_LOAD_STRUCT_ELEM_S:
+        case OP_STORE_STRUCT_ELEM_I:
+        case OP_STORE_STRUCT_ELEM_F:
+        case OP_STORE_STRUCT_ELEM_S: {
+            uint16_t slot = rd16(code + pc);
+            uint16_t offset = rd16(code + pc + 2);
+            uint16_t elem_size = rd16(code + pc + 4);
+            uint8_t ndim = code[pc + 6];
+            pc += 7;
+            dbg_print("  %04X: %-16s %u (%s) +%u elem=%u ndim=%u", start, name, (unsigned)slot, slot_name(cs, slot),
+                      (unsigned)offset, (unsigned)elem_size, (unsigned)ndim);
+            if (op == OP_STORE_STRUCT_ELEM_S) {
+                dbg_print(" len=%u", (unsigned)rd16(code + pc));
+                pc += 2;
+            }
+            dbg_print("\r\n");
+            break;
+        }
+
+        /* nested struct: slot:16 outer_ndim:8 nseg:8 outer_stride:16
+         * (seg_off:16 seg_stride:16) x nseg, final:16 [maxstrlen:16 for the string store] */
+        case OP_LOAD_STRUCT_NESTED_I:
+        case OP_LOAD_STRUCT_NESTED_F:
+        case OP_LOAD_STRUCT_NESTED_S:
+        case OP_STORE_STRUCT_NESTED_I:
+        case OP_STORE_STRUCT_NESTED_F:
+        case OP_STORE_STRUCT_NESTED_S: {
+            uint16_t slot = rd16(code + pc);
+            uint8_t outer_ndim = code[pc + 2];
+            uint8_t nseg = code[pc + 3];
+            pc += 6 + 4 * (uint32_t)nseg;
+            uint16_t final_off = rd16(code + pc);
+            pc += 2;
+            dbg_print("  %04X: %-16s %u (%s) outer_ndim=%u nseg=%u +%u", start, name, (unsigned)slot,
+                      slot_name(cs, slot), (unsigned)outer_ndim, (unsigned)nseg, (unsigned)final_off);
+            if (op == OP_STORE_STRUCT_NESTED_S) {
+                dbg_print(" len=%u", (unsigned)rd16(code + pc));
+                pc += 2;
+            }
+            dbg_print("\r\n");
+            break;
+        }
+
+        /* FILE: subop:8, then the subop's operands */
+        case OP_FILE: {
+            uint8_t subop = code[pc++];
+            switch (subop) {
+            case BC_FILE_OPEN:
+            case BC_FILE_COPY:
+                pc += (subop == BC_FILE_OPEN) ? 3 : 1;
+                break;
+            case BC_FILE_CLOSE:
+            case BC_FILE_PRINT_INT:
+            case BC_FILE_PRINT_FLT:
+            case BC_FILE_PRINT_STR:
+            case BC_FILE_PRINT_NEWLINE:
+            case BC_FILE_SEEK:
+                pc += 2;
+                break;
+            case BC_FILE_LINE_INPUT:
+                pc += 5;
+                break;
+            default:
+                break;
+            }
+            dbg_print("  %04X: %-16s subop=%u\r\n", start, name, (unsigned)subop);
+            break;
+        }
+
+        /* BRIDGE_CMD: len:16 tokenized_bytes... */
+        case OP_BRIDGE_CMD: {
+            uint16_t len = rd16(code + pc);
+            pc += 2 + len;
+            dbg_print("  %04X: %-16s %u bytes\r\n", start, name, (unsigned)len);
+            break;
+        }
+
+        /* BRIDGE_FUN_x: fun_idx:16 arg_len:16 tokenized_args... */
+        case OP_BRIDGE_FUN_I:
+        case OP_BRIDGE_FUN_F:
+        case OP_BRIDGE_FUN_S: {
+            uint16_t fun_idx = rd16(code + pc);
+            uint16_t arg_len = rd16(code + pc + 2);
+            pc += 4 + arg_len;
+            dbg_print("  %04X: %-16s fun=%u args=%u bytes\r\n", start, name, (unsigned)fun_idx,
+                      (unsigned)arg_len);
+            break;
+        }
+
+        /* STMT: next:16 */
+        case OP_STMT: {
+            uint16_t next = rd16(code + pc);
+            pc += 2;
+            dbg_print("  %04X: %-16s next %u\r\n", start, name, (unsigned)next);
             break;
         }
 

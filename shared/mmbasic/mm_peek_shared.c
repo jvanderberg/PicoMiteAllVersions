@@ -137,7 +137,7 @@ uintptr_t GetCFunAddr(int * ip, int i, unsigned char * offset) {
         if (*ip++ == (unsigned int)(subfun[i] - offset)) { // if we have a match
             ip++;                                          // step over the size word
             i = *ip++;                                     // get the offset
-            return (uintptr_t)(ip + i);                 // return the entry point
+            return (uintptr_t)(ip + i);                    // return the entry point
         }
         ip += (*ip + 4) / sizeof(unsigned int);
     }

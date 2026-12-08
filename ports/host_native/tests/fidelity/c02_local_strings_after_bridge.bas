@@ -1,5 +1,5 @@
 ' GAP: C2 local strings are corrupted after a bridged statement
-' STATUS: open
+' STATUS: fixed
 ' FIX: compiler-update-plan.md Phase 5
 ' SORT is bridged to the interpreter.
 Dim g%(2) = (3, 1, 2)

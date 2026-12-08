@@ -1,5 +1,5 @@
 ' GAP: C5 an error skipped by ON ERROR resumes mid-expression in the VM
-' STATUS: open
+' STATUS: fixed
 ' FIX: compiler-update-plan.md Phase 3
 ' The interpreter abandons the whole statement, so x keeps its old value.
 a = 0

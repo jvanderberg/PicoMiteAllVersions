@@ -305,8 +305,17 @@ typedef enum {
     OP_MOV_VAR = 0xFD,        /* kind:8 src_raw:16 dst_raw:16 — direct typed variable copy */
 
     /* Housekeeping */
-    OP_LINE = 0xF0,     /* lineno:16 — for errors/trace */
-    OP_CHECKINT = 0xF1, /* — check CTRL-C / interrupts */
+    OP_LINE = 0xF0, /* lineno:16 — for errors/trace */
+    /* Statement markers, in a program that can set ON ERROR SKIP or IGNORE.
+     * Every line starts with OP_LINE_N instead of OP_LINE, and every further
+     * `:` statement with OP_STMT. ON ERROR SKIP counts one statement at each
+     * marker, and an error under ON ERROR SKIP/IGNORE resumes at the next
+     * one: `next` is the distance from the end of the marker to the next
+     * OP_LINE_N or OP_STMT (0xFFFF: none). */
+    OP_LINE_N = 0x6B,     /* lineno:16 next:16 */
+    OP_STMT = 0x6C,       /* next:16 */
+    OP_STMT_COUNT = 0x6D, /* — counts a statement that is not a resume point (a single-line IF's THEN or ELSE statement) */
+    OP_CHECKINT = 0xF1,   /* — check CTRL-C / interrupts */
     OP_END = 0xFE,
     OP_HALT = 0xFF, /* STOP statement */
 } BCOpcode;
@@ -612,6 +621,7 @@ typedef struct {
     uint8_t return_type;                   /* 0 for SUB, T_INT/T_NBR/T_STR for FUNCTION */
     uint8_t bridged;                       /* 1 = owned by interpreter, call via OP_BRIDGE_CMD */
     uint16_t nlocals;                      /* total local slots (params + LOCAL vars) */
+    uint16_t line;                         /* the SUB/FUNCTION line, for errors */
 } BCSubFun;
 
 /*
@@ -714,7 +724,8 @@ typedef struct {
         MMFLOAT f;
         int64_t i;
     } value;
-    uint8_t type; /* T_INT, T_NBR, or T_STR (for T_STR, .i = const pool index) */
+    uint8_t type;  /* T_INT, T_NBR, or T_STR (for T_STR, .i = const pool index) */
+    uint16_t line; /* the DATA statement's line, for errors */
 } BCDataItem;
 
 /*
@@ -776,6 +787,9 @@ typedef struct {
     /* Line map (allocated: BC_MAX_LINEMAP entries) */
     BCLineMap * linemap;
     uint16_t linemap_count;
+    uint32_t lines_end;   /* code offset where the program's lines end */
+    uint32_t stmt_link;   /* offset of the `next` operand still to patch, or BC_NO_STMT_LINK */
+    uint8_t stmt_markers; /* the program can set ON ERROR SKIP/IGNORE: emit statement markers */
 
     /* Label map (allocated: BC_MAX_LABELS entries) */
     BCLabelMap * labelmap;
@@ -840,12 +854,16 @@ typedef union {
 /*
  * VM call stack frame
  */
+#define BC_NO_STMT_LINK 0xFFFFFFFFu
+#define BC_STMT_NO_NEXT 0xFFFFu
+
 typedef struct {
     uint8_t * return_pc;
     int frame_base; /* index into locals[] */
     int locals_top; /* caller's live local extent */
     int for_sp;     /* caller's FOR stack depth */
     int saved_sp;
+    uint8_t * stmt_next; /* caller's resume point for ON ERROR SKIP */
     uint16_t nlocals;    /* number of locals in this frame */
     uint16_t subfun_idx; /* active SUB/FUNCTION metadata */
 } BCCallFrame;
@@ -983,6 +1001,7 @@ typedef struct {
 
     /* Error reporting */
     uint16_t current_line;
+    uint8_t * stmt_next; /* where the next statement starts (ON ERROR SKIP) */
 
     /* String temp storage (inline — small, fixed) */
     uint8_t str_temp[4][STRINGSIZE];

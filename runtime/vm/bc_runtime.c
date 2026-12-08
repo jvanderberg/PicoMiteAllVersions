@@ -235,7 +235,9 @@ static void bc_run_format_nem(char * msg, size_t len, const char * stage) {
 /* Set when the last bc_run_core execution ended in an error. */
 static volatile int g_run_errored = 0;
 
-/* The VM running the program in ProgMemory, for bc_vm_error_line_ptr. */
+/* The VM running a program whose lines are in ProgMemory (RUN, FRUN, and
+ * FRUN of a file, whose lines are in the bridge's tokenised copy), for
+ * bc_vm_error_line_ptr. */
 static BCVMState * g_program_vm;
 
 unsigned char * bc_vm_error_line_ptr(void) {
@@ -512,7 +514,7 @@ static int bc_run_core(const char * source, const char * source_name, int flags,
     }
 
     BCVMState * saved_program_vm = g_program_vm;
-    g_program_vm = from_program ? vm : NULL;
+    g_program_vm = (from_program || (bridge_copy && ProgMemory != saved_prog_memory)) ? vm : NULL;
 
     bc_crash_checkpoint(BC_CK_VM_EXECUTE, "bc_vm_execute");
     if (setjmp(mark) == 0) {

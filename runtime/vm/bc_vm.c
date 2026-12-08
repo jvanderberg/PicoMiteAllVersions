@@ -36,7 +36,7 @@
 
 extern jmp_buf ErrNext;
 extern int OptionErrorSkip;
-extern int ExecDepth;
+extern int ExecDepth, ErrorSkipDepth;
 
 /* Zero-length MMBasic string for uninitialized string variables */
 static uint8_t vm_empty_string[1] = {0};
@@ -199,10 +199,12 @@ static uint32_t calc_array_offset(BCVMState * vm, BCArray * arr,
      * compared directly against the host oracle. */
     /* Indices run from OPTION BASE (0 or 1) to dims[d] inclusive. */
     const int base = g_OptionBase;
-    for (int d = 0; d < ndim; d++) {
-        if (indices[d] < base || indices[d] > arr->dims[d])
-            bc_vm_error(vm, "Array index out of bounds");
-    }
+    if (ndim == 0) bc_vm_error(vm, "Dimensions"); /* a() used as one value */
+    for (int d = 0; d < ndim; d++)
+        if (indices[d] < base) bc_vm_error(vm, "Dimensions");
+    if (arr->ndims && ndim != arr->ndims) bc_vm_error(vm, "Array dimensions");
+    for (int d = 0; d < ndim; d++)
+        if (indices[d] > arr->dims[d]) bc_vm_error(vm, "Index out of bounds");
     uint32_t offset = (uint32_t)(indices[0] - base);
     uint32_t stride = 1;
     for (int d = 1; d < ndim; d++) {
@@ -210,7 +212,7 @@ static uint32_t calc_array_offset(BCVMState * vm, BCArray * arr,
         offset += (uint32_t)(indices[d] - base) * stride;
     }
     if (offset >= arr->total_elements)
-        bc_vm_error(vm, "Array index out of bounds");
+        bc_vm_error(vm, "Index out of bounds");
     return offset;
 }
 
@@ -383,6 +385,7 @@ void bc_vm_init(BCVMState * vm, BCCompiler * cs) {
     vm->bytecode_len = cs->code_len;
     vm->compiler = cs;
     vm->pc = vm->bytecode;
+    vm->stmt_next = NULL;
     vm->sp = -1;
     vm->csp = 0;
     vm->gsp = 0;
@@ -429,13 +432,21 @@ void bc_vm_error(BCVMState * vm, const char * msg, ...) {
      * way the interpreter does. */
     if (bc_vm_error_line_ptr()) error("$", buf);
 
-    /* Skipped errors are normal control flow for ON ERROR SKIP/IGNORE. */
-    if (!OptionErrorSkip) bc_dump_vm_state(vm);
+    /* Under ON ERROR SKIP/IGNORE the error is not shown: MM.ErrMsg$ holds the
+     * message alone, as the interpreter's does. */
+    if (OptionErrorSkip) error("$", buf);
+    bc_dump_vm_state(vm);
 
     /* Format with line number and call MMBasic's error() which longjmps */
     char errbuf[320];
     snprintf(errbuf, sizeof(errbuf), "[VM line %d] %s", (int)vm->current_line, buf);
     error("$", errbuf);
+}
+
+/* READ of a string into a number: the interpreter reports it on the DATA line. */
+static void bc_vm_read_not_number(BCVMState * vm, const BCDataItem * item) {
+    if (item->line) vm->current_line = item->line;
+    bc_vm_error(vm, "Expected a number");
 }
 
 static inline BCValue bc_vm_coerce_arg_value(BCValue value, uint8_t from_type, uint8_t to_type) {
@@ -495,7 +506,7 @@ static BCArray * bc_vm_box_get_array(BCVMState * vm, uint8_t kind, uint16_t slot
 static int bc_vm_box_array_int(BCVMState * vm, uint8_t kind, uint16_t slot, int index) {
     int count = 0;
     BCArray * arr = bc_vm_box_get_array(vm, kind, slot, &count);
-    if (index < 0 || index >= count) bc_vm_error(vm, "Array index out of bounds");
+    if (index < 0 || index >= count) bc_vm_error(vm, "Index out of bounds");
     if (bc_vm_box_is_float_array_kind(kind)) return (int)arr->data[index].f;
     return (int)arr->data[index].i;
 }
@@ -503,7 +514,7 @@ static int bc_vm_box_array_int(BCVMState * vm, uint8_t kind, uint16_t slot, int 
 static MMFLOAT bc_vm_box_array_float(BCVMState * vm, uint8_t kind, uint16_t slot, int index) {
     int count = 0;
     BCArray * arr = bc_vm_box_get_array(vm, kind, slot, &count);
-    if (index < 0 || index >= count) bc_vm_error(vm, "Array index out of bounds");
+    if (index < 0 || index >= count) bc_vm_error(vm, "Index out of bounds");
     if (bc_vm_box_is_float_array_kind(kind)) return arr->data[index].f;
     return (MMFLOAT)arr->data[index].i;
 }
@@ -1674,6 +1685,32 @@ static void bc_vm_execute_syscall(BCVMState * vm, uint16_t sysid, uint8_t argc,
     }
 }
 
+/* ON ERROR SKIP counts one statement at each statement marker, as the
+ * interpreter counts one after each statement: only statements at or above
+ * the depth the count was set at (a FUNCTION body runs one deeper). */
+#define BC_COUNT_SKIP_STATEMENT()                                 \
+    do {                                                          \
+        if (OptionErrorSkip > 0 && ExecDepth <= ErrorSkipDepth) { \
+            OptionErrorSkip--;                                    \
+            ErrorSkipDepth = ExecDepth;                           \
+        }                                                         \
+    } while (0)
+
+/* An error under ON ERROR SKIP/IGNORE abandons the rest of the statement and
+ * carries on with the next one, as the interpreter does: the operand stack
+ * goes back to the frame's base, FUNCTION depth is recounted (the error may
+ * have come from an interpreter FUNCTION a bridged call ran). */
+static void bc_vm_skip_statement(BCVMState * vm, int base_exec_depth) {
+    int depth = base_exec_depth;
+    for (int i = 0; i < vm->csp; i++) {
+        uint16_t idx = vm->call_stack[i].subfun_idx;
+        if (idx < vm->compiler->subfun_count && vm->compiler->subfuns[idx].return_type) depth++;
+    }
+    ExecDepth = depth;
+    vm->sp = vm->csp > 0 ? vm->call_stack[vm->csp - 1].saved_sp : -1;
+    vm->pc = vm->stmt_next ? vm->stmt_next : vm->bytecode + vm->compiler->lines_end;
+}
+
 /* ======================================================================
  * bc_vm_execute — main dispatch loop using computed goto
  * ====================================================================== */
@@ -1987,15 +2024,17 @@ void bc_vm_execute(BCVMState * vm) {
 
         /* Housekeeping */
         [OP_LINE] = &&op_line,
+        [OP_LINE_N] = &&op_line_n,
+        [OP_STMT] = &&op_stmt,
+        [OP_STMT_COUNT] = &&op_stmt_count,
         [OP_CHECKINT] = &&op_checkint,
         [OP_END] = &&op_end,
         [OP_HALT] = &&op_halt,
     };
 
     if (setjmp(ErrNext) != 0) {
-        ExecDepth = saved_exec_depth; // the error may have come from an interpreter FUNCTION a bridged call ran
-        if (OptionErrorSkip > 0) OptionErrorSkip--;
         ClearTempMemory();
+        bc_vm_skip_statement(vm, saved_exec_depth);
     }
 
     /* ---- Begin dispatch ---- */
@@ -2243,14 +2282,14 @@ op_mul_i: {
 
 op_idiv_i: {
     int64_t b = POP_I();
-    if (b == 0) bc_vm_error(vm, "Division by zero");
+    if (b == 0) bc_vm_error(vm, "Divide by zero");
     vm->stack[vm->sp].i /= b;
     DISPATCH();
 }
 
 op_mod_i: {
     int64_t b = POP_I();
-    if (b == 0) bc_vm_error(vm, "Division by zero");
+    if (b == 0) bc_vm_error(vm, "Divide by zero");
     vm->stack[vm->sp].i %= b;
     DISPATCH();
 }
@@ -2279,7 +2318,7 @@ op_mul_f: {
 
 op_div_f: {
     MMFLOAT b = POP_F();
-    if (b == 0.0) bc_vm_error(vm, "Division by zero");
+    if (b == 0.0) bc_vm_error(vm, "Divide by zero");
     vm->stack[vm->sp].f /= b;
     DISPATCH();
 }
@@ -2306,7 +2345,7 @@ op_pow_i: {
 
 op_mod_f: {
     MMFLOAT b = POP_F();
-    if (b == 0.0) bc_vm_error(vm, "Division by zero");
+    if (b == 0.0) bc_vm_error(vm, "Divide by zero");
     vm->stack[vm->sp].f = fmod(vm->stack[vm->sp].f, b);
     DISPATCH();
 }
@@ -2698,7 +2737,7 @@ op_gosub: {
 
 op_return: {
     if (vm->gsp <= 0)
-        bc_vm_error(vm, "RETURN without GOSUB");
+        bc_vm_error(vm, "Nothing to return to");
     vm->gsp--;
     vm->pc = vm->gosub_stack[vm->gsp].return_pc;
     DISPATCH();
@@ -2740,14 +2779,10 @@ op_for_init_i: {
     int64_t val = var_ptr->i;
     int64_t lim = lim_is_local ? vm->locals[vm->frame_base + lim_slot].i : vm->globals[lim_slot].i;
     int64_t step = step_is_local ? vm->locals[vm->frame_base + step_slot].i : vm->globals[step_slot].i;
-    if (step > 0 && val > lim) {
+    /* STEP 0 counts as upward, as in the interpreter */
+    if ((step >= 0 && val > lim) || (step < 0 && val < lim)) {
         vm->fsp--;
         vm->pc += exit_off;
-    } else if (step < 0 && val < lim) {
-        vm->fsp--;
-        vm->pc += exit_off;
-    } else if (step == 0) {
-        bc_vm_error(vm, "FOR step cannot be zero");
     }
     DISPATCH();
 }
@@ -2774,7 +2809,7 @@ op_for_next_i: {
     int64_t lim = lim_is_local ? vm->locals[vm->frame_base + lim_slot].i : vm->globals[lim_slot].i;
 
     int past;
-    if (step > 0)
+    if (step >= 0)
         past = (val > lim);
     else
         past = (val < lim);
@@ -2823,14 +2858,10 @@ op_for_init_f: {
     MMFLOAT val = var_ptr->f;
     MMFLOAT lim = lim_is_local ? vm->locals[vm->frame_base + lim_slot].f : vm->globals[lim_slot].f;
     MMFLOAT step = step_is_local ? vm->locals[vm->frame_base + step_slot].f : vm->globals[step_slot].f;
-    if (step > 0.0 && val > lim) {
+    /* STEP 0 counts as upward, as in the interpreter */
+    if ((step >= 0.0 && val > lim) || (step < 0.0 && val < lim)) {
         vm->fsp--;
         vm->pc += exit_off;
-    } else if (step < 0.0 && val < lim) {
-        vm->fsp--;
-        vm->pc += exit_off;
-    } else if (step == 0.0) {
-        bc_vm_error(vm, "FOR step cannot be zero");
     }
     DISPATCH();
 }
@@ -2857,7 +2888,7 @@ op_for_next_f: {
     MMFLOAT lim = lim_is_local ? vm->locals[vm->frame_base + lim_slot].f : vm->globals[lim_slot].f;
 
     int past;
-    if (step > 0.0)
+    if (step >= 0.0)
         past = (val > lim);
     else
         past = (val < lim);
@@ -2887,8 +2918,11 @@ op_call_sub: {
     if (idx >= vm->compiler->subfun_count)
         bc_vm_error(vm, "Invalid SUB index %d", idx);
 
-    if (vm->csp >= VM_MAX_CALL)
-        bc_vm_error(vm, "Call stack overflow");
+    if (vm->csp >= VM_MAX_CALL) {
+        /* reported on the SUB/FUNCTION's own line, as the interpreter does */
+        if (vm->compiler->subfuns[idx].line) vm->current_line = vm->compiler->subfuns[idx].line;
+        bc_vm_error(vm, "Too many nested SUB/FUN");
+    }
 
     BCSubFun * sf = &vm->compiler->subfuns[idx];
 
@@ -2899,6 +2933,7 @@ op_call_sub: {
     cf->locals_top = vm->locals_top;
     cf->for_sp = vm->fsp;
     cf->saved_sp = vm->sp - nargs; /* SP after popping args */
+    cf->stmt_next = vm->stmt_next;
     cf->nlocals = sf->nlocals;
     cf->subfun_idx = idx;
     vm->csp++;
@@ -2963,8 +2998,11 @@ op_call_fun: {
     if (idx >= vm->compiler->subfun_count)
         bc_vm_error(vm, "Invalid FUNCTION index %d", idx);
 
-    if (vm->csp >= VM_MAX_CALL)
-        bc_vm_error(vm, "Call stack overflow");
+    if (vm->csp >= VM_MAX_CALL) {
+        /* reported on the SUB/FUNCTION's own line, as the interpreter does */
+        if (vm->compiler->subfuns[idx].line) vm->current_line = vm->compiler->subfuns[idx].line;
+        bc_vm_error(vm, "Too many nested SUB/FUN");
+    }
 
     BCSubFun * sf = &vm->compiler->subfuns[idx];
 
@@ -2975,9 +3013,11 @@ op_call_fun: {
     cf->locals_top = vm->locals_top;
     cf->for_sp = vm->fsp;
     cf->saved_sp = vm->sp - nargs; /* Where SP should be after popping args (return val goes here+1) */
+    cf->stmt_next = vm->stmt_next;
     cf->nlocals = sf->nlocals;
     cf->subfun_idx = idx;
     vm->csp++;
+    ExecDepth++; /* a FUNCTION body runs one deeper, as in the interpreter */
 
     int new_base = vm->locals_top;
     vm->frame_base = new_base;
@@ -3121,6 +3161,7 @@ op_ret_sub: {
     vm->fsp = cf->for_sp;
     vm->sp = cf->saved_sp;
     vm->pc = cf->return_pc;
+    vm->stmt_next = cf->stmt_next;
     DISPATCH();
 }
 
@@ -3134,12 +3175,14 @@ op_ret_fun: {
     uint8_t ret_type = vm->stack_types[vm->sp];
 
     vm->csp--;
+    ExecDepth--;
     BCCallFrame * cf = &vm->call_stack[vm->csp];
     vm->frame_base = cf->frame_base;
     vm->locals_top = cf->locals_top;
     vm->fsp = cf->for_sp;
     vm->sp = cf->saved_sp;
     vm->pc = cf->return_pc;
+    vm->stmt_next = cf->stmt_next;
 
     /* Push return value onto the caller's stack */
     vm->sp++;
@@ -4115,14 +4158,15 @@ op_math_atan2: {
 
 op_math_sqr: {
     MMFLOAT v = POP_F();
-    if (v < 0.0) bc_vm_error(vm, "SQR of negative number");
+    if (v < 0.0) bc_vm_error(vm, "Negative argument");
     PUSH_F(sqrt(v));
     DISPATCH();
 }
 
 op_math_log: {
     MMFLOAT v = POP_F();
-    if (v <= 0.0) bc_vm_error(vm, "LOG of non-positive number");
+    if (v == 0.0) bc_vm_error(vm, "Divide by zero");
+    if (v < 0.0) bc_vm_error(vm, "Negative argument");
     PUSH_F(log(v));
     DISPATCH();
 }
@@ -4312,7 +4356,7 @@ op_read_i: {
     else if (item->type == T_NBR)
         val = (int64_t)item->value.f;
     else
-        bc_vm_error(vm, "Type mismatch in READ (expected number, got string)");
+        bc_vm_read_not_number(vm, item);
     PUSH_I(val);
     DISPATCH();
 }
@@ -4329,7 +4373,7 @@ op_read_f: {
     else if (item->type == T_INT)
         val = (MMFLOAT)item->value.i;
     else
-        bc_vm_error(vm, "Type mismatch in READ (expected number, got string)");
+        bc_vm_read_not_number(vm, item);
     PUSH_F(val);
     DISPATCH();
 }
@@ -4382,7 +4426,7 @@ op_restore_data: {
 op_str_space: {
     /* SPACE$(n%) -> str$ of n spaces */
     int64_t n = POP_I();
-    if (n < 0 || n > MAXSTRLEN) bc_vm_error(vm, "SPACE$ count out of range");
+    if (n < 0 || n > MAXSTRLEN) bc_vm_error(vm, "%lld is invalid (valid is 0 to %d)", (long long)n, MAXSTRLEN);
     uint8_t * buf = STR_TEMP();
     memset(buf + 1, ' ', (int)n);
     buf[0] = (uint8_t)n;
@@ -4394,8 +4438,8 @@ op_str_string: {
     /* STRING$(n%, char%) -> str$ of n copies of char */
     int64_t ch = POP_I();
     int64_t n = POP_I();
-    if (n < 0 || n > MAXSTRLEN) bc_vm_error(vm, "STRING$ count out of range");
-    if (ch < 0 || ch > 255) bc_vm_error(vm, "STRING$ char out of range");
+    if (n < 0 || n > MAXSTRLEN) bc_vm_error(vm, "%lld is invalid (valid is 0 to %d)", (long long)n, MAXSTRLEN);
+    if (ch < 0 || ch > 255) bc_vm_error(vm, "Argument value: %lld", (long long)ch);
     uint8_t * buf = STR_TEMP();
     memset(buf + 1, (int)ch, (int)n);
     buf[0] = (uint8_t)n;
@@ -5015,13 +5059,13 @@ op_fast_loop: {
         }
         case ROP_IDIV_I: {
             uint8_t d = *rpc++, a = *rpc++, b = *rpc++;
-            if (regs[b] == 0) bc_vm_error(vm, "Division by zero");
+            if (regs[b] == 0) bc_vm_error(vm, "Divide by zero");
             regs[d] = regs[a] / regs[b];
             break;
         }
         case ROP_MOD_I: {
             uint8_t d = *rpc++, a = *rpc++, b = *rpc++;
-            if (regs[b] == 0) bc_vm_error(vm, "Division by zero");
+            if (regs[b] == 0) bc_vm_error(vm, "Divide by zero");
             regs[d] = regs[a] % regs[b];
             break;
         }
@@ -5059,7 +5103,7 @@ op_fast_loop: {
             double fa, fb, fr;
             memcpy(&fa, &regs[a], 8);
             memcpy(&fb, &regs[b], 8);
-            if (fb == 0.0) bc_vm_error(vm, "Division by zero");
+            if (fb == 0.0) bc_vm_error(vm, "Divide by zero");
             fr = fa / fb;
             memcpy(&regs[d], &fr, 8);
             break;
@@ -5286,7 +5330,7 @@ op_fast_loop: {
             BCArray * a = arr_ptrs[ai];
             int64_t idx = regs[ir] - g_OptionBase;
             if (idx < 0 || idx >= (int64_t)a->total_elements)
-                bc_vm_error(vm, "Array index out of bounds (%lld)", (long long)regs[ir]);
+                bc_vm_error(vm, "Index out of bounds");
             regs[d] = a->data[idx].i;
             break;
         }
@@ -5295,7 +5339,7 @@ op_fast_loop: {
             BCArray * a = arr_ptrs[ai];
             int64_t idx = regs[ir] - g_OptionBase;
             if (idx < 0 || idx >= (int64_t)a->total_elements)
-                bc_vm_error(vm, "Array index out of bounds (%lld)", (long long)regs[ir]);
+                bc_vm_error(vm, "Index out of bounds");
             a->data[idx].i = regs[vr];
             break;
         }
@@ -5304,7 +5348,7 @@ op_fast_loop: {
             BCArray * a = arr_ptrs[ai];
             int64_t idx = regs[ir] - g_OptionBase;
             if (idx < 0 || idx >= (int64_t)a->total_elements)
-                bc_vm_error(vm, "Array index out of bounds (%lld)", (long long)regs[ir]);
+                bc_vm_error(vm, "Index out of bounds");
             memcpy(&regs[d], &a->data[idx].f, 8);
             break;
         }
@@ -5313,7 +5357,7 @@ op_fast_loop: {
             BCArray * a = arr_ptrs[ai];
             int64_t idx = regs[ir] - g_OptionBase;
             if (idx < 0 || idx >= (int64_t)a->total_elements)
-                bc_vm_error(vm, "Array index out of bounds (%lld)", (long long)regs[ir]);
+                bc_vm_error(vm, "Index out of bounds");
             memcpy(&a->data[idx].f, &regs[vr], 8);
             break;
         }
@@ -5354,17 +5398,39 @@ op_line: {
     DISPATCH();
 }
 
+op_line_n: {
+    uint16_t lineno = READ_U16();
+    uint16_t next = READ_U16();
+    vm->current_line = lineno;
+    vm->stmt_next = next == BC_STMT_NO_NEXT ? NULL : vm->pc + next;
+    BC_COUNT_SKIP_STATEMENT();
+    DISPATCH();
+}
+
+op_stmt: {
+    uint16_t next = READ_U16();
+    vm->stmt_next = next == BC_STMT_NO_NEXT ? NULL : vm->pc + next;
+    BC_COUNT_SKIP_STATEMENT();
+    DISPATCH();
+}
+
+op_stmt_count:
+    BC_COUNT_SKIP_STATEMENT();
+    DISPATCH();
+
 op_checkint:
     CheckAbort();
     check_interrupt();
     DISPATCH();
 
 op_end:
+    ExecDepth = saved_exec_depth;
     memcpy(ErrNext, saved_err_next, sizeof(jmp_buf));
     return;
 
 op_halt:
     vm_output(vm, "STOP\r\n");
+    ExecDepth = saved_exec_depth;
     memcpy(ErrNext, saved_err_next, sizeof(jmp_buf));
     return;
 

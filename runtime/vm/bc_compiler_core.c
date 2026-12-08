@@ -222,6 +222,9 @@ void bc_compiler_init(BCCompiler * cs) {
     if (cs->subfun_locals_base) memset(cs->subfun_locals_base, 0, BC_MAX_SUBFUNS * sizeof(uint16_t));
     cs->fixup_count = 0;
     cs->linemap_count = 0;
+    cs->lines_end = 0;
+    cs->stmt_link = BC_NO_STMT_LINK;
+    cs->stmt_markers = 0;
     cs->labelmap_count = 0;
     cs->nest_depth = 0;
     cs->current_subfun = -1;

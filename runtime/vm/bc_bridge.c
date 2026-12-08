@@ -468,6 +468,17 @@ static void sync_mmbasic_to_vm(BCVMState * vm) {
     }
 }
 
+/* The storage behind a local slot: the slot itself, or the caller's cell
+ * when the slot is a by-reference parameter. */
+static BCValue * bridge_local_cell(BCVMState * vm, int slot, uint8_t ** type_out) {
+    if (vm->local_ref_val[slot]) {
+        if (type_out) *type_out = vm->local_ref_typ[slot];
+        return vm->local_ref_val[slot];
+    }
+    if (type_out) *type_out = &vm->local_types[slot];
+    return &vm->locals[slot];
+}
+
 /*
  * Sync VM locals -> MMBasic local variables (pre-bridge-call).
  * Returns the local scope level (for ClearVars cleanup).
@@ -529,13 +540,48 @@ static int sync_vm_locals_to_mmbasic(BCVMState * vm, int * local_map) {
         findvar(namebuf, action);
         local_map[slot] = g_VarIndex;
         struct s_vartbl * v = &g_vartbl[g_VarIndex];
+        BCValue * cell = bridge_local_cell(vm, slot, NULL);
+        if (vm->local_ref_val[slot]) {
+            /* A by-reference parameter becomes a pointer variable, as the
+             * interpreter binds one: writes go straight to the caller's
+             * storage, so nothing is copied back afterwards. A caller global
+             * is reached through its interpreter variable, which is what
+             * syncs back to the VM. */
+            int g = (int)(cell - vm->globals);
+            int vi = -1;
+            if (cell >= vm->globals && g < cs->slot_count && slot_to_vartbl[g] >= 0 &&
+                slot_vartbl_entry_matches(slot_to_vartbl[g], &cs->slots[g], 0))
+                vi = slot_to_vartbl[g];
+            if (meta->type == T_STR) {
+                if (v->val.s && !(v->type & T_PTR)) FreeMemorySafe((void **)&v->val.s);
+                if (vi >= 0) {
+                    v->val.s = g_vartbl[vi].val.s;
+                } else {
+                    if (!cell->s) {
+                        cell->s = BC_ALLOC(STRINGSIZE);
+                        if (!cell->s) error("Not enough memory");
+                        cell->s[0] = 0;
+                    }
+                    v->val.s = cell->s;
+                }
+                if (!v->val.s) {
+                    local_map[slot] = -1;
+                    continue;
+                }
+            } else {
+                v->val.s = (vi >= 0) ? (unsigned char *)&g_vartbl[vi].val : (unsigned char *)cell;
+            }
+            v->type |= T_PTR;
+            local_map[slot] = -1;
+            continue;
+        }
         if (meta->type == T_INT) {
-            v->val.i = vm->locals[slot].i;
+            v->val.i = cell->i;
         } else if (meta->type == T_NBR) {
-            v->val.f = vm->locals[slot].f;
-        } else if (meta->type == T_STR && vm->locals[slot].s) {
+            v->val.f = cell->f;
+        } else if (meta->type == T_STR && cell->s) {
             v->val.s = GetTempMemory(STRINGSIZE);
-            Mstrcpy(v->val.s, vm->locals[slot].s);
+            Mstrcpy(v->val.s, cell->s);
         }
     }
 
@@ -563,16 +609,21 @@ static void sync_mmbasic_locals_to_vm(BCVMState * vm, const int * local_map) {
         if (meta->is_array) continue;
 
         struct s_vartbl * v = &g_vartbl[local_map[slot]];
-        vm->local_types[slot] = meta->type;
+        uint8_t * type;
+        BCValue * cell = bridge_local_cell(vm, slot, &type);
+        *type = meta->type;
         if (meta->type == T_INT) {
-            vm->locals[slot].i = v->val.i;
+            cell->i = v->val.i;
         } else if (meta->type == T_NBR) {
-            vm->locals[slot].f = v->val.f;
+            cell->f = v->val.f;
         } else if (meta->type == T_STR && v->val.s) {
-            uint8_t * temp = &vm->str_temp[vm->str_temp_idx % 4][0];
-            vm->str_temp_idx++;
-            Mstrcpy(temp, v->val.s);
-            vm->locals[slot].s = temp;
+            /* The local owns its buffer and frees it when the frame ends, so
+             * the value is copied into it, never pointed at shared storage. */
+            if (!cell->s) {
+                cell->s = BC_ALLOC(STRINGSIZE);
+                if (!cell->s) error("Not enough memory");
+            }
+            Mstrcpy(cell->s, v->val.s);
         }
     }
 }
@@ -703,7 +754,6 @@ void bc_bridge_call_cmd(BCVMState * vm, const uint8_t * tok, uint16_t len) {
         ExecDepth = saved_exec_depth; // the error may have come from a SUB body's ExecuteProgram
         ClearTempMemory();
     }
-    if (OptionErrorSkip > 0) OptionErrorSkip--;
     memcpy(ErrNext, saved_err_next, sizeof(jmp_buf));
 
     /* Sync modified variables back to VM.
@@ -792,6 +842,33 @@ void bc_bridge_call_fun(BCVMState * vm, uint16_t fun_idx, const uint8_t * args, 
         ep[0] = 0;
     }
 
+    /* An error in the function under ON ERROR SKIP/IGNORE comes back here:
+     * put the interpreter's and the VM's state back, then hand the error on
+     * to the VM, which abandons the statement. */
+    jmp_buf saved_err_next;
+    memcpy(saved_err_next, ErrNext, sizeof(jmp_buf));
+    int saved_exec_depth = ExecDepth;
+    if (setjmp(ErrNext) != 0) {
+        memcpy(ErrNext, saved_err_next, sizeof(jmp_buf));
+        ExecDepth = saved_exec_depth;
+        sync_mmbasic_locals_to_vm(vm, local_map);
+        if (bridge_level) ClearVars(bridge_level, 1);
+        g_LocalIndex = saved_local_index;
+        {
+            int saved_explicit = OptionExplicit;
+            OptionExplicit = false;
+            sync_mmbasic_to_vm(vm);
+            OptionExplicit = saved_explicit;
+        }
+        bc_bridge_last_vm_line = 0;
+        targ = saved_targ;
+        ep = saved_ep;
+        fret = saved_fret;
+        iret = saved_iret;
+        sret = saved_sret;
+        longjmp(ErrNext, 1);
+    }
+
     targ = ret_type;
     tokentbl[fun_idx].fptr();
 
@@ -807,6 +884,7 @@ void bc_bridge_call_fun(BCVMState * vm, uint16_t fun_idx, const uint8_t * args, 
         if (ret_type == T_NBR && (targ & T_INT)) result_f = (MMFLOAT)iret;
         if (ret_type == T_INT && (targ & T_NBR)) result_i = FloatToInt64(fret);
     }
+    memcpy(ErrNext, saved_err_next, sizeof(jmp_buf));
 
     /* Sync modified variables back to VM.  See bc_bridge_call_cmd for why
      * the local frame must be dropped before sync_mmbasic_to_vm. */
@@ -930,6 +1008,9 @@ int bc_bridge_prepare_subfun(const char * source) {
      * program). Keep the whole program tokenised. */
     size_t src_len = strlen(source);
     size_t cap = src_len + 64;
+    /* An empty line tokenises to two bytes against its one-byte newline. */
+    for (const char * q = source; *q; q++)
+        if (*q == '\n' && (q == source || q[-1] == '\n')) cap++;
     unsigned char * buf = (unsigned char *)BC_ALLOC(cap);
     if (!buf) return -1;
     bc_bridge_release_subfun_buffer();
@@ -965,6 +1046,12 @@ int bc_bridge_prepare_subfun(const char * source) {
                 *pm++ = *tp++;
             }
             *pm++ = 0; /* element terminator */
+        } else {
+            /* An empty line stays a line, as in ProgMemory, so the n-th
+             * T_NEWLINE is source line n. */
+            if ((size_t)(pm - buf) >= cap - 4) goto buf_full;
+            *pm++ = T_NEWLINE;
+            *pm++ = 0;
         }
         line = eol ? eol + 1 : line + strlen(line);
     }

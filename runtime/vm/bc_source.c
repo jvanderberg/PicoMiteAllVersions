@@ -108,6 +108,8 @@ int bc_opt_level = 1;
 
 static uint8_t source_parse_expression(BCSourceFrontend * fe, BCCompiler * cs, const char ** pp);
 static void source_compile_statement(BCSourceFrontend * fe, BCCompiler * cs, const char * stmt);
+static void source_link_stmt(BCCompiler * cs);
+static void source_emit_line_marker(BCCompiler * cs, int line_no);
 static const char * source_find_keyword_outside_string(const char * p, const char * kw);
 static int source_compile_call_args(BCSourceFrontend * fe, BCCompiler * cs, const char ** pp,
                                     int require_parens, int sf_idx);
@@ -1816,6 +1818,27 @@ static uint8_t source_parse_primary(BCSourceFrontend * fe, BCCompiler * cs, cons
             source_emit_syscall_noaux(cs, BC_SYS_MM_VRES, 0);
             *pp = q;
             return T_INT;
+        }
+        /* The other MM.* names are what the tokeniser turns them into:
+         * ~(X), with X the name's index in overlaid_functions[]. */
+        for (int i = 0; i < MMEND; i++) {
+            q = p;
+            if (!source_keyword(&q, overlaid_functions[i])) continue;
+            int tok_idx = source_find_fun_token("~(");
+            if (tok_idx < 0) break;
+            char call[4] = {'(', (char)('A' + i), ')', 0};
+            uint8_t type = T_INT;
+            if (overlaid_functions[i][strlen(overlaid_functions[i]) - 1] == '$')
+                type = T_STR;
+            else if (i == MMVER || i == MMSUPPLY)
+                type = T_NBR;
+            source_emit_bridge_fun_args(cs,
+                                        type == T_STR   ? OP_BRIDGE_FUN_S
+                                        : type == T_NBR ? OP_BRIDGE_FUN_F
+                                                        : OP_BRIDGE_FUN_I,
+                                        tok_idx, call, call + 3);
+            *pp = q;
+            return type;
         }
     }
 
@@ -4435,6 +4458,7 @@ static void source_compile_data(BCCompiler * cs, const char ** pp) {
         }
 
         BCDataItem * item = &cs->data_pool[cs->data_count];
+        item->line = (uint16_t)cs->current_line;
         if (*p == '"') {
             p++;
             const char * start = p;
@@ -5226,6 +5250,7 @@ static void source_compile_sub(BCSourceFrontend * fe, BCCompiler * cs, const cha
 
     uint32_t skip_patch = source_emit_jmp_placeholder(cs, OP_JMP);
     cs->subfuns[sf_idx].entry_addr = cs->code_len;
+    cs->subfuns[sf_idx].line = (uint16_t)cs->current_line;
     cs->current_subfun = sf_idx;
     cs->local_count = 0;
 
@@ -5322,6 +5347,7 @@ static void source_compile_function(BCSourceFrontend * fe, BCCompiler * cs, cons
 
     uint32_t skip_patch = source_emit_jmp_placeholder(cs, OP_JMP);
     cs->subfuns[sf_idx].entry_addr = cs->code_len;
+    cs->subfuns[sf_idx].line = (uint16_t)cs->current_line;
     cs->current_subfun = sf_idx;
     cs->local_count = 0;
 
@@ -5719,7 +5745,13 @@ static int source_convert_fast_loop(BCCompiler * cs, uint32_t loop_start,
             case OP_STORE_S:
             case OP_INC_I:
             case OP_LINE:
+            case OP_STMT:
                 scan += 2;
+                break;
+            case OP_LINE_N:
+                scan += 4;
+                break;
+            case OP_STMT_COUNT:
                 break;
             case OP_LOAD_ARR_I:
             case OP_LOAD_ARR_F:
@@ -6237,13 +6269,19 @@ static int source_convert_fast_loop(BCCompiler * cs, uint32_t loop_start,
         }
 
         /* --- Housekeeping (skip or convert) --- */
-        case OP_LINE: {
+        case OP_LINE:
+        case OP_LINE_N: {
             uint16_t line;
             memcpy(&line, pc, 2);
-            pc += 2;
+            pc += op == OP_LINE_N ? 4 : 2;
             fc.last_line = line;
             break; /* skip — no micro-op needed */
         }
+        case OP_STMT:
+            pc += 2;
+            break;
+        case OP_STMT_COUNT:
+            break;
         case OP_CHECKINT:
             fc_emit(&fc, ROP_CHECKINT);
             break;
@@ -7224,9 +7262,9 @@ static void source_assemble_block(BCSourceFrontend * fe, BCCompiler * cs) {
 
     /* --- Emit OP_FAST_LOOP --- */
     cs->current_line = fe->asm_start_line;
+    source_link_stmt(cs);
     bc_add_linemap_entry(cs, (uint16_t)fe->asm_start_line, cs->code_len);
-    bc_emit_byte(cs, OP_LINE);
-    bc_emit_u16(cs, (uint16_t)fe->asm_start_line);
+    source_emit_line_marker(cs, fe->asm_start_line);
 
     uint32_t array_map_size = ctx->narrays * 3;
     uint32_t const_data_size = ctx->nconsts * 9;
@@ -8567,11 +8605,101 @@ static const char * source_find_keyword_outside_string(const char * p, const cha
     return NULL;
 }
 
-static void source_compile_statement_list(BCSourceFrontend * fe, BCCompiler * cs, const char * text) {
+/* Point the last statement marker's `next` at the code about to be emitted. */
+static void source_link_stmt(BCCompiler * cs) {
+    if (cs->stmt_link == BC_NO_STMT_LINK) return;
+    uint32_t dist = cs->code_len - (cs->stmt_link + 2);
+    if (dist >= BC_STMT_NO_NEXT) dist = BC_STMT_NO_NEXT;
+    cs->code[cs->stmt_link] = (uint8_t)(dist & 0xFF);
+    cs->code[cs->stmt_link + 1] = (uint8_t)(dist >> 8);
+    cs->stmt_link = BC_NO_STMT_LINK;
+}
+
+/* A line's marker: OP_LINE_N, linked to the next statement, when the
+ * program can set ON ERROR SKIP/IGNORE; OP_LINE otherwise. */
+static void source_emit_line_marker(BCCompiler * cs, int line_no) {
+    if (!cs->stmt_markers) {
+        bc_emit_byte(cs, OP_LINE);
+        bc_emit_u16(cs, (uint16_t)line_no);
+        return;
+    }
+    source_link_stmt(cs);
+    bc_emit_byte(cs, OP_LINE_N);
+    bc_emit_u16(cs, (uint16_t)line_no);
+    cs->stmt_link = cs->code_len;
+    bc_emit_u16(cs, BC_STMT_NO_NEXT);
+}
+
+/* Can the program set ON ERROR SKIP or IGNORE? It can if it says so, or if
+ * it runs EXECUTE (whose text may). Words in strings and comments don't count. */
+static int source_program_can_skip_errors(const char * src) {
+    char prev2[8] = "", prev[8] = "";
+    const char * p = src;
+    while (*p) {
+        if (*p == '"') {
+            p++;
+            while (*p && *p != '"' && *p != '\n') p++;
+            if (*p == '"') p++;
+            continue;
+        }
+        if (*p == '\'') {
+            while (*p && *p != '\n') p++;
+            continue;
+        }
+        if (isalpha((unsigned char)*p) || *p == '_') {
+            char word[8];
+            int n = 0, too_long = 0; /* a longer word is none of the keywords */
+            while (isnamechar((unsigned char)*p) || *p == '$' || *p == '%' || *p == '!') {
+                if (n < (int)sizeof(word) - 1)
+                    word[n++] = (char)toupper((unsigned char)*p);
+                else
+                    too_long = 1;
+                p++;
+            }
+            word[too_long ? 0 : n] = 0;
+            if (strcmp(word, "REM") == 0) {
+                while (*p && *p != '\n') p++;
+                continue;
+            }
+            if (strcmp(word, "EXECUTE") == 0) return 1;
+            if (strcmp(prev2, "ON") == 0 && strcmp(prev, "ERROR") == 0 &&
+                (strcmp(word, "SKIP") == 0 || strcmp(word, "IGNORE") == 0))
+                return 1;
+            strcpy(prev2, prev);
+            strcpy(prev, word);
+            continue;
+        }
+        if (*p == '\n' || *p == ':') prev2[0] = prev[0] = 0;
+        p++;
+    }
+    return 0;
+}
+
+/* OP_STMT: the start of a statement that follows a `:` */
+static void source_emit_stmt_marker(BCCompiler * cs) {
+    if (!cs->stmt_markers) return;
+    source_link_stmt(cs);
+    bc_emit_byte(cs, OP_STMT);
+    cs->stmt_link = cs->code_len;
+    bc_emit_u16(cs, BC_STMT_NO_NEXT);
+}
+
+/* A `:`-separated list of statements. The interpreter counts the first one
+ * as a statement of its own for ON ERROR SKIP when count_first is set (a
+ * single-line IF's THEN statement without an ELSE, and its ELSE statement). */
+static void source_compile_statement_list(BCSourceFrontend * fe, BCCompiler * cs, const char * text,
+                                          int count_first) {
     const char * p = text;
+    int first = 1;
     while (*p && !cs->has_error) {
         source_skip_space(&p);
         if (*p == '\0' || *p == '\'') break;
+        if (first) {
+            if (count_first && cs->stmt_markers && *p != ':') bc_emit_byte(cs, OP_STMT_COUNT);
+        } else if (*p != ':') {
+            source_emit_stmt_marker(cs);
+        }
+        first = 0;
 
         const char * start = p;
         const char * kw_probe = p;
@@ -8601,16 +8729,17 @@ static void source_compile_statement_list(BCSourceFrontend * fe, BCCompiler * cs
 /* Compile a single-line IF then/else clause. A clause consisting of a bare
  * line number is an implicit GOTO to that line (e.g. `IF c THEN 100`), matching
  * the interpreter's cmd_if behaviour. */
-static void source_compile_if_clause(BCSourceFrontend * fe, BCCompiler * cs, const char * clause) {
+static void source_compile_if_clause(BCSourceFrontend * fe, BCCompiler * cs, const char * clause,
+                                     int count_first) {
     const char * c = clause;
     source_skip_space(&c);
     if (isdigit((unsigned char)*c)) {
         char buf[STRINGSIZE + 1];
         snprintf(buf, sizeof(buf), "GOTO %s", c);
-        source_compile_statement_list(fe, cs, buf);
+        source_compile_statement_list(fe, cs, buf, count_first);
         return;
     }
-    source_compile_statement_list(fe, cs, clause);
+    source_compile_statement_list(fe, cs, clause, count_first);
 }
 
 static void source_compile_if(BCSourceFrontend * fe, BCCompiler * cs, const char ** pp) {
@@ -8680,7 +8809,7 @@ static void source_compile_if(BCSourceFrontend * fe, BCCompiler * cs, const char
     if (then_len > STRINGSIZE) then_len = STRINGSIZE;
     memcpy(then_stmt, then_start, then_len);
     then_stmt[then_len] = '\0';
-    source_compile_if_clause(fe, cs, then_stmt);
+    source_compile_if_clause(fe, cs, then_stmt, else_kw == NULL);
     if (cs->has_error) {
         *pp = then_start;
         return;
@@ -8689,7 +8818,7 @@ static void source_compile_if(BCSourceFrontend * fe, BCCompiler * cs, const char
     if (else_kw) {
         uint32_t end_patch = source_emit_jmp_placeholder(cs, OP_JMP);
         source_patch_jmp_here(cs, false_patch);
-        source_compile_if_clause(fe, cs, else_kw + 4);
+        source_compile_if_clause(fe, cs, else_kw + 4, 1);
         source_patch_jmp_here(cs, end_patch);
         *pp = else_kw + strlen(else_kw);
         return;
@@ -9920,22 +10049,27 @@ static void source_compile_line(BCSourceFrontend * fe, BCCompiler * cs, const ch
 
     int line_no = explicit_line > 0 ? explicit_line : fe->line_no;
     cs->current_line = line_no;
+    source_link_stmt(cs);
     bc_crash_checkpoint(BC_CK_LINE_LINEMAP, "line: add_linemap");
     bc_add_linemap_entry(cs, (uint16_t)line_no, cs->code_len);
-    bc_crash_checkpoint(BC_CK_LINE_EMIT_OP_LINE, "line: emit OP_LINE");
-    bc_emit_byte(cs, OP_LINE);
-    bc_emit_u16(cs, (uint16_t)line_no);
-    bc_crash_snapshot_cs(cs);
 
-    /* `name:` label definition at the start of the line. Register it
-     * pointing at the current code address (right after OP_LINE). */
+    /* `name:` label definition at the start of the line. It points at the
+     * line's marker, so a jump to it counts the statement as the
+     * interpreter does. */
     source_skip_space(&p);
     source_try_register_label(cs, &p);
 
+    bc_crash_checkpoint(BC_CK_LINE_EMIT_OP_LINE, "line: emit OP_LINE");
+    source_emit_line_marker(cs, line_no);
+    bc_crash_snapshot_cs(cs);
+
+    int first_stmt = 1;
     while (*p && !cs->has_error) {
         bc_crash_checkpoint(BC_CK_LINE_STMT_LOOP, "line: stmt loop");
         source_skip_space(&p);
         if (*p == '\0' || *p == '\'') break;
+        if (!first_stmt && *p != ':') source_emit_stmt_marker(cs);
+        first_stmt = 0;
 
         const char * start = p;
         const char * kw_probe = p;
@@ -10474,6 +10608,7 @@ static int bc_compile_source_body(BCCompiler * cs, const char * source, const ch
      * pass reaches either the TYPE block or the SUB body. */
     source_prescan_types(cs, source);
     source_predeclare_subfuns(cs, source);
+    cs->stmt_markers = (uint8_t)source_program_can_skip_errors(source);
     fe.uses_struct_file_io = source_program_uses_struct_file_io(source);
     fe.uses_struct_extract_insert = source_program_uses_struct_extract_insert(source);
     if (cs->has_error) {
@@ -10508,6 +10643,8 @@ static int bc_compile_source_body(BCCompiler * cs, const char * source, const ch
     }
 
     bc_crash_checkpoint(BC_CK_COMPILE_EMIT_END, "emit OP_END");
+    source_link_stmt(cs);
+    cs->lines_end = cs->code_len;
     source_emit_end(cs);
     bc_crash_checkpoint(BC_CK_COMPILE_FIXUPS, "resolve fixups");
     bc_resolve_fixups(cs);
