@@ -30,11 +30,13 @@
 #include "x11_display.h"
 
 /* True when MMBasic runs on one of the display's consoles (/dev/ttyN, a
- * glassterm's terminal, or $GLASS_VT) and /dev/glass is there. */
+ * glassterm's terminal, or $GLASS_VT), /dev/glass is there and can show
+ * 640x480 in 16 colours, and $DISPLAY is unset or that console's own. */
 bool glass_display_available(void);
 
 /* The port's callbacks: on_key (a keysym and XL_MOD_* as x11_display's) and
- * on_visibility (true when the display is taken, false when given back).
+ * on_visibility (true when the display is taken; it is kept until MMBasic
+ * exits, so false never comes).
  * on_close and on_resize are used as x11_display uses them. */
 void glass_display_configure(const x11_display_callbacks_t * cbs);
 

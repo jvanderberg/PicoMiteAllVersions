@@ -45,7 +45,8 @@ int linux_terminal_size(int * rows, int * cols) {
  * console back, stop the PWM and let the pins go via the async-signal-safe
  * path, then hand the signal on to the
  * previous handler (host_terminal.c restores the terminal and dies of it). */
-static const int fatal_signals[] = {SIGHUP, SIGTERM, SIGINT, SIGQUIT, SIGPIPE};
+static const int fatal_signals[] = {SIGHUP, SIGTERM, SIGINT, SIGQUIT, SIGPIPE,
+                                    SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT};
 static struct sigaction previous[sizeof fatal_signals / sizeof fatal_signals[0]];
 static volatile sig_atomic_t in_fatal = 0;
 

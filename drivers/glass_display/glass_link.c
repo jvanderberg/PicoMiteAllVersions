@@ -3,6 +3,8 @@
  * glass_link.h).
  */
 
+#include <signal.h>
+#include <stdlib.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -25,15 +27,43 @@ static uint32_t format_word(gl_format f) {
     return f == GL_320x240x8 ? GLASS_320x240x8 : GLASS_640x480x4;
 }
 
+/* $DISPLAY is unset, or is console vt's own display (:N, glassterm's,
+ * which a login there gets): anything else is somewhere the user asked
+ * to draw instead. */
+static bool display_is_console(int vt) {
+    const char * d = getenv("DISPLAY");
+    char * end;
+    long n;
+
+    if (d == NULL || *d == '\0') return true;
+    if (strncmp(d, "unix:", 5) == 0) d += 4;
+    if (*d != ':') return false;
+    n = strtol(d + 1, &end, 10);
+    return n == vt && end != d + 1 && (*end == '\0' || strcmp(end, ".0") == 0);
+}
+
 bool gl_available(void) {
-    return glass_vt_() > 0 && access("/dev/glass", R_OK | W_OK) == 0;
+    int vt = glass_vt_();
+    return vt > 0 && display_is_console(vt) && glass_probe(GLASS_640x480x4);
 }
 
 int gl_open(gl_format f) {
+    static const int ending[] = {SIGHUP, SIGTERM, SIGINT, SIGQUIT, SIGPIPE};
+    sigset_t block, was;
+    int rc = 0;
+
     if (opened) return 0;
-    if (glass_open_format(&g, format_word(f), GLASS_KEEP_SIGNALS) < 0) return -1;
-    opened = true;
-    return 0;
+    /* a signal that ends the program waits until `opened` says what to
+     * give back (gl_restore): mid-way, the console is half taken */
+    sigemptyset(&block);
+    for (size_t i = 0; i < sizeof ending / sizeof ending[0]; i++) sigaddset(&block, ending[i]);
+    sigprocmask(SIG_BLOCK, &block, &was);
+    if (glass_open_format(&g, format_word(f), GLASS_KEEP_SIGNALS) < 0)
+        rc = -1;
+    else
+        opened = true;
+    sigprocmask(SIG_SETMASK, &was, NULL);
+    return rc;
 }
 
 int gl_reformat(gl_format f) {

@@ -18,9 +18,10 @@
 #include "host_sim_server.h"
 #include "host_time.h"
 
-/* Host-port resync hook. Native returns the input unchanged; WASM
- * checks the wall clock and skips ahead if the deadline drifted
- * past >2 frames behind real time (GC pause, tab visibility flip).
+/* Host-port resync hook. Native and WASM both check the wall clock and
+ * skip ahead if the deadline drifted past >2 frames behind real time (a
+ * slow frame, the process stopped or swapped out; a GC pause, a tab
+ * visibility flip).
  * Impls in ports/{host_native,host_wasm}/host_fastgfx_resync.c. */
 extern uint64_t host_fastgfx_resync_after_sleep(uint64_t next_sync_us, uint64_t frame_us);
 

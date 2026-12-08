@@ -19,7 +19,8 @@ typedef enum {
     GL_320x240x8, /* 8-bit pixels, doubled to fill the screen */
 } gl_format;
 
-/* On one of the display's consoles, with /dev/glass there. */
+/* On one of the display's consoles, with /dev/glass there and able to
+ * show GL_640x480x4, and $DISPLAY unset or that console's own (:N). */
 bool gl_available(void);
 /* The display and the console taken, in format f. MMBasic's signal handlers
  * are left alone. 0, or -1 with the reason on stderr. */

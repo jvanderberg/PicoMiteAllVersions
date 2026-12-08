@@ -61,9 +61,9 @@
 #include <time.h>
 #include <unistd.h>
 
-#define GLASS_W         320
-#define GLASS_H         200
-#define GLASS_BYTES     (GLASS_W * GLASS_H)
+#define GLASS_W 320
+#define GLASS_H 200
+#define GLASS_BYTES (GLASS_W * GLASS_H)
 
 /* glass_open_format()'s formats: the area's format word, depth | 320 wide
  * << 8 | 240 high << 9 */
@@ -74,33 +74,33 @@
 #define GLASS_KEEP_SIGNALS 1
 
 /* the display area (rp2350-glass.h) */
-#define GLASS_MAP_      0x25940
-#define GLASS_MAGIC_    0x53414c47      /* "GLAS" */
-#define GLASS_VERSION_  4
-#define GLASS_VERSION_OFF_   0x004
-#define GLASS_SIZE_OFF_      0x008
-#define GLASS_FEATURES_OFF_  0x018
-#define GLASS_SHOWN_AT_OFF_  0x01c
-#define GLASS_OWNER_OFF_     0x020
+#define GLASS_MAP_ 0x25940
+#define GLASS_MAGIC_ 0x53414c47 /* "GLAS" */
+#define GLASS_VERSION_ 4
+#define GLASS_VERSION_OFF_ 0x004
+#define GLASS_SIZE_OFF_ 0x008
+#define GLASS_FEATURES_OFF_ 0x018
+#define GLASS_SHOWN_AT_OFF_ 0x01c
+#define GLASS_OWNER_OFF_ 0x020
 #define GLASS_FB_FORMAT_OFF_ 0x03c
-#define GLASS_SHOW_AT_OFF_   0x040
-#define GLASS_POINTER_OFF_   0x048
-#define GLASS_FB_            0x100
-#define GLASS_PALETTE_OFF_   0x0a0
-#define GLASS_PALETTE8_      0x25700
-#define GLASS_OWNER_FB_      2
-#define GLASS_FEATURE_FLIP_   (1u << 0)
+#define GLASS_SHOW_AT_OFF_ 0x040
+#define GLASS_POINTER_OFF_ 0x048
+#define GLASS_FB_ 0x100
+#define GLASS_PALETTE_OFF_ 0x0a0
+#define GLASS_PALETTE8_ 0x25700
+#define GLASS_OWNER_FB_ 2
+#define GLASS_FEATURE_FLIP_ (1u << 0)
 #define GLASS_FEATURE_DEPTH8_ (1u << 3)
-#define GLASS_FEATURE_TALL8_  (1u << 4)
-#define GLASS_CLAIM_    0x40044702      /* RP_GLASS_CLAIM, _IOW('G', 2, int) */
+#define GLASS_FEATURE_TALL8_ (1u << 4)
+#define GLASS_CLAIM_ 0x40044702 /* RP_GLASS_CLAIM, _IOW('G', 2, int) */
 
 /* linux/kd.h, linux/vt.h */
-#define GLASS_KDSETMODE_   0x4B3A
-#define GLASS_KDGKBMODE_   0x4B44
-#define GLASS_KDSKBMODE_   0x4B45
-#define GLASS_VT_SETMODE_  0x5602
+#define GLASS_KDSETMODE_ 0x4B3A
+#define GLASS_KDGKBMODE_ 0x4B44
+#define GLASS_KDSKBMODE_ 0x4B45
+#define GLASS_VT_SETMODE_ 0x5602
 #define GLASS_VT_GETSTATE_ 0x5603
-#define GLASS_VT_RELDISP_  0x5605
+#define GLASS_VT_RELDISP_ 0x5605
 #define GLASS_VT_ACTIVATE_ 0x5606
 
 struct glass_vtmode_ {
@@ -114,20 +114,20 @@ struct glass_vtstat_ {
 #define GLASS_INPUTS_ 8
 
 struct glass {
-    volatile uint32_t *area;
+    volatile uint32_t * area;
     int fd, tty, vt, kbmode;
-    int glassterm;              /* the console's glassterm's pid, or 0 */
-    int active;                 /* the console on view, the display ours */
-    int back;                   /* the framebuffer drawn in, 0 or 1 */
-    uint8_t *away;              /* the picture while the display isn't ours */
-    uint32_t pal[128];          /* the palette as the area has it */
+    int glassterm;     /* the console's glassterm's pid, or 0 */
+    int active;        /* the console on view, the display ours */
+    int back;          /* the framebuffer drawn in, 0 or 1 */
+    uint8_t * away;    /* the picture while the display isn't ours */
+    uint32_t pal[128]; /* the palette as the area has it */
     int in[GLASS_INPUTS_], nin;
-    int alt;                    /* the Alt keys held (bits 0, 1) */
-    int pal_new;                /* pal changed: for the next glass_present */
-    uint32_t format;            /* the area's format word (GLASS_320x200x8...) */
-    int width, height, stride;  /* the framebuffer's pixels, and a row's bytes */
-    int bytes;                  /* a framebuffer's */
-    int flips;                  /* two framebuffers, flipped between */
+    int alt;                   /* the Alt keys held (bits 0, 1) */
+    int pal_new;               /* pal changed: for the next glass_present */
+    uint32_t format;           /* the area's format word (GLASS_320x200x8...) */
+    int width, height, stride; /* the framebuffer's pixels, and a row's bytes */
+    int bytes;                 /* a framebuffer's */
+    int flips;                 /* two framebuffers, flipped between */
 };
 
 /* An input event (linux/input.h's, without its time). */
@@ -146,32 +146,27 @@ struct glass_event {
 #endif
 
 static volatile sig_atomic_t glass_release_, glass_acquire_;
-static struct glass *glass_open_;
+static struct glass * glass_open_;
 
-static inline uint32_t glass_rd_(struct glass *g, unsigned off)
-{
+static inline uint32_t glass_rd_(struct glass * g, unsigned off) {
     return g->area[off / 4];
 }
 
-static inline void glass_wr_(struct glass *g, unsigned off, uint32_t v)
-{
+static inline void glass_wr_(struct glass * g, unsigned off, uint32_t v) {
     g->area[off / 4] = v;
 }
 
-static inline uint8_t *glass_fb_(struct glass *g, int k)
-{
+static inline uint8_t * glass_fb_(struct glass * g, int k) {
     return (uint8_t *)g->area + GLASS_FB_ + k * g->bytes;
 }
 
-static inline void glass_sleep_ms_(int ms)
-{
-    struct timespec t = { 0, ms * 1000000L };
+static inline void glass_sleep_ms_(int ms) {
+    struct timespec t = {0, ms * 1000000L};
 
     nanosleep(&t, NULL);
 }
 
-static inline void glass_on_signal_(int sig)
-{
+static inline void glass_on_signal_(int sig) {
     if (sig == SIGUSR1)
         glass_release_ = 1;
     else
@@ -180,11 +175,10 @@ static inline void glass_on_signal_(int sig)
 
 /* The glassterm on console vt, if one runs there: its /run/glassterm.N
  * says "PID PTY on|off" (off once it has let go of the display). */
-static inline int glass_glassterm_(int vt, int *off)
-{
+static inline int glass_glassterm_(int vt, int * off) {
     char path[32], pts[64], state[8] = "";
     int pid = 0;
-    FILE *f;
+    FILE * f;
 
     snprintf(path, sizeof path, "/run/glassterm.%d", vt);
     f = fopen(path, "r");
@@ -200,8 +194,7 @@ static inline int glass_glassterm_(int vt, int *off)
 
 /* The console this program is on: $GLASS_VT, /dev/ttyN, or the one whose
  * glassterm has its terminal. 0 if none. */
-static inline int glass_vt_(void)
-{
+static inline int glass_vt_(void) {
     const char *e = getenv("GLASS_VT"), *tty = ttyname(0);
 
     if (e != NULL && atoi(e) > 0)
@@ -213,7 +206,7 @@ static inline int glass_vt_(void)
     for (int n = 1; n < 64; n++) {
         char path[32], pts[64];
         int pid;
-        FILE *f;
+        FILE * f;
 
         snprintf(path, sizeof path, "/run/glassterm.%d", n);
         f = fopen(path, "r");
@@ -230,8 +223,7 @@ static inline int glass_vt_(void)
 
 /* The palette, as pal has it, into the area: 256 colours for 8-bit
  * pixels, else 16. */
-static inline void glass_put_palette_(struct glass *g)
-{
+static inline void glass_put_palette_(struct glass * g) {
     int eight = (g->format & 0xff) == 8;
 
     for (int i = 0; i < (eight ? 128 : 8); i++)
@@ -240,8 +232,7 @@ static inline void glass_put_palette_(struct glass *g)
 
 /* The display ours: the format, the palette, the picture in each
  * framebuffer (the first shown), then the owner word. */
-static inline void glass_take_(struct glass *g)
-{
+static inline void glass_take_(struct glass * g) {
     glass_wr_(g, GLASS_FB_FORMAT_OFF_, g->format);
     glass_put_palette_(g);
     glass_wr_(g, GLASS_SHOW_AT_OFF_, 0);
@@ -254,19 +245,17 @@ static inline void glass_take_(struct glass *g)
     g->back = g->flips;
     g->active = 1;
     g->pal_new = 0;
-    g->alt = 0;                         /* held when we left, perhaps */
+    g->alt = 0; /* held when we left, perhaps */
 }
 
 /* Switched away from: the picture kept, the console let go. */
-static inline void glass_away_(struct glass *g)
-{
+static inline void glass_away_(struct glass * g) {
     memcpy(g->away, glass_fb_(g, g->back), g->bytes);
     g->active = 0;
 }
 
 /* Switches asked for since the last call, done. */
-static inline void glass_switches_(struct glass *g)
-{
+static inline void glass_switches_(struct glass * g) {
     if (glass_release_) {
         glass_release_ = 0;
         if (g->active)
@@ -275,7 +264,7 @@ static inline void glass_switches_(struct glass *g)
     }
     if (glass_acquire_) {
         glass_acquire_ = 0;
-        ioctl(g->tty, GLASS_VT_RELDISP_, 2);    /* VT_ACKACQ */
+        ioctl(g->tty, GLASS_VT_RELDISP_, 2); /* VT_ACKACQ */
         if (!g->active)
             glass_take_(g);
     }
@@ -284,8 +273,7 @@ static inline void glass_switches_(struct glass *g)
 /* Where to draw: g->height rows of g->stride bytes. With two framebuffers
  * it changes at each glass_present() (and holds the picture last
  * presented); with one it is what is shown. */
-static inline uint8_t *glass_canvas(struct glass *g)
-{
+static inline uint8_t * glass_canvas(struct glass * g) {
     return g->active ? glass_fb_(g, g->back) : g->away;
 }
 
@@ -297,8 +285,7 @@ static inline uint8_t *glass_canvas(struct glass *g)
  * canvas stays the same, not copied over a picture that may be on the
  * screen. Also where the console's switches are done.
  */
-static inline uint8_t *glass_present(struct glass *g)
-{
+static inline uint8_t * glass_present(struct glass * g) {
     if (g->active && !g->flips) {
         /* one framebuffer, drawn in as it is shown: only the palette */
         if (g->pal_new) {
@@ -331,12 +318,11 @@ static inline uint8_t *glass_present(struct glass *g)
 /* The palette: r, g, b for each of the 256 colours (16 with 4-bit
  * pixels, whose palette this is the start of), 0-255 each. Shown with the
  * next glass_present's picture. */
-static inline void glass_palette(struct glass *g, const uint8_t *rgb)
-{
+static inline void glass_palette(struct glass * g, const uint8_t * rgb) {
     int n = (g->format & 0xff) == 8 ? 256 : 16;
 
     for (int i = 0; i < n; i++) {
-        const uint8_t *c = rgb + 3 * i;
+        const uint8_t * c = rgb + 3 * i;
         uint32_t v = (uint32_t)(c[0] >> 3) << 11 | (uint32_t)(c[1] >> 2) << 5 | c[2] >> 3;
 
         if (i & 1)
@@ -353,8 +339,7 @@ static inline void glass_palette(struct glass *g, const uint8_t *rgb)
  * Events while the display isn't ours (typed on another console) are
  * dropped. Alt-Fn shows console n, and isn't returned.
  */
-static inline int glass_event(struct glass *g, struct glass_event *ev)
-{
+static inline int glass_event(struct glass * g, struct glass_event * ev) {
     for (int i = 0; i < g->nin; i++) {
         unsigned char b[16];
 
@@ -387,13 +372,12 @@ static inline int glass_event(struct glass *g, struct glass_event *ev)
 
 /* The console back as it was, and to its glassterm, with calls safe in
  * a signal handler only. */
-static inline void glass_restore_(struct glass *g)
-{
+static inline void glass_restore_(struct glass * g) {
     struct glass_vtmode_ m;
 
     if (g == NULL || g->fd < 0)
         return;
-    memset(&m, 0, sizeof m);            /* VT_AUTO */
+    memset(&m, 0, sizeof m); /* VT_AUTO */
     ioctl(g->tty, GLASS_VT_SETMODE_, &m);
     ioctl(g->tty, GLASS_KDSKBMODE_, g->kbmode);
     ioctl(g->tty, GLASS_KDSETMODE_, 0); /* KD_TEXT: the console's text back */
@@ -413,8 +397,7 @@ static inline void glass_restore_(struct glass *g)
 
 /* The console back as it was, and to its glassterm. Idempotent; also
  * run at exit. */
-static inline void glass_close(struct glass *g)
-{
+static inline void glass_close(struct glass * g) {
     if (g == NULL)
         return;
     glass_restore_(g);
@@ -422,22 +405,19 @@ static inline void glass_close(struct glass *g)
     g->away = NULL;
 }
 
-static inline void glass_atexit_(void)
-{
+static inline void glass_atexit_(void) {
     glass_close(glass_open_);
 }
 
-static inline void glass_on_end_(int sig)
-{
+static inline void glass_on_end_(int sig) {
     (void)sig;
-    glass_restore_(glass_open_);        /* not exit(): it may be mid-malloc */
+    glass_restore_(glass_open_); /* not exit(): it may be mid-malloc */
     _exit(1);
 }
 
 /* g's format: its sizes (format, width, height, stride, bytes, flips).
  * 0, or -1 having said why. */
-static inline int glass_format_(struct glass *g, uint32_t format)
-{
+static inline int glass_format_(struct glass * g, uint32_t format) {
     switch (format) {
     case GLASS_320x200x8:
         g->width = 320, g->height = 200, g->flips = 1;
@@ -460,8 +440,7 @@ static inline int glass_format_(struct glass *g, uint32_t format)
 
 /* Whether the display (mapped) can show g's format: core 1's features
  * and the mode's size. 0, or -1 having said why. */
-static inline int glass_can_show_(struct glass *g)
-{
+static inline int glass_can_show_(struct glass * g) {
     uint32_t need = 0, size = glass_rd_(g, GLASS_SIZE_OFF_);
     unsigned min_h = g->height == 200 ? 400 : 480;
 
@@ -473,7 +452,8 @@ static inline int glass_can_show_(struct glass *g)
         need |= GLASS_FEATURE_TALL8_;
     if ((glass_rd_(g, GLASS_FEATURES_OFF_) & need) != need) {
         fprintf(stderr, "glass: the display's core 1 can't show %dx%d with %u-bit pixels"
-                " (an older boot stub)\n", g->width, g->height, (unsigned)(g->format & 0xff));
+                        " (an older boot stub)\n",
+                g->width, g->height, (unsigned)(g->format & 0xff));
         return -1;
     }
     if ((size & 0xffff) < 640 || (size >> 16) < min_h) {
@@ -487,10 +467,9 @@ static inline int glass_can_show_(struct glass *g)
 /* The display, held, in another format (glass_open_format's), the
  * picture black and the palette as it was. 0, or -1 having said why (it
  * is then as it was). */
-static inline int glass_reformat(struct glass *g, uint32_t format)
-{
+static inline int glass_reformat(struct glass * g, uint32_t format) {
     struct glass old = *g;
-    uint8_t *away;
+    uint8_t * away;
 
     if (glass_format_(g, format) < 0 || glass_can_show_(g) < 0 ||
         (away = calloc(1, g->bytes)) == NULL) {
@@ -500,21 +479,20 @@ static inline int glass_reformat(struct glass *g, uint32_t format)
     free(g->away);
     g->away = away;
     if (g->active)
-        glass_take_(g);                 /* core 1 takes the format at a frame's start */
+        glass_take_(g); /* core 1 takes the format at a frame's start */
     return 0;
 }
 
 /* The display and the console in format (GLASS_640x480x4...), the
  * picture black; flags GLASS_KEEP_SIGNALS or 0. 0, or -1 having said why
  * on stderr. */
-static inline int glass_open_format(struct glass *g, uint32_t format, int flags)
-{
+static inline int glass_open_format(struct glass * g, uint32_t format, int flags) {
     struct glass_vtmode_ m;
     struct glass_vtstat_ st;
     struct sigaction sa;
     char path[32];
-    DIR *dir;
-    struct dirent *de;
+    DIR * dir;
+    struct dirent * de;
     int off;
 
     memset(g, 0, sizeof *g);
@@ -547,7 +525,9 @@ static inline int glass_open_format(struct glass *g, uint32_t format, int flags)
     snprintf(path, sizeof path, "/dev/tty%d", g->vt);
     g->tty = open(path, O_RDWR | O_CLOEXEC);
     if (g->away == NULL || g->tty < 0) {
-        fprintf(stderr, "glass: %s: %s\n", path, strerror(errno));
+        fprintf(stderr, "glass: %s: %s\n", path, g->away == NULL ? "out of memory" : strerror(errno));
+        if (g->tty >= 0)
+            goto fail_tty;
         goto fail_map;
     }
     if (ioctl(g->tty, GLASS_KDGKBMODE_, &g->kbmode) < 0) {
@@ -571,7 +551,7 @@ static inline int glass_open_format(struct glass *g, uint32_t format, int flags)
     sigaction(SIGUSR1, &sa, NULL);
     sigaction(SIGUSR2, &sa, NULL);
     memset(&m, 0, sizeof m);
-    m.mode = 1;                         /* VT_PROCESS */
+    m.mode = 1; /* VT_PROCESS */
     m.relsig = SIGUSR1;
     m.acqsig = SIGUSR2;
     if (ioctl(g->tty, GLASS_VT_SETMODE_, &m) < 0) {
@@ -617,6 +597,7 @@ fail_tty:
     close(g->tty);
 fail_map:
     free(g->away);
+    g->away = NULL;
     munmap((void *)g->area, GLASS_MAP_);
 fail_fd:
     close(g->fd);
@@ -624,10 +605,32 @@ fail_fd:
     return -1;
 }
 
+/* Whether glass_open_format(format) could have the display: this program
+ * is on one of its consoles, and the display's core 1 and mode can show
+ * format. Takes nothing. 1, or 0 (having said why on stderr if the
+ * display can't show it). */
+static inline int glass_probe(uint32_t format) {
+    struct glass g;
+    int ok;
+
+    memset(&g, 0, sizeof g);
+    if (glass_format_(&g, format) < 0 || glass_vt_() <= 0)
+        return 0;
+    g.fd = open("/dev/glass", O_RDWR | O_CLOEXEC);
+    if (g.fd < 0)
+        return 0;
+    g.area = mmap(NULL, GLASS_MAP_, PROT_READ | PROT_WRITE, MAP_SHARED, g.fd, 0);
+    ok = g.area != MAP_FAILED && g.area[0] == GLASS_MAGIC_ &&
+         glass_rd_(&g, GLASS_VERSION_OFF_) == GLASS_VERSION_ && glass_can_show_(&g) == 0;
+    if (g.area != MAP_FAILED)
+        munmap((void *)g.area, GLASS_MAP_);
+    close(g.fd);
+    return ok;
+}
+
 /* The display and the console, 320x200 with 8-bit pixels in two
  * framebuffers, the picture black. 0, or -1 having said why on stderr. */
-static inline int glass_open(struct glass *g)
-{
+static inline int glass_open(struct glass * g) {
     return glass_open_format(g, GLASS_320x200x8, 0);
 }
 

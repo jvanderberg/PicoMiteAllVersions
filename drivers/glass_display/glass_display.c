@@ -242,10 +242,12 @@ static const struct {
     {55, "*", "*"},
     {57, " ", " "},
     {71, "789-456+1230.", "789-456+1230."}, /* the keypad */
+    {86, "\\", "|"},                        /* the ISO keyboard's extra key, as US keymaps have it */
     {98, "/", "/"},
 };
 
 static int shift_held, ctrl_held;
+static bool caps_on; /* Caps Lock: letters as with Shift */
 static bool was_active = true;
 
 /* The keysym key code gives, or 0. */
@@ -290,10 +292,13 @@ static int keysym_of(int code) {
     }
     if (code >= 59 && code <= 68) return XL_KEY_F1 + code - 59;
     for (size_t r = 0; r < sizeof typed / sizeof typed[0]; r++) {
-        const char * row = shift_held ? typed[r].shifted : typed[r].plain;
-        int n = (int)strlen(row);
-        if (code >= typed[r].first && code < typed[r].first + n)
-            return (unsigned char)row[code - typed[r].first];
+        int n = (int)strlen(typed[r].plain);
+        if (code >= typed[r].first && code < typed[r].first + n) {
+            int i = code - typed[r].first;
+            bool shifted = shift_held != 0;
+            if (caps_on && isalpha((unsigned char)typed[r].plain[i])) shifted = !shifted;
+            return (unsigned char)(shifted ? typed[r].shifted : typed[r].plain)[i];
+        }
     }
     return 0;
 }
@@ -315,6 +320,7 @@ static bool next_key(int * key, int * mods) {
         if (type != 1) continue; /* EV_KEY */
         if (code == 42 || code == 54) shift_held = value != 0;
         if (code == 29 || code == 97) ctrl_held = value != 0;
+        if (code == 58 && value == 1) caps_on = !caps_on;
         if (value == 0 || is_modifier(code)) continue;
         *key = keysym_of(code);
         if (*key == 0) continue;
@@ -430,7 +436,9 @@ static void read_from(const unsigned char * p, int x, int y, int w, int h, uint3
     int ix = x < 0 ? 0 : x, iy = y < 0 ? 0 : y;
     int ex = x + w > disp_width ? disp_width : x + w;
     int ey = y + h > disp_height ? disp_height : y + h;
-    for (int i = 0; i < w * h; i++) out[i] = held ? 0 : start_colour;
+    /* not held: the screen it will start as, in the colour it will have */
+    uint32_t blank = held ? 0 : rgb_of(index_of((int)start_colour));
+    for (int i = 0; i < w * h; i++) out[i] = blank;
     if (p == NULL || ix >= ex || iy >= ey) return;
     for (int r = iy; r < ey; r++)
         for (int c = ix; c < ex; c++) out[(r - y) * w + (c - x)] = rgb_of(get(p, c, r));
@@ -1042,5 +1050,5 @@ void glass_display_hold(bool (*should_stop)(void)) {
 }
 
 void glass_display_emergency_release(void) {
-    if (held) gl_restore();
+    gl_restore(); /* whatever gl_open finished taking */
 }

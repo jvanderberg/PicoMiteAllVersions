@@ -64,11 +64,14 @@ never does. Where they draw depends on where MMBasic runs:
 
 - On one of the board's HDMI consoles (a `/dev/ttyN` or a glassterm, or
   with `$GLASS_VT` set), straight into the HDMI display, with no X server
-  (`drivers/glass_display`).
-- Anywhere else, or with `--x11`, in an X window
+  (`drivers/glass_display`), when `$DISPLAY` is unset or is that
+  console's own display (`:N`, which a glassterm login gets).
+- Anywhere else, with `$DISPLAY` naming another display, with `--x11`, or
+  when the display can't show 640x480 in 16 colours (an older boot stub,
+  or a smaller mode: MMBasic says why at start), in an X window
   (`drivers/x11_display`): on `$DISPLAY`, for example a Mac's XQuartz or
-  crystalx over `ssh -Y`, or, on an HDMI console with no `DISPLAY`, on the
-  `crystalx` X server x11.h starts there, which stops when MMBasic does.
+  crystalx over `ssh -Y`, or on the console's `crystalx`, which x11.h
+  (with no `DISPLAY`) or glassterm (`:N`) starts.
 
 `--x11` on the HDMI display is slower: crystalx draws on the same core as
 MMBasic, and the display is 16 colours either way.
@@ -134,6 +137,53 @@ When a program run as `mmbasic program.bas` ends with the screen taken,
 the picture stays until a key is pressed (on the display's keyboard, in
 the window, or in the terminal) or the window is closed. `QUIT` ends at
 once.
+
+## Pins
+
+Pins are numbered as on an RP2350B Pico board: `GP0` to `GP47`, or the
+physical pin numbers of the `pico_rp2350` layout.
+
+| What | How | Notes |
+|---|---|---|
+| `SETPIN n, DIN` / `DOUT`, `PIN(n)` | `/dev/gpiochip0`, the GPIO v2 uAPI | `DIN` takes `PULLUP` or `PULLDOWN` |
+| `SETPIN n, PWMxx`, `PWM` | `/sys/class/pwm/pwmchip0` | GP0 to GP39 |
+| `SETPIN n, ARAW`, `PIN(n)` | IIO device `rp2350-adc` | GP40 to GP47 (channels 0 to 7), 0 to 4095 |
+
+- Pins that core 1 uses (GP0, GP8 to GP11, GP23 to GP25 and GP29) show as
+  `RSVD` and can't be set.
+- A pin a kernel driver holds, for example I2C, SPI or the SD card on some
+  boards, gives "Pin in use". The check is made at `RUN`, `NEW` and start-up.
+- The other `SETPIN` modes (`AIN`, `OC`, `INTH` and the rest) give
+  "Unsupported SETPIN mode", as on the other desktop ports.
+- When MMBasic exits, it stops the PWM and gives every pin back as an input
+  with no pull. This also happens if it's killed, or the ssh session hangs
+  up.
+
+The device names are set in `port_config.h`.
+
+## Audio
+
+Audio goes to `/dev/sound`, the board's core-1 I2S synthesizer and mixer
+(32 kHz 16-bit stereo on PIO2 + DMA). `/dev/sound` is opened lazily on the
+first sound-producing `PLAY` command (`PLAY VOLUME` and `PLAY PAUSE` do not
+open it) and closed when playback finishes (tone end, file end, last slot
+turned off), on `PLAY STOP` / `PLAY CLOSE`, or on exit (including fatal
+signals).
+
+- `PLAY TONE` — stereo sine tones (clamped at 15,999 Hz for the 32 kHz
+  synth), finite or indefinite, pause/resume, phase-continuous frequency
+  updates, and completion interrupts.
+- `PLAY SOUND` and `PLAY NOTE` — four independent stereo slots mapped to
+  core 1's eight voices (`S`, `Q`, `T`, `W`, `P`, `N`) plus custom
+  wavetables (`U` via `PLAY LOAD SOUND`, where frequency updates reload
+  and restart the looped sample).
+- `PLAY WAV`, `PLAY MP3`, `PLAY FLAC`, and `PLAY MODFILE` — decoded in
+  MMBasic and streamed through `/dev/sound`'s resampling PCM ring buffer
+  (up to 65,535 Hz input sample rate; MOD files are capped at 1 MB for
+  ATRANS memory; requires matching boot firmware and kernel with PCM
+  streaming support).
+- `PLAY VOLUME left, right` — scales MMBasic's voices and streams without
+  overwriting the board's master mixer volume.
 
 If I2S is not enabled in the board's boot setup (no `/dev/sound`) or another
 process holds `/dev/sound`, `PLAY TONE` and `PLAY SOUND` degrade silently
