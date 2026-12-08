@@ -275,6 +275,7 @@ void bc_compiler_init(BCCompiler * cs) {
     cs->run_targets = 0;
     cs->labelmap_count = 0;
     cs->nest_depth = 0;
+    cs->sub_first_label = UINT32_MAX;
     cs->current_subfun = -1;
     cs->current_line = 0;
     cs->local_count = 0;
@@ -388,6 +389,7 @@ uint16_t bc_find_slot(BCCompiler * cs, const char * name, int name_len) {
     for (uint16_t i = 0; i < cs->slot_count; i++) {
         if ((int)strlen(cs->slots[i].name) == name_len &&
             strncasecmp(cs->slots[i].name, name, name_len) == 0) {
+            if (cs->current_subfun >= 0) cs->slots[i].sub_use = cs->code_len + 1; // (see bc_add_local)
             return i;
         }
     }
@@ -409,6 +411,7 @@ uint16_t bc_add_slot(BCCompiler * cs, const char * name, int name_len, uint8_t t
     cs->slots[idx].ndims = 0;
     memset(cs->slots[idx].dims, 0, sizeof(cs->slots[idx].dims));
     cs->slots[idx].struct_idx = -1;
+    cs->slots[idx].sub_use = cs->current_subfun >= 0 ? cs->code_len + 1 : 0;
     return idx;
 }
 
@@ -433,7 +436,31 @@ int bc_find_local(BCCompiler * cs, const char * name, int name_len) {
     return -1;
 }
 
+/* A LOCAL or STATIC named like a global that this SUB has already used: the
+ * interpreter finds the local from the moment it is made, so a use before it
+ * that runs again afterwards (in a loop open here, or after a label or
+ * numbered line, which a GOTO can reach) reads the local. The compiled use
+ * keeps the global, so such a SUB cannot be compiled. */
+static int bc_local_hides_used_global(BCCompiler * cs, const char * name, int name_len) {
+    if (cs->current_subfun < 0) return 0;
+    uint32_t entry = cs->subfuns[cs->current_subfun].entry_addr;
+    for (uint16_t i = 0; i < cs->slot_count; i++) {
+        if ((int)strlen(cs->slots[i].name) != name_len || strncasecmp(cs->slots[i].name, name, name_len) != 0) continue;
+        if (cs->slots[i].sub_use == 0 || cs->slots[i].sub_use - 1 < entry) return 0; // not used in this SUB
+        uint32_t again = cs->sub_first_label;
+        for (int d = 0; d < cs->nest_depth; d++)
+            if ((cs->nest_stack[d].type == NEST_FOR || cs->nest_stack[d].type == NEST_DO) && cs->nest_stack[d].addr1 < again)
+                again = cs->nest_stack[d].addr1;
+        return cs->slots[i].sub_use - 1 >= again;
+    }
+    return 0;
+}
+
 int bc_add_local(BCCompiler * cs, const char * name, int name_len, uint8_t type, int is_array) {
+    if (bc_local_hides_used_global(cs, name, name_len)) {
+        bc_set_error(cs, "LOCAL %.*s hides used global", name_len, name);
+        return -1;
+    }
     if (cs->local_count >= BC_MAX_LOCALS) {
         bc_set_error(cs, "Too many local variables (max %d)", BC_MAX_LOCALS);
         return -1;
@@ -520,6 +547,7 @@ int bc_find_subfun(BCCompiler * cs, const char * name, int name_len) {
 /* ------------------------------------------------------------------ */
 
 int bc_add_linemap_entry(BCCompiler * cs, uint16_t lineno, uint32_t offset, int numbered) {
+    if (numbered && cs->current_subfun >= 0 && offset < cs->sub_first_label) cs->sub_first_label = offset; // a GOTO target
     if (cs->linemap_count >= BC_MAX_LINEMAP) {
         bc_set_error(cs, "Too many line map entries (max %d)", BC_MAX_LINEMAP);
         return -1;

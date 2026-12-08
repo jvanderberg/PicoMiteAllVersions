@@ -164,7 +164,7 @@ extern "C" {
 
 // more static memory allocations (less important)
 #define MAXFORLOOPS 20      // each entry uses 17 bytes
-#define MAXDOLOOPS 20       // each entry uses 12 bytes
+#define MAXDOLOOPS 20       // each entry uses 32 bytes
 #define MAXGOSUB 50         // each entry uses 4 bytes
 #define MAX_MULTILINE_IF 20 // each entry uses 8 bytes
 #define MAXTEMPSTRINGS 64   // each entry takes up 4 bytes

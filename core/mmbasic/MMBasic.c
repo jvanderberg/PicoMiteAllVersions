@@ -3551,6 +3551,7 @@ void MIPS16 MMB_HOT_FUNC (*findvar)(unsigned char * p, int action) {
         g_hashlist[g_hashlistpointer++].hash = ifree;
         g_localtop = ifree + 1; // (the stack's next slot)
         VREC(ifree)->level = g_LocalIndex;
+        if (g_doindex) DoFastForgetGlobals(g_LocalIndex); // it may hide a global a DO condition read
     } else
         VREC(ifree)->level = 0;
     //    cleardims(&VREC(ifree)->dims[0]);

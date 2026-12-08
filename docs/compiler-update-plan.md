@@ -298,6 +298,11 @@ Progress:
   - Test `t340`.
   - Host, two interleaved A/B runs: solar_eclipse 552–556 → 565–568 ms interpreted (+2.3%, the record's extra pointer); julia 136.6 → 131.0 ms on the VM; everything else within noise.
   - A command that keeps a pointer to its variable past the statement refuses a LOCAL ("Must be a global variable", `RequireGlobal`): IR, KEYPAD (both forms, the map and the variable), PLAY LOAD SOUND, PLAY ARRAY, PLAY STREAM, PIO DMA RX and TX, ADC RUN, ADC START with an interrupt, MATH PID INIT and WEB TCP CLIENT STREAM. A parameter or STATIC pointing at a global's data passes. PLAY ARRAY checks everything before it changes the arrays or positions of a sound already playing. WEB TCP CLIENT REQUEST is synchronous on every port here, so it needs no change. GUI LISTBOX is not in this tree. Test `t341`.
+- [x] **4.8 DO-loop fast path.** A DO or LOOP WHILE/UNTIL condition of the form `var OP number` or `number OP var` (a numeric scalar, one of `< > <= >= = <>`) is resolved once to a pointer at the variable's value (`DoFastCompile`/`DoFastTest`, `Commands.c`): a DO condition when the DO starts, a LOOP condition at its first LOOP, so errors come where they did. The number is read by the evaluator and the compare is the evaluator's. ERASE turns the fast path off for its variable, and a LOCAL made at the loop's level turns it off for conditions on a global, since the local may hide it. LOOP still checks for extra text.
+  - The evaluator's integer compare took the difference, which overflows for values far apart (`-2^62 < 2^62` was false). It compares by sign now, as the VM does.
+  - The VM resolves a name where it is compiled, so a use of a global before a LOCAL of that name, which runs again after the LOCAL (in a loop open at the LOCAL, or after a label or numbered line in the SUB), read the global where the interpreter reads the local. The compiler refuses such a SUB ("LOCAL x hides used global"), so OPTION COMPILE runs the program interpreted.
+  - Tests `t342`, `t343`, `tests/unsupported/u001`.
+  - Host interpreter, three interleaved A/B runs: `DO WHILE i% < 300000` 167–171 → 147–152 ms, `LOOP UNTIL f >= 300000` 171–184 → 153–156 ms.
 
 ## Phase 5 — VM bridge state and interrupts
 

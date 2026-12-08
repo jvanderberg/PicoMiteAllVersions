@@ -5572,6 +5572,7 @@ static void source_compile_sub(BCSourceFrontend * fe, BCCompiler * cs, const cha
     cs->subfuns[sf_idx].entry_addr = cs->code_len;
     cs->subfuns[sf_idx].line = (uint16_t)cs->current_line;
     cs->current_subfun = sf_idx;
+    cs->sub_first_label = UINT32_MAX;
     cs->local_count = 0;
 
     cs->subfuns[sf_idx].nparams = (uint8_t)source_parse_params(cs, &p, sf_idx);
@@ -5669,6 +5670,7 @@ static void source_compile_function(BCSourceFrontend * fe, BCCompiler * cs, cons
     cs->subfuns[sf_idx].entry_addr = cs->code_len;
     cs->subfuns[sf_idx].line = (uint16_t)cs->current_line;
     cs->current_subfun = sf_idx;
+    cs->sub_first_label = UINT32_MAX;
     cs->local_count = 0;
 
     bc_add_local(cs, name_start, has_suffix ? name_len : sf_name_len, ret_type, 0);
@@ -9148,6 +9150,7 @@ static int source_try_register_label(BCCompiler * cs, const char ** pp) {
     } else {
         bc_add_labelmap_entry(cs, buf, cs->code_len);
     }
+    if (cs->current_subfun >= 0 && cs->code_len < cs->sub_first_label) cs->sub_first_label = cs->code_len; // a GOTO target
     *pp = cs_q + 1;
     return 1;
 }

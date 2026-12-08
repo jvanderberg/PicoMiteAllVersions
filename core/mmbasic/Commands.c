@@ -1339,6 +1339,7 @@ void MIPS16 cmd_erase(void) {
             if (k == MAXVARS) k = MAXLOCALVARS;
             VarRecordRelease(j, VREC(k)->type != T_NOTYPE); // blocked if a probe may have passed it
             g_Globalvarcnt--;
+            DoFastForget(j); // a DO condition that read this variable must evaluate again
             break;
         }
         if (j == MAXVARS) error("Cannot find $", p);
@@ -2332,6 +2333,172 @@ breakout:
     }
 }
 
+/* DO fast path. A WHILE/UNTIL condition of the form "var OP number" or
+   "number OP var" (var a numeric scalar, OP one of < > <= >= = <>) is
+   resolved once to a pointer at the variable's value, so each LOOP compares
+   directly instead of running the expression evaluator. The compare repeats
+   the evaluator's (compare() in Operators.c): as integers only when both
+   sides are integers, otherwise in float, by the sign of the difference. The
+   number is read by the evaluator itself, so its value and type are what the
+   normal path gets. A DO WHILE condition is compiled when the DO starts and a
+   LOOP WHILE one at its first LOOP, where the evaluator would first read it,
+   so an error is reported where it always was. The pointer stays valid while
+   the DO entry exists: a local cannot go before its frame (which also drops
+   the entry), ERASE calls DoFastForget, and a LOCAL made at the loop's level
+   calls DoFastForgetGlobals, as it may hide the global the condition read. */
+#define DOFAST_LT 1
+#define DOFAST_GT 2
+#define DOFAST_LTE 3
+#define DOFAST_GTE 4
+#define DOFAST_EQ 5
+#define DOFAST_NE 6
+#define DOFAST_VARINT 1   // the variable is an integer
+#define DOFAST_INTCMP 2   // both sides are integers: compare as integers
+#define DOFAST_LITFIRST 4 // "number OP var"
+
+// a scalar name the fast path can take: no structure member, string, array or call
+static unsigned char * DoFastSkipName(unsigned char * p) {
+    if (!isnamestart(*p)) return NULL;
+    while (isnamechar(*p)) {
+        if (*p == '.') return NULL;
+        p++;
+    }
+    if (*p == '$') return NULL;
+    if (*p == '%' || *p == '!') p++;
+    unsigned char * q = p;
+    skipspace(q);
+    if (*q == '(') return NULL;
+    return p;
+}
+
+// a numeric literal: the characters getvalue() takes as a number
+static unsigned char * DoFastSkipNumber(unsigned char * p) {
+    if (*p == '&') {
+        int c = toupper(p[1]);
+        if (c != 'H' && c != 'O' && c != 'B') return NULL;
+        p += 2;
+        if (!isxdigit(*p)) return NULL;
+        while (isxdigit(*p)) p++;
+        return p;
+    }
+    if (!((*p >= '0' && *p <= '9') || *p == '.')) return NULL;
+    while ((*p >= '0' && *p <= '9') || *p == '.' || *p == '+' || *p == '-' || *p == 'E' || *p == 'e') p++;
+    return p;
+}
+
+static int DoFastOp(unsigned char c) {
+    if (c < C_BASETOKEN || !(tokentype(c) & T_OPER)) return 0;
+    void (*fp)(void) = tokenfunction(c);
+    if (fp == op_lt) return DOFAST_LT;
+    if (fp == op_gt) return DOFAST_GT;
+    if (fp == op_lte) return DOFAST_LTE;
+    if (fp == op_gte) return DOFAST_GTE;
+    if (fp == op_equal) return DOFAST_EQ;
+    if (fp == op_ne) return DOFAST_NE;
+    return 0;
+}
+
+// compile the condition at p for the DO entry ds; leaves fast_state ON or OFF
+static void MIPS16 DoFastCompile(unsigned char * p, struct s_dostack * ds, int until) {
+    unsigned char *name, *lit, *litend, *q;
+    int op, flags = 0;
+    ds->fast_state = DOFAST_OFF;
+    skipspace(p);
+    if (isnamestart(*p)) { // var OP number
+        name = p;
+        if ((q = DoFastSkipName(p)) == NULL) return;
+        skipspace(q);
+        if ((op = DoFastOp(*q)) == 0) return;
+        q++;
+        skipspace(q);
+        lit = q;
+        if ((litend = DoFastSkipNumber(q)) == NULL) return;
+        q = litend;
+    } else { // number OP var
+        lit = p;
+        if ((litend = DoFastSkipNumber(p)) == NULL) return;
+        q = litend;
+        skipspace(q);
+        if ((op = DoFastOp(*q)) == 0) return;
+        q++;
+        skipspace(q);
+        name = q;
+        if ((q = DoFastSkipName(q)) == NULL) return;
+        flags |= DOFAST_LITFIRST;
+    }
+    skipspace(q);
+    if (!(*q == 0 || *q == '\'')) return; // more to the condition than that
+    unsigned char buf[40];
+    int n = litend - lit;
+    if (n >= (int)sizeof(buf)) return;
+    memcpy(buf, lit, n);
+    buf[n] = 0;
+    MMFLOAT f = 0;
+    int64_t i64 = 0;
+    unsigned char * s;
+    int t = T_NOTYPE;
+    evaluate(buf, &f, &i64, &s, &t, false); // the number, read exactly as the evaluator reads it
+    void * var = findvar(name, V_NOFIND_NULL);
+    if (var == NULL) return; // not made yet: the normal path does that
+    int vt = VREC(g_VarIndex)->type;
+    if (g_StructMemberType || (vt & T_STRUCT)) return;
+    if ((vt & (T_STR | T_CONST)) || !(vt & (T_INT | T_NBR)) || VREC(g_VarIndex)->dims[0] != 0) return;
+    if (vt & T_INT) flags |= DOFAST_VARINT;
+    if ((vt & T_INT) && (t & T_INT)) {
+        flags |= DOFAST_INTCMP;
+        ds->fast_limit.i = i64;
+    } else
+        ds->fast_limit.f = (t & T_INT) ? (MMFLOAT)i64 : f;
+    ds->fast_var = var;
+    ds->fast_varindex = g_VarIndex;
+    ds->fast_op = op;
+    ds->fast_until = until;
+    ds->fast_flags = flags;
+    ds->fast_state = DOFAST_ON;
+}
+
+// the condition's value (before any UNTIL), as the evaluator computes it
+static inline int __attribute__((always_inline)) DoFastTest(struct s_dostack * ds) {
+    int64_t r;
+    if (ds->fast_flags & DOFAST_INTCMP) {
+        int64_t v = *(int64_t *)ds->fast_var, l = ds->fast_limit.i;
+        r = (ds->fast_flags & DOFAST_LITFIRST) ? (l > v) - (l < v) : (v > l) - (v < l);
+    } else {
+        MMFLOAT v = (ds->fast_flags & DOFAST_VARINT) ? (MMFLOAT) * (int64_t *)ds->fast_var : *(MMFLOAT *)ds->fast_var;
+        MMFLOAT d = (ds->fast_flags & DOFAST_LITFIRST) ? ds->fast_limit.f - v : v - ds->fast_limit.f;
+        r = (d > 0) ? 1 : (d < 0) ? -1
+                                  : 0;
+    }
+    switch (ds->fast_op) {
+    case DOFAST_LT:
+        return r < 0;
+    case DOFAST_GT:
+        return r > 0;
+    case DOFAST_LTE:
+        return r <= 0;
+    case DOFAST_GTE:
+        return r >= 0;
+    case DOFAST_EQ:
+        return r == 0;
+    default:
+        return r != 0;
+    }
+}
+
+// ERASE or REDIM freed the global in this slot: DO conditions using it evaluate normally
+void DoFastForget(int slot) {
+    for (int i = 0; i < g_doindex; i++)
+        if (g_dostack[i].fast_state == DOFAST_ON && g_dostack[i].fast_varindex == slot) g_dostack[i].fast_state = DOFAST_OFF;
+}
+
+// a LOCAL was made at level: it may hide a global that a DO condition at
+// that level read, so those conditions evaluate normally
+void DoFastForgetGlobals(int level) {
+    for (int i = g_doindex - 1; i >= 0 && g_dostack[i].level >= level; i--)
+        if (g_dostack[i].fast_state == DOFAST_ON && g_dostack[i].level == level && g_dostack[i].fast_varindex >= MAXLOCALVARS)
+            g_dostack[i].fast_state = DOFAST_OFF;
+}
+
 void MIPS16 MMB_DISPATCH_FUNC(cmd_do)(void) {
     int i, doUntil = 0;
     unsigned char *p, *tp, *evalp;
@@ -2350,11 +2517,7 @@ void MIPS16 MMB_DISPATCH_FUNC(cmd_do)(void) {
     for (i = 0; i < g_doindex; i++) {
         if (g_dostack[i].doptr == nextstmt && g_dostack[i].level == g_LocalIndex) {
             while (i < g_doindex - 1) {
-                g_dostack[i].evalptr = g_dostack[i + 1].evalptr;
-                g_dostack[i].loopptr = g_dostack[i + 1].loopptr;
-                g_dostack[i].doptr = g_dostack[i + 1].doptr;
-                g_dostack[i].level = g_dostack[i + 1].level;
-                g_dostack[i].untiltest = g_dostack[i + 1].untiltest;
+                g_dostack[i] = g_dostack[i + 1]; // every field, the fast path's too
                 i++;
             }
             g_doindex--;
@@ -2384,14 +2547,23 @@ void MIPS16 MMB_DISPATCH_FUNC(cmd_do)(void) {
         }
     }
 
+    // the LOOP statement's condition, if it has one
+    p += sizeof(CommandToken);
+    while (*p && *p < 0x80) p++;
     if (g_dostack[g_doindex].evalptr != NULL) {
         // if this is a DO WHILE ... LOOP statement
         // search the LOOP statement for a WHILE or UNTIL token (p is pointing to the matching LOOP statement)
-        p += sizeof(CommandToken);
-        while (*p && *p < 0x80) p++;
         if (*p == tokenWHILE) error("LOOP has a WHILE test");
         if (*p == tokenUNTIL) error("LOOP has an UNTIL test");
     }
+
+    // the fast path: a DO WHILE/UNTIL condition is compiled here, a LOOP
+    // WHILE/UNTIL one at the first LOOP (where the evaluator first reads it)
+    g_dostack[g_doindex].fast_state = DOFAST_UNTRIED;
+    if (evalp != NULL)
+        DoFastCompile(evalp, &g_dostack[g_doindex], doUntil);
+    else if (*p != tokenWHILE && *p != tokenUNTIL)
+        g_dostack[g_doindex].fast_state = DOFAST_OFF; // DO ... LOOP with no condition
 
     g_doindex++;
 
@@ -2416,6 +2588,17 @@ void MIPS16 MMB_HOT_FUNC(cmd_loop)(void) {
         skipspace(p);
         if (p == cmdline) {
             // found a match
+            struct s_dostack * ds = &g_dostack[i];
+            if (ds->fast_state == DOFAST_UNTRIED) { // a LOOP WHILE/UNTIL condition, read for the first time
+                ds->fast_state = DOFAST_OFF;
+                if (*cmdline == tokenWHILE || *cmdline == tokenUNTIL) DoFastCompile(cmdline + 1, ds, *cmdline == tokenUNTIL);
+            }
+            if (ds->fast_state == DOFAST_ON) {
+                tst = DoFastTest(ds);
+                if (ds->fast_until) tst = !tst;
+                if (ds->evalptr != NULL) checkend(cmdline); // make sure that there is nothing else
+                goto do_loop_branch;
+            }
             // first check if the DO statement had a WHILE component
             // if not find the WHILE statement here and evaluate it
             if (g_dostack[i].evalptr == NULL) { // if it was a DO without a WHILE
@@ -2435,6 +2618,7 @@ void MIPS16 MMB_HOT_FUNC(cmd_loop)(void) {
                 checkend(cmdline);                                                      // make sure that there is nothing else
             }
 
+        do_loop_branch:
             // test the expression value and reset the program pointer if we are still looping
             // otherwise remove this entry from the do stack
             if (tst)
@@ -4630,6 +4814,7 @@ static void * redim_erase_var(char * p, bool nofree) {
         if (k == MAXVARS) k = MAXLOCALVARS;
         VarRecordRelease(j, VREC(k)->type != T_NOTYPE); // blocked if a probe may have passed it
         g_Globalvarcnt--;
+        DoFastForget(j); // a DO condition that read this variable must evaluate again
         return addr;
     }
     error("Cannot find $", p);

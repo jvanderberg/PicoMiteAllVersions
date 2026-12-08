@@ -147,7 +147,7 @@ static inline int64_t(compare)(void) {
         else
             r = 0;
     } else if (targ & T_INT)
-        r = iarg1 - iarg2;
+        r = (iarg1 > iarg2) - (iarg1 < iarg2); // (a difference overflows when they are far apart)
     else
         r = Mstrcmp(sarg1, sarg2);
     targ = T_INT; // always return an float, even if the args are string

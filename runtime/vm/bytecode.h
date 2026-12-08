@@ -597,6 +597,7 @@ typedef struct {
     int64_t const_ival; /* integer value if is_const && type==T_INT */
     double const_fval;  /* float value if is_const && type==T_NBR */
     int16_t struct_idx; /* g_structtbl index if type == T_STRUCT, else -1 */
+    uint32_t sub_use;   /* 1 + the code offset of its latest use in a SUB or FUNCTION, 0 for none */
 } BCSlot;
 
 /*
@@ -820,6 +821,7 @@ typedef struct {
     /* Control flow nesting stack (allocated: BC_MAX_NEST entries) */
     BCNestEntry * nest_stack;
     int nest_depth;
+    uint32_t sub_first_label; /* the first label or numbered line in the current SUB, or UINT32_MAX */
 
     /* Current context */
     int current_subfun; /* -1 if not in SUB/FUNCTION */
