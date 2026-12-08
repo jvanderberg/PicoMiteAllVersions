@@ -38,6 +38,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
 
 #include "MMBasic_Includes.h"
 #include "Hardware_Includes.h"
+#include "hal/hal_stack.h"
 #include "port_config.h"
 #include "bc_alloc.h"
 #include "bc_compile_option.h" /* bc_run_forget_stopped */
@@ -889,14 +890,32 @@ void MIPS16 ClearSpecificTempMemory(void * addr) {
     }
 }
 
-// test the stack for overflow - this is a NULL function in the DOS version
-void MMB_HOT_FUNC(TestStackOverflow)(void) {
-    //    static uint32_t x=0xFFFFFFFF;
-    uint32_t y = __get_MSP();
-    //    if(y<x){
-    //        x=y;PIntH(x);PRet();
-    //    }
-    if (y < HEAPTOP) error("Stack overflow, expression too complex at depth %", g_LocalIndex);
+uintptr_t StackFloor = 0; // the lowest address the stack may reach (hal_stack_floor)
+uintptr_t StackWarn = 0;  // StackFloor + 1K: a stack below this is noted by StackNearLimit
+uintptr_t StackLow = 0;   // the lowest stack noted since the last prompt, 0 for none
+int StackLowDepth = 0;    // g_LocalIndex when it was noted
+void StackInit(void) {
+    StackFloor = hal_stack_floor();
+    StackWarn = StackFloor + 1024;
+    StackLow = 0;
+}
+/* The stack is in its last 1K above the floor: below the floor it has
+   overflowed, otherwise the lowest is kept for a warning at the prompt (a
+   check comes once per value or argument list, and the stack goes some
+   hundreds of bytes deeper between two of them). Out of line and cold: the
+   check itself is TestStackOverflow's one compare. */
+void __attribute__((noinline)) StackNearLimit(uintptr_t stack) {
+    if (stack < StackFloor) {
+        char s[24], f[24];
+        StackLow = 0;
+        IntToStr(s, (int64_t)stack, 16);
+        IntToStr(f, (int64_t)StackFloor, 16);
+        error("Stack overflow, at depth %, stack $, heap $", g_LocalIndex, s, f);
+    }
+    if (StackLow == 0 || stack < StackLow) {
+        StackLow = stack;
+        StackLowDepth = g_LocalIndex;
+    }
 }
 
 void MIPS64 MMB_HOT_FUNC(FreeMemory)(unsigned char * addr) {

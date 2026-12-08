@@ -85,7 +85,7 @@ BC_SRCS = runtime/vm/bc_alloc.c runtime/vm/bc_bridge.c runtime/vm/vm_host_fat.c 
           runtime/vm/bc_source.c runtime/vm/bc_compiler_core.c runtime/vm/bc_vm.c runtime/vm/bc_runtime.c runtime/vm/bc_debug.c runtime/vm/bc_disasm.c
 
 # Port-native sources (this directory).
-HOST_SRCS = host_runtime.c host_fastgfx.c host_fastgfx_resync.c host_fs_shims.c host_peripheral_stubs.c host_web.c \
+HOST_SRCS = host_runtime.c host_stack.c host_fastgfx.c host_fastgfx_resync.c host_fs_shims.c host_peripheral_stubs.c host_web.c \
             host_main.c host_terminal.c host_fs.c host_keyrepeat.c host_sim_audio.c host_sim_slowdown.c host_sim_emit_stub.c host_time.c host_fb.c host_keys.c \
             host_bc_runtime_noop.c \
             hal_flash_host.c hal_time_host.c hal_random_host.c hal_pin_host.c hal_pwm_host.c hal_storage_host.c \

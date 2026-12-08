@@ -35,6 +35,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
 #include <complex.h>
 #include "drivers/pio_rp2/pio_rp2.h"
 #include "hal/hal_adc.h"
+#include "hal/hal_stack.h"
 #include "hal/hal_cycle_counter.h"
 #include "hal/hal_flash.h"
 #include "hal/hal_time.h"
@@ -1646,6 +1647,11 @@ uint32_t __get_MSP(void) {
 
 uintptr_t mminfo_stack_pointer(void) {
     return __get_MSP();
+}
+
+/* The main stack sits above the C heap, which ends at HEAPTOP. */
+uintptr_t hal_stack_floor(void) {
+    return HEAPTOP;
 }
 
 /* Every MM.INFO key on this board is answered by the shared fun_info. */

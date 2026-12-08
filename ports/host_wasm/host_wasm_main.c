@@ -22,6 +22,7 @@
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
+#include <emscripten/stack.h>
 #else
 #define EMSCRIPTEN_KEEPALIVE
 #endif
@@ -29,6 +30,7 @@
 #include "MMBasic_Includes.h"
 #include "Hardware_Includes.h"
 #include "runtime/runtime.h"
+#include "hal/hal_stack.h"
 
 extern const uint8_t * flash_progmemory;
 /* Sized to mirror the device program-flash region: MAX_PROG_SIZE +
@@ -211,6 +213,12 @@ static void * wasm_runtime_thread(void * arg) {
     return NULL;
 }
 
+/* The interpreter's stack is the runtime thread's (wasm_boot gives it
+ * 1 MB); the floor leaves 8K for the library calls below the last check. */
+uintptr_t hal_stack_floor(void) {
+    return (uintptr_t)emscripten_stack_get_end() + 8 * 1024;
+}
+
 /*
  * Spawn the interpreter on a dedicated pthread and return immediately
  * so the worker's JS event loop stays responsive. The pthread owns
@@ -221,7 +229,14 @@ static void * wasm_runtime_thread(void * arg) {
 EMSCRIPTEN_KEEPALIVE
 void wasm_boot(void) {
     pthread_t tid;
-    if (pthread_create(&tid, NULL, wasm_runtime_thread, NULL) != 0) {
+    pthread_attr_t attr;
+    /* The interpreter recurses on this stack (hal_stack_floor checks it);
+       give it the room a native build has rather than the 64 KB default. */
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 1024 * 1024);
+    int rc = pthread_create(&tid, &attr, wasm_runtime_thread, NULL);
+    pthread_attr_destroy(&attr);
+    if (rc != 0) {
         /* pthread_create shouldn't fail with PTHREAD_POOL_SIZE=1,
          * but if it does we're dead in the water — log and bail. */
         fprintf(stderr, "pthread_create for wasm runtime failed\n");

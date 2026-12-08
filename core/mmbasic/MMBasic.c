@@ -543,6 +543,7 @@ void MIPS16 InitBasic(void) {
     TokenTableSize = (sizeof(tokentbl) / sizeof(struct s_tokentbl));
 
     ClearProgram(true);
+    StackInit(); // InitBasic runs on the interpreter's own thread or task
 
     // load the commonly used tokens
     // by looking them up once here performance is improved considerably

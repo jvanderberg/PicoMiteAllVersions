@@ -408,6 +408,28 @@ BINARY="$VM_BIN" run_repl_piped \
     "after 9" \
     "OPTION COMPILE ON\n${STOP_PROG}RUN\nx = 9\nCONTINUE\n" || true
 
+# The stack check: a recursion that runs the interpreter's stack down to its
+# floor stops with "Stack overflow" rather than overrunning it. The binary
+# runs with a 100 KB stack, interpreted (its own copy, so its options.ini
+# has OPTION COMPILE off: the VM's calls do not recurse on the C stack); the
+# call inside ten brackets makes every level deep, so the floor comes long
+# before the 50-call nesting limit.
+mkdir -p "$VM_DIR/stack"
+cp "$BINARY" "$VM_DIR/stack/mmbasic_test"
+STACK_BIN="$VM_DIR/stack/small_stack.sh"
+printf '#!/bin/bash\nulimit -s 100\nexec "%s" "$@"\n' "$VM_DIR/stack/mmbasic_test" > "$STACK_BIN"
+chmod +x "$STACK_BIN"
+DEEP_PROG="AUTOSAVE\nFunction F(n)\nF = ((((((((((F(n + 1)))))))))) + 1\nEnd Function\nPrint F(1)\n\x1a"
+BINARY="$STACK_BIN" run_repl_piped \
+    "stack_overflow_error" \
+    "Error : Stack overflow, at depth" \
+    "${DEEP_PROG}RUN\nPRINT 6 * 7\n" || true
+# the overflow is the error; the next prompt warns of nothing
+BINARY="$STACK_BIN" run_repl_piped_not_contains \
+    "stack_overflow_no_warning" \
+    "Warning: the stack" \
+    "${DEEP_PROG}RUN\nPRINT 6 * 7\n" || true
+
 # A break (Ctrl-C) in a loop: CONTINUE goes on with the loop, with what was
 # set at the prompt (f is only ever set there). The break key needs a
 # terminal, which script(1) provides.

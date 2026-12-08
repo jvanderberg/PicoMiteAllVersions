@@ -63,7 +63,19 @@ extern void * GetTempMemory(int NbrBytes);
 extern void * GetTempStrMemory(void);
 extern void ClearTempMemory(void);
 extern void ClearSpecificTempMemory(void * addr);
-extern void TestStackOverflow(void);
+/* The stack check. StackWarn is 1K above the stack's floor (hal_stack_floor,
+   set by InitBasic); a check is one compare, and only a stack below StackWarn
+   calls StackNearLimit, which raises the overflow error below the floor and
+   otherwise keeps the lowest stack seen for a warning at the next prompt.
+   The address of a local stands for the stack pointer, on every port. */
+extern uintptr_t StackFloor, StackWarn, StackLow;
+extern int StackLowDepth;
+extern void StackInit(void);
+extern void StackNearLimit(uintptr_t stack);
+static inline __attribute__((always_inline)) void TestStackOverflow(void) {
+    char here;
+    if ((uintptr_t)&here < StackWarn) StackNearLimit((uintptr_t)&here);
+}
 extern void FreeMemory(unsigned char * addr);
 extern void InitHeap(bool all);
 extern void HeapHintsReset(void); // call after anything that rewrites mmap or psmap wholesale

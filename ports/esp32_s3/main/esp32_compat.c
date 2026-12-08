@@ -20,9 +20,12 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 #include "MMBasic_Includes.h"
 #include "hal/hal_time.h"
+#include "hal/hal_stack.h"
 #include "hal/hal_vm_framebuffer.h"
 
 /* ---- runtime backing storage ---- */
@@ -184,12 +187,11 @@ void uSec(int us) {
     hal_time_sleep_us((uint32_t)us);
 }
 
-/* Pico-SDK Cortex-M0+ "read main stack pointer" intrinsic, used by
- * Memory.c's TestStackOverflow. ESP32 has FreeRTOS task stacks; the
- * MMBasic check doesn't apply, so return ALL-ONES so the comparison
- * always passes. */
-uint32_t __get_MSP(void) {
-    return 0xFFFFFFFFu;
+/* The interpreter runs on its own FreeRTOS task (app_main.c); the floor is
+ * the bottom of that task's stack, read on the task itself, with room for
+ * newlib's printf and the register-window spills below the last check. */
+uintptr_t hal_stack_floor(void) {
+    return (uintptr_t)pxTaskGetStackStart(NULL) + 2048;
 }
 
 /* PSRAMsize / PSRAMbase / hal_psram_* live in hal_psram_esp32.c — the

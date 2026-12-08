@@ -377,6 +377,19 @@ void hal_critical_section_exit(hal_critical_t *cs);
 
 ---
 
+## `hal_stack.h` — the interpreter's stack floor
+
+```c
+uintptr_t hal_stack_floor(void);
+```
+
+- Returns the lowest address the interpreter's stack may reach; the stack grows down. The value includes the port's own margin for work done below the interpreter's last check (library calls, interrupt handlers sharing the stack, register-window spills).
+- MMBasic reads it once, in `InitBasic`, on the thread or task that runs the interpreter. A port that asks the OS for the current thread's stack must answer for that thread.
+- Core checks the stack inline (`TestStackOverflow`, one compare against the floor + 1K) and raises "Stack overflow" below the floor; a stack that came within the last 1K is reported at the next prompt.
+- Implementations: Pico family `HEAPTOP` (the end of the C heap); ESP32 the bottom of the interpreter task's stack + 2K; pc386 the bottom of `boot.S`'s stack + 2K; host the calling thread's stack bottom (pthread / `RLIMIT_STACK` / `VirtualQuery`) + 64K; WASM `emscripten_stack_get_end()` + 8K.
+
+---
+
 ## Stub HAL impls for the pure-stdio port (Phase 12.5)
 
 Every hardware-only HAL has a `hal_<name>_hard_error.c` stub in `ports/mmbasic_stdio/stubs/`:

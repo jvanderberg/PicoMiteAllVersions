@@ -219,6 +219,13 @@ void MMBasic_RunPromptLoop(void) {
         ClearTempMemory();                        // clear temp string space (might have been used by the prompt)
         CurrentLinePtr = NULL;                    // do not use the line number in error reporting
         if (MMCharPos > 1) MMPrintString("\r\n"); // prompt should be on a new line
+        if (StackLow) {                           // the stack reached its last 1K above the floor since the last prompt (StackNearLimit)
+            char sbuf[96];
+            sprintf(sbuf, "Warning: the stack came within %d bytes of its limit, at depth %d\r\n",
+                    (int)(StackLow - StackFloor), StackLowDepth);
+            MMPrintString(sbuf);
+            StackLow = 0;
+        }
         while (Option.PIN && !IgnorePIN) {
             _excep_code = PIN_RESTART;
             if (Option.PIN == 99999999) // 99999999 is permanent lockdown

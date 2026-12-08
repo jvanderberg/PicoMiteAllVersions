@@ -24,6 +24,7 @@
 #include "runtime/runtime.h"
 #include "runtime/runtime_console_escdecode.h"
 #include "hal/hal_time.h"
+#include "hal/hal_stack.h"
 
 #include "../../drivers/i8042_kbd/i8042_kbd.h"
 #include "../../drivers/serial_16550/serial_16550.h"
@@ -259,11 +260,11 @@ void uSec(int us) {
     hal_time_sleep_us((uint32_t)us);
 }
 
-/* MMBasic.c uses __get_MSP for stack-overflow protection. PC has no MSP
- * concept (and we have plenty of stack); return a value that always
- * passes the comparison. */
-uint32_t __get_MSP(void) {
-    return 0xFFFFFFFFu;
+/* The kernel runs on boot.S's stack, which interrupts share; the floor
+ * leaves them 2K below the interpreter's last check. */
+uintptr_t hal_stack_floor(void) {
+    extern char stack_bottom[];
+    return (uintptr_t)stack_bottom + 2048;
 }
 
 /* DisplayPutC lives in gfx_console_shared.c — don't redefine. */

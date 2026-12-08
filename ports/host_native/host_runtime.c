@@ -587,9 +587,6 @@ void SoftReset(void) {}
 void uSec(int us) {
     (void)us;
 }
-uint32_t __get_MSP(void) {
-    return 0xFFFFFFFF;
-} /* always pass stack overflow check */
 
 /* Console I/O -- hooks into host_output_hook for output capture */
 extern void (*host_output_hook)(const char * text, int len);
