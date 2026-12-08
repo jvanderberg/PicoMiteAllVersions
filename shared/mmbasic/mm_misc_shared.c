@@ -290,9 +290,13 @@ void cmd_timer(void) {
     if (!*cmdline) error("Syntax");
     timeroffset = mytime - (uint64_t)getint(++cmdline, 0, mytime / 1000) * 1000;
 }
+// TIMER's value in milliseconds, for the interpreter and the VM
+MMFLOAT MMB_HOT_FUNC(TimerVal)(void) {
+    return (MMFLOAT)(hal_time_us_64() - timeroffset) / 1000.0;
+}
 // this is invoked as a function
 void MMB_HOT_FUNC(fun_timer)(void) {
-    fret = (MMFLOAT)(hal_time_us_64() - timeroffset) / 1000.0;
+    fret = TimerVal();
     targ = T_NBR;
 }
 uint64_t gettimefromepoch(int * year, int * month, int * day, int * hour, int * minute, int * second) {

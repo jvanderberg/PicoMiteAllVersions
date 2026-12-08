@@ -2156,7 +2156,7 @@ static uint8_t source_parse_primary(BCSourceFrontend * fe, BCCompiler * cs, cons
             if (!source_expect_char(cs, &p, ')', "Expected ')' after VAL")) return 0;
             bc_emit_byte(cs, OP_STR_VAL);
             *pp = p;
-            return T_NBR;
+            return BC_T_NUM; /* an integer or a float, as the string reads */
         }
 
         if (source_name_eq(name, name_len, "STR$") && *after_name == '(' &&
@@ -2207,6 +2207,13 @@ static uint8_t source_parse_primary(BCSourceFrontend * fe, BCCompiler * cs, cons
             p = after_name + 1;
             uint8_t arg_type = source_parse_expression(fe, cs, &p);
             source_emit_int_conversion(cs, arg_type);
+            source_skip_space(&p);
+            if (*p == ',') { /* the number of digits */
+                p++;
+                uint8_t width_type = source_parse_expression(fe, cs, &p);
+                source_emit_int_conversion(cs, width_type);
+            } else
+                bc_emit_byte(cs, OP_PUSH_ZERO);
             if (!source_expect_char(cs, &p, ')', "Expected ')' after numeric string function")) return 0;
             bc_emit_byte(cs, op);
             *pp = p;
@@ -2230,7 +2237,7 @@ static uint8_t source_parse_primary(BCSourceFrontend * fe, BCCompiler * cs, cons
             if (!source_expect_char(cs, &p, ',', "Expected ',' in STRING$")) return 0;
             uint8_t char_type = source_parse_expression(fe, cs, &p);
             if (char_type == T_STR)
-                bc_emit_byte(cs, OP_STR_ASC);
+                bc_emit_byte(cs, OP_STR_FILL_CHAR);
             else
                 source_emit_int_conversion(cs, char_type);
             if (!source_expect_char(cs, &p, ')', "Expected ')' after STRING$")) return 0;
@@ -10341,7 +10348,12 @@ static int source_read_logical_line(const char ** pp, char * line, size_t line_c
         len = (size_t)(p - start);
         if (out_len + len >= MAXSTRLEN && too_long) *too_long = 1; // the interpreter's loader refuses it
         if (out_len + len > line_cap - 1) len = (line_cap - 1) - out_len;
-        memcpy(line + out_len, start, len);
+        /* the interpreter's tokeniser keeps only printable 7-bit characters,
+         * string literals included; the compiler reads the same text */
+        for (size_t k = 0; k < len; k++) {
+            char c = (char)(start[k] & 0x7f);
+            line[out_len + k] = (c < ' ' || c == 0x7f) ? ' ' : c;
+        }
         out_len += len;
         line[out_len] = '\0';
 

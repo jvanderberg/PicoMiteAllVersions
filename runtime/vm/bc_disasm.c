@@ -284,6 +284,8 @@ static const char * opcode_name(uint8_t op) {
         return "STR_CHR";
     case OP_STR_ASC:
         return "STR_ASC";
+    case OP_STR_FILL_CHAR:
+        return "STR_FILL_CHAR";
     case OP_STR_INSTR:
         return "STR_INSTR";
     case OP_STR_HEX:

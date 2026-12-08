@@ -217,21 +217,22 @@ typedef enum {
     OP_STORE_STRUCT_NESTED_S = 0x1A,
 
     /* Native string functions (compiled arguments) */
-    OP_STR_LEN = 0xA0,   /* pop str, push int len */
-    OP_STR_LEFT = 0xA1,  /* pop int n, pop str, push str LEFT$(s,n) */
-    OP_STR_RIGHT = 0xA2, /* pop int n, pop str, push str RIGHT$(s,n) */
-    OP_STR_MID2 = 0xA3,  /* pop int start, pop str, push str MID$(s,start) */
-    OP_STR_MID3 = 0xA4,  /* pop int len, pop int start, pop str, push str MID$(s,start,len) */
-    OP_STR_UCASE = 0xA5, /* pop str, push str UCASE$(s) */
-    OP_STR_LCASE = 0xA6, /* pop str, push str LCASE$(s) */
-    OP_STR_VAL = 0xA7,   /* pop str, push float VAL(s) */
-    OP_STR_STR = 0xA8,   /* pop float, push str STR$(n) */
-    OP_STR_CHR = 0xA9,   /* pop int, push str CHR$(n) */
-    OP_STR_ASC = 0xAA,   /* pop str, push int ASC(s) */
-    OP_STR_INSTR = 0xAB, /* nargs:8 — INSTR([start%,] haystack$, needle$) */
-    OP_STR_HEX = 0xAC,   /* pop int, push str HEX$(n) */
-    OP_STR_OCT = 0xAD,   /* pop int, push str OCT$(n) */
-    OP_STR_BIN = 0xAE,   /* pop int, push str BIN$(n) */
+    OP_STR_LEN = 0xA0,       /* pop str, push int len */
+    OP_STR_LEFT = 0xA1,      /* pop int n, pop str, push str LEFT$(s,n) */
+    OP_STR_RIGHT = 0xA2,     /* pop int n, pop str, push str RIGHT$(s,n) */
+    OP_STR_MID2 = 0xA3,      /* pop int start, pop str, push str MID$(s,start) */
+    OP_STR_MID3 = 0xA4,      /* pop int len, pop int start, pop str, push str MID$(s,start,len) */
+    OP_STR_UCASE = 0xA5,     /* pop str, push str UCASE$(s) */
+    OP_STR_LCASE = 0xA6,     /* pop str, push str LCASE$(s) */
+    OP_STR_VAL = 0xA7,       /* pop str, push VAL(s): an int or a float, as the string reads */
+    OP_STR_STR = 0xA8,       /* pop int or float, push str STR$(n) */
+    OP_STR_CHR = 0xA9,       /* pop int, push str CHR$(n) */
+    OP_STR_ASC = 0xAA,       /* pop str, push int ASC(s) */
+    OP_STR_FILL_CHAR = 0xAF, /* pop str, push int: its first char (STRING$'s string form; empty is an error) */
+    OP_STR_INSTR = 0xAB,     /* nargs:8 — INSTR([start%,] haystack$, needle$) */
+    OP_STR_HEX = 0xAC,       /* pop int width, pop int, push str HEX$(n, width) */
+    OP_STR_OCT = 0xAD,       /* pop int width, pop int, push str OCT$(n, width) */
+    OP_STR_BIN = 0xAE,       /* pop int width, pop int, push str BIN$(n, width) */
 
     /* Native math functions (compiled arguments) */
     OP_MATH_SIN = 0xB0,  /* pop float, push float SIN(x) */

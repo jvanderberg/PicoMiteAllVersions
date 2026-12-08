@@ -45,6 +45,25 @@ MMFLOAT mm_atan2(MMFLOAT y, MMFLOAT x);
 MMFLOAT mm_asin(MMFLOAT f);
 MMFLOAT mm_acos(MMFLOAT f);
 
+/* String cores: the operation without the parsing. Plain
+ * arguments, a destination of at least STRINGSIZE bytes that the caller
+ * owns, no sret/targ and no error(): they clamp, and the caller validates.
+ * The interpreter's fun_ wrappers and the VM's string opcodes both call
+ * them. */
+unsigned char * StrLeft(unsigned char * dst, const unsigned char * s, int n);
+unsigned char * StrRight(unsigned char * dst, const unsigned char * s, int n);
+unsigned char * StrCase(unsigned char * dst, const unsigned char * s, int upper);
+unsigned char * StrMid(unsigned char * dst, const unsigned char * s, int spos, int nbr);
+unsigned char * StrChar(unsigned char * dst, int c);
+unsigned char * StrFill(unsigned char * dst, int ch, int n);
+int StrInstr(const unsigned char * s1, const unsigned char * s2, int start);
+unsigned char * StrFormat(unsigned char * dst, MMFLOAT f, long long int i64, int isint, int m, int n, int ch);
+unsigned char * StrHexOctBin(unsigned char * dst, unsigned long long int i, int width, int base);
+int StrVal(const unsigned char * p, MMFLOAT * f, long long int * i);
+/* RND and TIMER, for the interpreter and the VM */
+MMFLOAT RndVal(void);
+MMFLOAT TimerVal(void);
+
 #endif
 
 /*  @endcond */

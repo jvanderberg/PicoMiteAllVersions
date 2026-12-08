@@ -829,6 +829,10 @@ static inline int64_t bc_vm_float_to_int(BCVMState * vm, MMFLOAT x) {
 }
 
 /* An integer argument limited as the interpreter's getint() limits it. */
+static inline uint8_t * bc_vm_str_arg(uint8_t * s) {
+    return s ? s : (uint8_t *)"";
+}
+
 static inline int64_t bc_vm_int_arg(BCVMState * vm, int64_t v, int lo, int hi) {
     if (v < lo || v > hi) bc_vm_error(vm, "%lld is invalid (valid is %d to %d)", (long long)v, lo, hi);
     return v;
@@ -1946,6 +1950,7 @@ void bc_vm_execute(BCVMState * vm) {
         [OP_STR_STR] = &&op_str_str,
         [OP_STR_CHR] = &&op_str_chr,
         [OP_STR_ASC] = &&op_str_asc,
+        [OP_STR_FILL_CHAR] = &&op_str_fill_char,
         [OP_STR_INSTR] = &&op_str_instr,
         [OP_STR_HEX] = &&op_str_hex,
         [OP_STR_OCT] = &&op_str_oct,
@@ -4051,6 +4056,8 @@ op_store_struct_nested_s: {
 
 /* Helper: get a rotating temp string buffer */
 #define STR_TEMP() vm_get_str_temp(vm)
+/* A string operand, with a NULL pointer read as the empty string */
+#define STR_ARG(p) bc_vm_str_arg(p)
 
 op_str_len: {
     /* LEN(str$) -> int */
@@ -4062,44 +4069,24 @@ op_str_len: {
 op_str_left: {
     /* LEFT$(str$, n) -> str$ */
     int64_t n = bc_vm_int_arg(vm, POP_I(), 0, MAXSTRLEN);
-    uint8_t * s = POP_S();
-    uint8_t * temp = STR_TEMP();
-    int slen = s ? s[0] : 0;
-    if (n > slen) n = slen;
-    temp[0] = (uint8_t)n;
-    if (n > 0) memcpy(&temp[1], &s[1], n);
-    PUSH_S(temp);
+    uint8_t * s = STR_ARG(POP_S());
+    PUSH_S(StrLeft(STR_TEMP(), s, (int)n));
     DISPATCH();
 }
 
 op_str_right: {
     /* RIGHT$(str$, n) -> str$ */
     int64_t n = bc_vm_int_arg(vm, POP_I(), 0, MAXSTRLEN);
-    uint8_t * s = POP_S();
-    uint8_t * temp = STR_TEMP();
-    int slen = s ? s[0] : 0;
-    if (n > slen) n = slen;
-    temp[0] = (uint8_t)n;
-    if (n > 0) memcpy(&temp[1], &s[1 + slen - (int)n], n);
-    PUSH_S(temp);
+    uint8_t * s = STR_ARG(POP_S());
+    PUSH_S(StrRight(STR_TEMP(), s, (int)n));
     DISPATCH();
 }
 
 op_str_mid2: {
     /* MID$(str$, start) -> str$ (from start to end) */
     int64_t start = bc_vm_int_arg(vm, POP_I(), 1, MAXSTRLEN);
-    uint8_t * s = POP_S();
-    uint8_t * temp = STR_TEMP();
-    int slen = s ? s[0] : 0;
-    if (start > slen) {
-        temp[0] = 0;
-        PUSH_S(temp);
-        DISPATCH();
-    }
-    int n = slen - (int)start + 1;
-    temp[0] = (uint8_t)n;
-    memcpy(&temp[1], &s[(int)start], n);
-    PUSH_S(temp);
+    uint8_t * s = STR_ARG(POP_S());
+    PUSH_S(StrMid(STR_TEMP(), s, (int)start, MAXSTRLEN));
     DISPATCH();
 }
 
@@ -4107,43 +4094,22 @@ op_str_mid3: {
     /* MID$(str$, start, len) -> str$; the interpreter checks the length first */
     int64_t len = bc_vm_int_arg(vm, POP_I(), 0, MAXSTRLEN);
     int64_t start = bc_vm_int_arg(vm, POP_I(), 1, MAXSTRLEN);
-    uint8_t * s = POP_S();
-    uint8_t * temp = STR_TEMP();
-    int slen = s ? s[0] : 0;
-    if (start > slen || len == 0) {
-        temp[0] = 0;
-        PUSH_S(temp);
-        DISPATCH();
-    }
-    int avail = slen - (int)start + 1;
-    if (len > avail) len = avail;
-    temp[0] = (uint8_t)len;
-    memcpy(&temp[1], &s[(int)start], (int)len);
-    PUSH_S(temp);
+    uint8_t * s = STR_ARG(POP_S());
+    PUSH_S(StrMid(STR_TEMP(), s, (int)start, (int)len));
     DISPATCH();
 }
 
 op_str_ucase: {
     /* UCASE$(str$) -> str$ */
-    uint8_t * s = POP_S();
-    uint8_t * temp = STR_TEMP();
-    int slen = s ? s[0] : 0;
-    temp[0] = (uint8_t)slen;
-    for (int i = 0; i < slen; i++)
-        temp[1 + i] = toupper(s[1 + i]);
-    PUSH_S(temp);
+    uint8_t * s = STR_ARG(POP_S());
+    PUSH_S(StrCase(STR_TEMP(), s, 1));
     DISPATCH();
 }
 
 op_str_lcase: {
     /* LCASE$(str$) -> str$ */
-    uint8_t * s = POP_S();
-    uint8_t * temp = STR_TEMP();
-    int slen = s ? s[0] : 0;
-    temp[0] = (uint8_t)slen;
-    for (int i = 0; i < slen; i++)
-        temp[1 + i] = tolower(s[1 + i]);
-    PUSH_S(temp);
+    uint8_t * s = STR_ARG(POP_S());
+    PUSH_S(StrCase(STR_TEMP(), s, 0));
     DISPATCH();
 }
 
@@ -4152,43 +4118,27 @@ op_str_lcase: {
      * ================================================================== */
 
 op_str_val: {
-    /* VAL(str$) -> float */
-    uint8_t * s = POP_S();
-    if (!s || s[0] == 0) {
-        PUSH_F(0.0);
-        DISPATCH();
-    }
+    /* VAL(str$) -> an integer or a float, as the string reads */
+    uint8_t * s = STR_ARG(POP_S());
     char tmp[STRINGSIZE + 1];
-    int slen = s[0];
-    memcpy(tmp, s + 1, slen);
-    tmp[slen] = '\0';
-    MMFLOAT v = (MMFLOAT)strtod(tmp, NULL);
-    PUSH_F(v);
+    memcpy(tmp, s + 1, s[0]);
+    tmp[s[0]] = '\0';
+    MMFLOAT f;
+    long long int i;
+    if (StrVal((unsigned char *)tmp, &f, &i))
+        PUSH_F(f);
+    else
+        PUSH_I((int64_t)i);
     DISPATCH();
 }
 
 op_str_str: {
-    /* STR$(n) -> str$ */
-    /* The argument could be int or float — check stack type */
+    /* STR$(n) -> str$; the argument is an integer or a float, by its stack type */
     uint8_t * temp = STR_TEMP();
-    if (vm->stack_types[vm->sp] == T_INT) {
-        int64_t v = POP_I();
-        char buf[64];
-        IntToStr(buf, v, 10);
-        int blen = (int)strlen(buf);
-        temp[0] = (uint8_t)blen;
-        memcpy(temp + 1, buf, blen);
-    } else {
-        MMFLOAT v = POP_F();
-        char buf[64];
-        FloatToStr(buf, v, 0, STR_AUTO_PRECISION, ' ');
-        /* Strip leading spaces */
-        char * bp = buf;
-        while (*bp == ' ') bp++;
-        int blen = (int)strlen(bp);
-        temp[0] = (uint8_t)blen;
-        memcpy(temp + 1, bp, blen);
-    }
+    if (vm->stack_types[vm->sp] == T_INT)
+        StrFormat(temp, 0, POP_I(), 1, 0, STR_AUTO_PRECISION, ' ');
+    else
+        StrFormat(temp, POP_F(), 0, 0, 0, STR_AUTO_PRECISION, ' ');
     PUSH_S(temp);
     DISPATCH();
 }
@@ -4196,10 +4146,7 @@ op_str_str: {
 op_str_chr: {
     /* CHR$(n%) -> str$ */
     int64_t n = bc_vm_int_arg(vm, POP_I(), 0, 0xff);
-    uint8_t * temp = STR_TEMP();
-    temp[0] = 1;
-    temp[1] = (uint8_t)(n & 0xFF);
-    PUSH_S(temp);
+    PUSH_S(StrChar(STR_TEMP(), (int)n));
     DISPATCH();
 }
 
@@ -4214,84 +4161,47 @@ op_str_asc: {
     DISPATCH();
 }
 
+op_str_fill_char: {
+    /* STRING$(n, s$) takes the first character of s$; the interpreter refuses an empty one */
+    uint8_t * s = STR_ARG(POP_S());
+    if (s[0] == 0) bc_vm_error(vm, "Argument value: \"\"");
+    PUSH_I((int64_t)s[1]);
+    DISPATCH();
+}
+
 op_str_instr: {
     /* INSTR([start%,] haystack$, needle$) -> int (1-based, 0 if not found)
      * Followed by 1-byte arg count (2 or 3). */
     uint8_t nargs = *vm->pc++;
-    uint8_t * needle = POP_S();
-    uint8_t * haystack = POP_S();
+    uint8_t * needle = STR_ARG(POP_S());
+    uint8_t * haystack = STR_ARG(POP_S());
     int start = 0;
-    if (nargs >= 3) {
-        int64_t s = POP_I();
-        start = (s < 1) ? 0 : (int)(s - 1);
-    }
-    if (!haystack || !needle || haystack[0] == 0 || needle[0] == 0) {
-        PUSH_I(0);
-        DISPATCH();
-    }
-    int hlen = haystack[0], nlen = needle[0];
-    int found = 0;
-    for (int i = start; i <= hlen - nlen; i++) {
-        if (memcmp(&haystack[1 + i], &needle[1], nlen) == 0) {
-            found = i + 1; /* 1-based */
-            break;
-        }
-    }
-    PUSH_I((int64_t)found);
+    if (nargs >= 3) start = (int)bc_vm_int_arg(vm, POP_I(), 0, 255) - 1;
+    PUSH_I((int64_t)StrInstr(haystack, needle, start));
     DISPATCH();
 }
 
 op_str_hex: {
-    /* HEX$(n%) -> str$ */
+    /* HEX$(n%, width%) -> str$; the compiler pushes width 0 when it is absent */
+    int64_t width = bc_vm_int_arg(vm, POP_I(), 0, MAXSTRLEN);
     int64_t n = POP_I();
-    uint8_t * temp = STR_TEMP();
-    char buf[32];
-    if (n < 0) {
-        /* For negative numbers, print full 64-bit hex */
-        snprintf(buf, sizeof(buf), "%llX", (unsigned long long)(uint64_t)n);
-    } else {
-        snprintf(buf, sizeof(buf), "%llX", (unsigned long long)n);
-    }
-    int blen = (int)strlen(buf);
-    temp[0] = (uint8_t)blen;
-    memcpy(temp + 1, buf, blen);
-    PUSH_S(temp);
+    PUSH_S(StrHexOctBin(STR_TEMP(), (unsigned long long)n, (int)width, 16));
     DISPATCH();
 }
 
 op_str_oct: {
-    /* OCT$(n%) -> str$ */
+    /* OCT$(n%, width%) -> str$; the compiler pushes width 0 when it is absent */
+    int64_t width = bc_vm_int_arg(vm, POP_I(), 0, MAXSTRLEN);
     int64_t n = POP_I();
-    uint8_t * temp = STR_TEMP();
-    char buf[32];
-    snprintf(buf, sizeof(buf), "%llo", (unsigned long long)(uint64_t)n);
-    int blen = (int)strlen(buf);
-    temp[0] = (uint8_t)blen;
-    memcpy(temp + 1, buf, blen);
-    PUSH_S(temp);
+    PUSH_S(StrHexOctBin(STR_TEMP(), (unsigned long long)n, (int)width, 8));
     DISPATCH();
 }
 
 op_str_bin: {
-    /* BIN$(n%) -> str$ */
+    /* BIN$(n%, width%) -> str$; the compiler pushes width 0 when it is absent */
+    int64_t width = bc_vm_int_arg(vm, POP_I(), 0, MAXSTRLEN);
     int64_t n = POP_I();
-    uint8_t * temp = STR_TEMP();
-    uint64_t v = (uint64_t)n;
-    if (v == 0) {
-        temp[0] = 1;
-        temp[1] = '0';
-    } else {
-        char buf[65];
-        int pos = 0;
-        /* Find highest bit */
-        int bits = 64;
-        while (bits > 0 && !((v >> (bits - 1)) & 1)) bits--;
-        for (int i = bits - 1; i >= 0; i--)
-            buf[pos++] = ((v >> i) & 1) ? '1' : '0';
-        temp[0] = (uint8_t)pos;
-        memcpy(temp + 1, buf, pos);
-    }
-    PUSH_S(temp);
+    PUSH_S(StrHexOctBin(STR_TEMP(), (unsigned long long)n, (int)width, 2));
     DISPATCH();
 }
 
@@ -4611,25 +4521,17 @@ op_restore_data: {
 
 op_str_space: {
     /* SPACE$(n%) -> str$ of n spaces */
-    int64_t n = POP_I();
-    if (n < 0 || n > MAXSTRLEN) bc_vm_error(vm, "%lld is invalid (valid is 0 to %d)", (long long)n, MAXSTRLEN);
-    uint8_t * buf = STR_TEMP();
-    memset(buf + 1, ' ', (int)n);
-    buf[0] = (uint8_t)n;
-    PUSH_S(buf);
+    int64_t n = bc_vm_int_arg(vm, POP_I(), 0, MAXSTRLEN);
+    PUSH_S(StrFill(STR_TEMP(), ' ', (int)n));
     DISPATCH();
 }
 
 op_str_string: {
     /* STRING$(n%, char%) -> str$ of n copies of char */
     int64_t ch = POP_I();
-    int64_t n = POP_I();
-    if (n < 0 || n > MAXSTRLEN) bc_vm_error(vm, "%lld is invalid (valid is 0 to %d)", (long long)n, MAXSTRLEN);
+    int64_t n = bc_vm_int_arg(vm, POP_I(), 0, MAXSTRLEN);
     if (ch < 0 || ch > 255) bc_vm_error(vm, "Argument value: %lld", (long long)ch);
-    uint8_t * buf = STR_TEMP();
-    memset(buf + 1, (int)ch, (int)n);
-    buf[0] = (uint8_t)n;
-    PUSH_S(buf);
+    PUSH_S(StrFill(STR_TEMP(), (int)ch, (int)n));
     DISPATCH();
 }
 
@@ -4722,19 +4624,15 @@ op_str_time: {
      * ================================================================== */
 
 op_rnd: {
-    /* RND -> float 0.0 <= x < 1.0
-     *
-     * Mirror Functions.c:fun_rnd exactly so a program that draws from
-     * RND in compiled code reads the same sequence as it would under
-     * the interpreter — e.g. Picovaders' noise%() array (`Int(Rnd*1000)`)
-     * fills with the same pitches in both engines. */
-    MMFLOAT f = (MMFLOAT)hal_random_u32() / (MMFLOAT)0x100000000;
-    PUSH_F(f);
+    /* RND -> float 0.0 <= x < 1.0, from the interpreter's RndVal, so a
+     * program that draws from RND reads the same sequence in both engines
+     * (e.g. Picovaders' noise%() array, `Int(Rnd*1000)`). */
+    PUSH_F(RndVal());
     DISPATCH();
 }
 
 op_timer: {
-    PUSH_F((MMFLOAT)(readusclock() - timeroffset) / 1000.0);
+    PUSH_F(TimerVal());
     DISPATCH();
 }
 
