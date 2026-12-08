@@ -55,30 +55,12 @@ void SPI111init(void) {
     ReadBuffer = ReadBufferSPI111;
 }
 void DrawRectangleSPI111(int x1, int y1, int x2, int y2, int c) {
-    int i, t;
+    int i;
     int col = 0;
     if (c & 0xFF0000) col = 1;
     if (c & 0xFF00) col += 2;
     if (c & 0xFF) col += 4;
-    // make sure the coordinates are kept within the display area
-    if (x2 <= x1) {
-        t = x1;
-        x1 = x2;
-        x2 = t;
-    }
-    if (y2 <= y1) {
-        t = y1;
-        y1 = y2;
-        y2 = t;
-    }
-    if (x1 < 0) x1 = 0;
-    if (x1 >= HRes) x1 = HRes - 1;
-    if (x2 < 0) x2 = 0;
-    if (x2 >= HRes) x2 = HRes - 1;
-    if (y1 < 0) y1 = 0;
-    if (y1 >= VRes) y1 = VRes - 1;
-    if (y2 < 0) y2 = 0;
-    if (y2 >= VRes) y2 = VRes - 1;
+    if (!ClipRectangle(&x1, &y1, &x2, &y2)) return;
     for (i = y1; i <= y2; i++) {
         SPI111hline(x1, x2, i, col, 0);
     }
@@ -348,7 +330,8 @@ void copyframetoscreen(uint8_t * s, int xstart, int xend, int ystart, int yend, 
                 x++;
             s++;
             i -= 2;
-        }
+        } else
+            i--;
     }
 }
 

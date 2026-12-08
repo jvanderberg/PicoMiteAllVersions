@@ -100,6 +100,8 @@ static const char * opcode_name(uint8_t op) {
         return "DIV_F";
     case OP_POW_F:
         return "POW_F";
+    case OP_POW_I:
+        return "POW_I";
     case OP_MOD_F:
         return "MOD_F";
 
@@ -186,6 +188,8 @@ static const char * opcode_name(uint8_t op) {
         return "FOR_INIT_F";
     case OP_FOR_NEXT_F:
         return "FOR_NEXT_F";
+    case OP_FOR_POP:
+        return "FOR_POP";
 
     case OP_CALL_SUB:
         return "CALL_SUB";

@@ -14,6 +14,7 @@
 
 #include "MMBasic_Includes.h"
 #include "Hardware_Includes.h"
+#include "shared/mmbasic/mm_info.h"
 #include "vm_sys_pin.h"
 #include "host_fb.h"
 #include "host_keys.h"
@@ -84,7 +85,6 @@ void cmd_out(void) {}
 void cmd_pin(void) {}
 void cmd_pio(void) {}
 void cmd_PIOline(void) {}
-void cmd_poke(void) {}
 void cmd_port(void) {}
 void cmd_program(void) {}
 void cmd_pull(void) {}
@@ -225,132 +225,38 @@ void cmd_xmodem(void) {}
  * fun_LGetStr / fun_LInstr / fun_LLen come from mm_misc_shared.c.
  * ======================================================================= */
 void fun_dev(void) {}
-void fun_device(void) {}
+void fun_device(void) {
+    sret = GetTempMemory(STRINGSIZE);
+    strcpy((char *)sret, HAL_PORT_DEVICE_NAME);
+    CtoM(sret);
+    targ = T_STR;
+}
 void fun_distance(void) {}
 void fun_ds18b20(void) {}
 void fun_GPS(void) {}
 
-/* Host stub for MM.INFO(...). Handles the subset device programs reach for
- * on a screen-only build: geometry, current font metrics, and foreground/
- * background colour. Anything unsupported returns 0 so callers don't crash
- * — matrix.bas's `Const CHR_W = mm.info(fontwidth)` etc. needed real font
- * numbers instead of 0 (Const CHR_W = 0 meant every `print @(col_x, y)`
- * landed at column 0). */
-void fun_info(void) {
-    extern short gui_font_width, gui_font_height;
-    extern int gui_fcolour, gui_bcolour;
-    extern const uint8_t * flash_target_contents;
-    extern int port_web_mminfo(unsigned char * ep, int64_t * out_iret,
-                               unsigned char * out_sret, int * out_targ);
-    unsigned char * tp;
-    sret = GetTempMemory(STRINGSIZE);
-    if (bc_compile_mminfo(ep)) return;
-    if (checkstring(ep, (unsigned char *)"HRES")) {
-        iret = HRes;
-        targ = T_INT;
-        return;
-    }
-    if (checkstring(ep, (unsigned char *)"VRES")) {
-        iret = VRes;
-        targ = T_INT;
-        return;
-    }
-    if (checkstring(ep, (unsigned char *)"FONTWIDTH")) {
-        iret = gui_font_width;
-        targ = T_INT;
-        return;
-    }
-    if (checkstring(ep, (unsigned char *)"FONTHEIGHT")) {
-        iret = gui_font_height;
-        targ = T_INT;
-        return;
-    }
-    if (checkstring(ep, (unsigned char *)"FONT")) {
-        iret = (gui_font >> 4) + 1;
-        targ = T_INT;
-        return;
-    }
-    if (checkstring(ep, (unsigned char *)"FCOLOUR") ||
-        checkstring(ep, (unsigned char *)"FCOLOR")) {
-        iret = gui_fcolour;
-        targ = T_INT;
-        return;
-    }
-    if (checkstring(ep, (unsigned char *)"BCOLOUR") ||
-        checkstring(ep, (unsigned char *)"BCOLOR")) {
-        iret = gui_bcolour;
-        targ = T_INT;
-        return;
-    }
-    if (checkstring(ep, (unsigned char *)"PLAYING") ||
-        checkstring(ep, (unsigned char *)"SOUND")) {
-        strcpy((char *)sret, PlayingStr[CurrentlyPlaying]);
-        CtoM(sret);
-        targ = T_STR;
-        return;
-    }
-    if ((tp = checkstring(ep, (unsigned char *)"FLASH ADDRESS"))) {
-        /* uintptr_t round-trip — `(unsigned int)` would truncate the
-         * pointer on 64-bit hosts and silently zero the upper bits. */
-        iret = (int64_t)(uintptr_t)(flash_target_contents +
-                                    (getint(tp, 1, MAXFLASHSLOTS) - 1) * MAX_PROG_SIZE);
-        targ = T_INT;
-        return;
-    }
-    if (port_web_mminfo(ep, &iret, sret, &targ)) return;
-    iret = 0;
-    targ = T_INT;
+/* MM.INFO(): every key is answered by the shared fun_info. */
+int mminfo_board_key(unsigned char * ep) {
+    (void)ep;
+    return 0;
+}
+uintptr_t mminfo_stack_pointer(void) {
+    return (uintptr_t)__builtin_frame_address(0);
+}
+
+/* PEEK() / POKE: no board keys beyond the shared ones. */
+int peek_board_key(int argc, unsigned char ** argv) {
+    (void)argc;
+    (void)argv;
+    return 0;
+}
+int poke_board_key(int argc, unsigned char ** argv) {
+    (void)argc;
+    (void)argv;
+    return 0;
 }
 
 /* fun_keydown moved to MM_Misc.c — routes through hal_keyboard_* now. */
-
-/* Minimal PEEK on host — enough to support flash-slot inspection from
- * test programs (PEEK(BYTE addr) / PEEK(INT8 addr) / WORD / SHORT /
- * INTEGER / FLOAT). On device the full PEEK lives in MM_Misc.c with
- * peripheral-bus subkeys (PIO, ADC, etc.); none of those are reachable
- * on host, so we keep this surface narrow. */
-void fun_peek(void) {
-    unsigned char * p;
-    getargs(&ep, 3, (unsigned char *)",");
-    if ((p = checkstring(argv[0], (unsigned char *)"INT8")) ||
-        (p = checkstring(argv[0], (unsigned char *)"BYTE"))) {
-        if (argc != 1) error("Syntax");
-        iret = *(unsigned char *)(uintptr_t)getinteger(p);
-        targ = T_INT;
-        return;
-    }
-    if ((p = checkstring(argv[0], (unsigned char *)"WORD"))) {
-        if (argc != 1) error("Syntax");
-        iret = *(uint32_t *)((uintptr_t)getinteger(p) & ~(uintptr_t)3);
-        targ = T_INT;
-        return;
-    }
-    if ((p = checkstring(argv[0], (unsigned char *)"SHORT"))) {
-        if (argc != 1) error("Syntax");
-        iret = *(uint16_t *)((uintptr_t)getinteger(p) & ~(uintptr_t)1);
-        targ = T_INT;
-        return;
-    }
-    if ((p = checkstring(argv[0], (unsigned char *)"INTEGER"))) {
-        if (argc != 1) error("Syntax");
-        iret = *(uint64_t *)((uintptr_t)getinteger(p) & ~(uintptr_t)7);
-        targ = T_INT;
-        return;
-    }
-    if ((p = checkstring(argv[0], (unsigned char *)"FLOAT"))) {
-        if (argc != 1) error("Syntax");
-        fret = *(MMFLOAT *)((uintptr_t)getinteger(p) & ~(uintptr_t)7);
-        targ = T_NBR;
-        return;
-    }
-    /* PEEK(addr) shorthand → byte read */
-    if (argc == 1) {
-        iret = *(unsigned char *)(uintptr_t)getinteger(argv[0]);
-        targ = T_INT;
-        return;
-    }
-    error("Syntax");
-}
 
 void fun_pin(void) {
     int pin;
@@ -387,17 +293,6 @@ int FileLoadCMM2Program(char * fname, bool message) {
 /* setmode stub moved to drivers/vga_pio/vga_ops_stub.c (which host
  * links as part of the CORE_SRCS) so Commands.c / Draw.c can call it
  * without a target-macro gate. */
-/* copyframetoscreen: host has no LCD to push to — this stub covers
- * Draw.c's docompressed / cmd_blitmemory fallback paths that run on
- * every target but are guarded at runtime by a NULL buffer check. */
-void copyframetoscreen(uint8_t * s, int xstart, int xend, int ystart, int yend, int odd) {
-    (void)s;
-    (void)xstart;
-    (void)xend;
-    (void)ystart;
-    (void)yend;
-    (void)odd;
-}
 void copybuffertoscreen(unsigned char * s, int lx, int ly, int hx, int hy) {
     (void)s;
     (void)lx;
@@ -522,21 +417,10 @@ char GPSdate[11] = {0};
 /* =========================================================================
  * Memory / regex / AES stubs
  * ======================================================================= */
-unsigned int GetPeekAddr(unsigned char * p) {
-    (void)p;
-    return 0;
-}
-unsigned int GetPokeAddr(unsigned char * p) {
-    (void)p;
-    return 0;
-}
 int64_t * GetReceiveDataBuffer(unsigned char * p, unsigned int * nbr) {
     (void)p;
     (void)nbr;
     return NULL;
-}
-uint32_t getFreeHeap(void) {
-    return 0;
 }
 
 /* LIST PINS: the host has no GPIO pins. */
@@ -693,10 +577,6 @@ int codemap(int pin) {
     (void)pin;
     return 0;
 }
-int codecheck(unsigned char * line) {
-    (void)line;
-    return 0;
-}
 int getslice(int pin) {
     (void)pin;
     return 0;
@@ -809,18 +689,6 @@ int port_setter_sdcard_via_system_spi(int p1, int p2, int p3) {
     (void)p1;
     (void)p2;
     (void)p3;
-    return 0;
-}
-int port_mminfo_lcdpanel(unsigned char * ep, unsigned char * sret, int * t) {
-    (void)ep;
-    (void)sret;
-    (void)t;
-    return 0;
-}
-int port_mminfo_lcd320(unsigned char * ep, int64_t * iret, int * t) {
-    (void)ep;
-    (void)iret;
-    (void)t;
     return 0;
 }
 

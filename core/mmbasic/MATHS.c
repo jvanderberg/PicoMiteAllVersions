@@ -121,9 +121,9 @@ inline static void m_seedRand(MTRand * rand, unsigned long seed) {
    * from Line 25 of Table 1 in: Donald Knuth, "The Art of Computer
    * Programming," Vol. 2 (2nd Ed.) pp.102.
    */
-    rand->mt[0] = seed & 0xffffffff;
+    rand->mt[0] = (seed & 0xffffffff) ? (seed & 0xffffffff) : 4357; // an all-zero state stays zero: 0 seeds as genRandLong's default
     for (rand->index = 1; rand->index < STATE_VECTOR_LENGTH; rand->index++) {
-        rand->mt[rand->index] = (6069 * rand->mt[rand->index - 1]) & 0xffffffff;
+        rand->mt[rand->index] = (69069 * rand->mt[rand->index - 1]) & 0xffffffff; // Knuth's multiplier
     }
 }
 
@@ -274,7 +274,7 @@ unsigned int b64_decode(const unsigned char * in, unsigned int in_len, unsigned 
  * Generates a pseudo-randomly generated double in the range [0..1].
  */
 MMFLOAT genRand(MTRand * rand) {
-    return ((MMFLOAT)genRandLong(rand) / (unsigned long)0xffffffff);
+    return ((MMFLOAT)genRandLong(rand) / 4294967296.0); // 0 <= n < 1
 }
 
 MMFLOAT determinant(MMFLOAT ** matrix, int size);
@@ -562,7 +562,7 @@ int parseintegerarray(unsigned char * tp, int64_t ** a1int, int argno, int dimen
     if (g_vartbl[g_VarIndex].type & T_INT) {
         vartbl_copy_dims_to_int(dims);
         *a1int = (int64_t *)ptr1;
-        if ((uint32_t)ptr1 != (uint32_t)g_vartbl[g_VarIndex].val.s) error("Syntax");
+        if ((uintptr_t)ptr1 != (uintptr_t)g_vartbl[g_VarIndex].val.s) error("Syntax");
     } else
         error("Argument % must be an integer array", argno);
     int card = 1;
@@ -585,7 +585,7 @@ int parsestringarray(unsigned char * tp, unsigned char ** a1str, int argno, int 
         vartbl_copy_dims_to_int(dims);
         *length = g_vartbl[g_VarIndex].size;
         *a1str = (unsigned char *)ptr1;
-        if ((uint32_t)ptr1 != (uint32_t)g_vartbl[g_VarIndex].val.s) error("Syntax");
+        if ((uintptr_t)ptr1 != (uintptr_t)g_vartbl[g_VarIndex].val.s) error("Syntax");
     } else
         error("Argument % must be a string array", argno);
     int card = 1;
@@ -611,7 +611,7 @@ int parsenumberarray(unsigned char * tp, MMFLOAT ** a1float, int64_t ** a1int, i
             *a1float = (MMFLOAT *)ptr1;
         else
             *a1int = (int64_t *)ptr1;
-        if ((uint32_t)ptr1 != (uint32_t)g_vartbl[g_VarIndex].val.s) error("Syntax");
+        if ((uintptr_t)ptr1 != (uintptr_t)g_vartbl[g_VarIndex].val.s) error("Syntax");
     } else
         error("Argument % must be a numerical array", argno);
     int card = 1;
@@ -633,7 +633,7 @@ int parsefloatrarray(unsigned char * tp, MMFLOAT ** a1float, int argno, int dime
     if (g_vartbl[g_VarIndex].type & T_NBR) {
         vartbl_copy_dims_to_int(dims);
         *a1float = (MMFLOAT *)ptr1;
-        if ((uint32_t)ptr1 != (uint32_t)g_vartbl[g_VarIndex].val.s) error("Syntax");
+        if ((uintptr_t)ptr1 != (uintptr_t)g_vartbl[g_VarIndex].val.s) error("Syntax");
     } else
         error("Argument % must be a floating point array", argno);
     int card = 1;
@@ -668,7 +668,7 @@ int parseany(unsigned char * tp, MMFLOAT ** a1float, int64_t ** a1int, unsigned 
         if (*length == 0) *length = arraylength;
         if (*length > arraylength) error("Array size");
         *a1float = (MMFLOAT *)ptr1;
-        if ((uint32_t)ptr1 != (uint32_t)g_vartbl[g_VarIndex].val.s) error("Syntax");
+        if ((uintptr_t)ptr1 != (uintptr_t)g_vartbl[g_VarIndex].val.s) error("Syntax");
     } else if (ptr1 && g_vartbl[g_VarIndex].type & T_INT) {
         if (g_vartbl[g_VarIndex].dims[1] != 0) error("Invalid variable");
         if (g_vartbl[g_VarIndex].dims[0] <= 0) { // Not an array
@@ -678,7 +678,7 @@ int parseany(unsigned char * tp, MMFLOAT ** a1float, int64_t ** a1int, unsigned 
         if (*length == 0) *length = arraylength;
         if (*length > arraylength) error("Array size");
         *a1int = (int64_t *)ptr1;
-        if ((uint32_t)ptr1 != (uint32_t)g_vartbl[g_VarIndex].val.s) error("Syntax");
+        if ((uintptr_t)ptr1 != (uintptr_t)g_vartbl[g_VarIndex].val.s) error("Syntax");
     } else if (ptr1 && g_vartbl[g_VarIndex].type & T_STR && !stringarray) {
         *a1str = (unsigned char *)ptr1;
         if (*length == 0) *length = **a1str;
@@ -692,7 +692,7 @@ int parseany(unsigned char * tp, MMFLOAT ** a1float, int64_t ** a1int, unsigned 
         if (*length == 0) *length = arraylength;
         if (*length > arraylength) error("Array size");
         *a1str = (unsigned char *)ptr1;
-        if ((uint32_t)ptr1 != (uint32_t)g_vartbl[g_VarIndex].val.s) error("Syntax");
+        if ((uintptr_t)ptr1 != (uintptr_t)g_vartbl[g_VarIndex].val.s) error("Syntax");
         *length = g_vartbl[g_VarIndex].size;
         return arraylength;
     } else
@@ -1748,13 +1748,12 @@ void cmd_math(void) {
 
         tp = checkstring(cmdline, (unsigned char *)"RANDOMIZE");
         if (tp) {
-            int i;
+            long long i; // the generator takes a 32-bit seed: 0 to 4294967295
             getargs(&tp, 1, (unsigned char *)",");
             if (argc == 1)
-                i = getinteger(argv[0]);
+                i = getint(argv[0], 0, 0xFFFFFFFFLL);
             else
                 i = (uint32_t)hal_time_us_64();
-            if (i < 0) error("Number out of bounds");
             if (g_myrand == NULL) g_myrand = (struct tagMTRand *)GetMemory(sizeof(struct tagMTRand));
             seedRand(i);
             return;

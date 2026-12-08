@@ -431,8 +431,9 @@ void fun_abs(void) {
     MMFLOAT f;
     int64_t i64;
 
-    targ = T_INT;
+    targ = T_NOTYPE;                          // not T_INT: that converts a float to an integer, "Number too large" from 2^63
     evaluate(ep, &f, &i64, &s, &targ, false); // get the value and type of the argument
+    if (targ & T_STR) error("Expected a number");
     if (targ & T_NBR)
         fret = fabs(f);
     else {
@@ -908,14 +909,14 @@ void fun_instr(void) {
 
 // Truncate an expression to the next whole number less than or equal to the argument.
 void fun_int(void) {
-    iret = floor(getnumber(ep));
+    iret = FloatToInt64(floor(getnumber(ep))); // range-checked: a plain cast turned NaN, INF and 1e30 into 9223372036854775807
     targ = T_INT;
 }
 
 // Truncate a number to a whole number by eliminating the decimal point and all characters
 // to the right of the decimal point.
 void fun_fix(void) {
-    iret = getnumber(ep);
+    iret = FloatToInt64(trunc(getnumber(ep))); // range-checked, as INT
     targ = T_INT;
 }
 
@@ -1027,14 +1028,16 @@ void fun_rnd(void) {
 // Return the sign of the argument
 // n = SGN( number )
 void fun_sgn(void) {
+    unsigned char * s;
     MMFLOAT f;
-    f = getnumber(ep);
-    if (f > 0)
-        iret = +1;
-    else if (f < 0)
-        iret = -1;
+    int64_t i64;
+    int t = T_NOTYPE; // not T_INT: that converts a float to an integer, "Number too large" from 2^63
+    evaluate(ep, &f, &i64, &s, &t, false);
+    if (t & T_STR) error("Expected a number");
+    if (t & T_INT)
+        iret = (i64 > 0) - (i64 < 0);
     else
-        iret = 0;
+        iret = (f > 0) - (f < 0); // 0 for a NaN
     targ = T_INT;
 }
 
@@ -1339,11 +1342,8 @@ void do_max_min(int cmp) {
     MMFLOAT nbr, f;
     getargs(&ep, (MAX_ARG_COUNT * 2) - 1, (unsigned char *)",");
     if ((argc & 1) != 1) error("Syntax");
-    if (cmp)
-        nbr = -FLT_MAX;
-    else
-        nbr = FLT_MAX;
-    for (i = 0; i < argc; i += 2) {
+    nbr = getnumber(argv[0]); // the first value, not +-FLT_MAX: that clamped at 3.4e38
+    for (i = 2; i < argc; i += 2) {
         f = getnumber(argv[i]);
         if (cmp && f > nbr) nbr = f;
         if (!cmp && f < nbr) nbr = f;

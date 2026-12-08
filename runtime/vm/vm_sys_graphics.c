@@ -2003,9 +2003,6 @@ static void vm_sys_graphics_fill_circle_mask(int x, int y, int radius, int r, in
 }
 
 static void vm_sys_graphics_draw_circle(int x, int y, int radius, int w, int c, int fill, MMFLOAT aspect) {
-    int a, b, P;
-    int A, B;
-    int asp;
     MMFLOAT aspect2;
 
     if (w > 1) {
@@ -2050,59 +2047,7 @@ static void vm_sys_graphics_draw_circle(int x, int y, int radius, int w, int c, 
             }
         }
     } else {
-        int w1 = w, r1 = radius;
-        if (fill >= 0) {
-            while (w >= 0 && radius > 0) {
-                a = 0;
-                b = radius;
-                P = 1 - radius;
-                asp = aspect * (MMFLOAT)(1 << 10);
-                do {
-                    A = (a * asp) >> 10;
-                    B = (b * asp) >> 10;
-                    DrawRectangle(x - A, y + b, x + A, y + b, fill);
-                    DrawRectangle(x - A, y - b, x + A, y - b, fill);
-                    DrawRectangle(x - B, y + a, x + B, y + a, fill);
-                    DrawRectangle(x - B, y - a, x + B, y - a, fill);
-                    if (P < 0)
-                        P += 3 + 2 * a++;
-                    else
-                        P += 5 + 2 * (a++ - b--);
-                } while (a <= b);
-                w--;
-                radius--;
-            }
-        }
-        if (c != fill) {
-            w = w1;
-            radius = r1;
-            while (w >= 0 && radius > 0) {
-                a = 0;
-                b = radius;
-                P = 1 - radius;
-                asp = aspect * (MMFLOAT)(1 << 10);
-                do {
-                    A = (a * asp) >> 10;
-                    B = (b * asp) >> 10;
-                    if (w) {
-                        DrawPixel(A + x, b + y, c);
-                        DrawPixel(B + x, a + y, c);
-                        DrawPixel(x - A, b + y, c);
-                        DrawPixel(x - B, a + y, c);
-                        DrawPixel(B + x, y - a, c);
-                        DrawPixel(A + x, y - b, c);
-                        DrawPixel(x - A, y - b, c);
-                        DrawPixel(x - B, y - a, c);
-                    }
-                    if (P < 0)
-                        P += 3 + 2 * a++;
-                    else
-                        P += 5 + 2 * (a++ - b--);
-                } while (a <= b);
-                w--;
-                radius--;
-            }
-        }
+        DrawCircleOutline(x, y, radius, w, c, fill, aspect);
     }
     if (Option.Refresh) Display_Refresh();
 }

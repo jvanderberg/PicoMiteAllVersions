@@ -101,12 +101,6 @@ int codemap(int pin) {
     return pin;
 }
 
-int codecheck(unsigned char * line) {
-    if ((line[0] == 'G' || line[0] == 'g') && (line[1] == 'P' || line[1] == 'p'))
-        return 0;
-    return 4;
-}
-
 int IsInvalidPin(int pin) {
     return pin < 1 || pin > NBRPINS;
 }

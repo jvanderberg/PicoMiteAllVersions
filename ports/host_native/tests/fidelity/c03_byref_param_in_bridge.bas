@@ -1,6 +1,6 @@
 ' GAP: C3 a bridged statement reads the wrong cell for a by-ref parameter
 ' STATUS: open
-' FIX: compiler-update-plan.md Phase 3
+' FIX: compiler-update-plan.md Phase 5
 ' SORT is bridged; its fifth argument is the number of elements to sort.
 Dim g%(4) = (5, 4, 3, 2, 1)
 cnt% = 3

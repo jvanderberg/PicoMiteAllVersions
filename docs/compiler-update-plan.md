@@ -43,7 +43,7 @@ bridged statement (`bc_bridge_call_cmd`, 647-716).
 - **Rebinding passes:** first-time DIM, REDIM and structs.
 - **Locals:** only the top frame's locals are recreated as interpreter LOCALs.
 
-Confirmed gaps, in addition to survey §2.3 (V1–V9):
+Confirmed gaps, in addition to survey §2.3 (V1–V11):
 
 | # | Gap | Where |
 |---|---|---|
@@ -67,6 +67,8 @@ Confirmed gaps, in addition to survey §2.3 (V1–V9):
 | C18 | The VM skips argument range checks the interpreter makes: `MID$` start 0 or negative length, `LEFT$`/`RIGHT$` negative count, `CHR$(300)`, `FIELD$` index 0, `CINT` overflow ("Number too large"), too many arguments to a FUNCTION ("Argument list"). | `bc_vm.c`, `bc_source.c` |
 | C19 | Errors that behave differently: READ of a string into a number ("Expected a number", reported on the DATA line); `FOR … STEP 0` (the VM raises an error, the interpreter loops). | `bc_vm.c` |
 | C20 | VM file commands resolve paths with their own code instead of the interpreter's: a name longer than the path buffer is silently cut short (and a different file opened), errors are "File error" where the interpreter names the fault ("Could not find the path", "Filename > n characters"), and CHDIR stores the path without its drive. | `vm_sys_file.c` |
+| C21 | One name, one type: the interpreter stores a name without its suffix, so `X` and `X%` are the same variable and declaring the second is "Different type already declared". The VM keys its slots by the name with its suffix and makes two variables, which the bridge's by-name sync cannot represent. | `bc_compiler_core.c` slots and locals, `bc_bridge.c` sync |
+| C22 | The VM keeps its own table of open files (`vm_files`), so a file function it bridges (`INPUT$(n, #f)`) runs in the interpreter, which finds the file closed: "File number is not open". | `vm_sys_file.c`, `bc_bridge.c` |
 
 Constraints:
 - **RP2040 compile tables:** 16 KB code, 128 slots, 32 SUBs (`ports/bc_tables_rp2040.h`), against a 128 KB heap. FRUN together with FASTGFX already doesn't fit.
@@ -109,8 +111,8 @@ Nothing else can be judged without these.
 - [x] **Fidelity corpus** `ports/host_native/tests/fidelity/`, run by
   `run_fidelity_tests.sh` and gated in `validate_all.sh`. Each test carries
   `GAP:` / `STATUS: open|fixed` / `FIX:` headers; the runner fails when a
-  fixed test fails or an open test passes. 23 tests cover C1–C3, C5–C9, C11,
-  C15–C20 and V1, V3–V9 (V2 inside C6). The corpus README explains why C4, C10, C12
+  fixed test fails or an open test passes. 27 tests cover C1–C3, C5–C9, C11,
+  C15–C22 and V1, V3–V11 (V2 inside C6). The corpus README explains why C4, C10, C12
   and C13 have no test yet.
 - [x] **Benchmark harness** `ports/host_native/run_benchmarks.sh` over
   upstream's kernels, vendored unchanged in `demos/bench/upstream/`, and our
@@ -149,111 +151,25 @@ is how many times faster the VM is.
 
 The interpreter reproduces `solar_eclipse`'s golden Julian days
 (2451904.14541560, .19690359, .25420764). GOSUB is slow in the interpreter
-because it searches for the label on every call; 2.5's label index
+because it searches for the label on every call; 4.5's label index
 addresses that.
 
-## Phase 1 — Interpreter bug fixes
+## Phase 1 — `OPTION COMPILE` and `RUN` (done)
 
-The VM delegates to the interpreter for every bridged statement, so
-interpreter bugs are VM bugs too. This phase is `upstream-trueup-plan.md` T1
-(memory safety, M1–M17) and the interpreter half of T2 (W1–W18), plus three
-more upstream fixes found in this pass:
-
-- [x] `CountLines` uses `p[0]` where it should use `p[1]` (`MMBasic.c:2419`). Upstream `1a999a3`. Test `t270_error_line_after_label` (a one-letter label put errors on the wrong line).
-- [x] The IRETURN stub `static char rti[2]` has no room for its terminator (`MM_Misc.c:2735`). Upstream `fc1ca32`. The shared-runtime ports' `[3]` stubs are `[4]` too.
-- [x] The I2C slave ready bits are cleared with a non-atomic `&= ~` (`drivers/i2c_bus/I2C.c:101-116`) while interrupt handlers set them. Upstream `0227df6`. `hal_i2c_slave_status_clear()`: interrupts masked on RP, atomic read-modify-writes on both sides on the dual-core ESP32-S3.
-
-Exit: survey §2.1 and §2.2 have no open rows.
-
-## Phase 2 — Upstream interpreter redesigns
-
-These go in dependency order. Each states what it changes for the VM.
-Upstream's save-time symbols (S5/S6) are **skipped**: they change the token
-format across every port, need the `T_NEWLINE` skip byte we don't have, and
-give FRUN nothing, since it compiles from source.
-
-| Step | Redesign | Upstream | What it bought upstream | Effect on our VM | Size |
-|---|---|---|---|---|---|
-| 2.1 | **Heap search hint** in `GetMemory` **and `TryGetMemory`** (the VM's allocator). Keep the ESP32 `FreeMemory` walk-stop guard. | `b4ef437` (+ `82233c1` PSRAM) | LOCAL string/array calls 33–62% faster with a full heap | Faster VM allocation | S |
-| 2.2 | **Stack check as an inline compare,** plus a low-water warning at the prompt, behind a new HAL stack-bounds function. Today `__get_MSP` returns `0xFFFFFFFF` on host, ESP32 and pc386, so stack checking is off on those ports. | `4bc9977` | 2.1–2.6% of every RP2040 workload | Applies inside bridged calls; the VM's own recursion should call it too | S |
-| 2.3 | **Interrupt sources signal when ready:** `IntSignal()` from each source replaces the full scan per statement. Needs a HAL critical section and an optional edge-latch hook; a port without the hook keeps today's scan (`INT_POLL_SCAN`). | `cc801c9` (= `791bf93` + `6c6fdd8`) | Statement loops 30% faster with SETTICK armed | The VM's interrupt check becomes a cheap flag test, which is a prerequisite for C1 in Phase 3 | M (~670 lines, ~90 call sites in our HAL drivers) |
-| 2.4 | **String cores** (`StrMid`, `StrInstr`, `StrVal`, …) as plain-C functions; interpreter `fun_*` and **the VM's string opcodes** both call them. | `bca6449` / `3b810e0` | No speed change; one implementation | Fixes C11 and any other VM/interpreter string mismatches by construction | S–M |
-| 2.5 | **One index for SUBs, FUNCTIONs, labels and line numbers,** replacing the linear `FindSubFun` / `findlabel` / `findline` scans, the pairwise duplicate check in `PrepareProgram`, and the RP2350 `funtbl_port.c` hook. Rebuild it after RESTORE CONTEXT. | `825ade6`, `39bec4b` | GOSUB to a far label 60.5→5.7 µs on the RP2040; SUB call in a 200-SUB program 28.3→15.3 µs; RP2350 +18–20 KB heap | `bc_bridge.c:845-980` stops rebuilding `subfun[]` through the port hash hooks and makes one core call; `FindSubFun`'s signature is unchanged | M |
-| 2.6 | **Locals on a stack** (F2) instead of hashing into the lower `g_vartbl`, then **each SUB's parameter list read once** (F1), then the **packed parameter blocks** (`a856559`, needs 2.5). Skip F3a (needs symbols). | `a7154a1`, `960ba97` (F1 part), `c934ce4`, `a856559` | Fixes "Too many local variables" after deep recursion; text SUB-call loops 10–11% faster | The bridge's local recreation (`bc_bridge.c:473-576`) keeps its semantics; re-test C2–C4 | M |
-| 2.7 | **Variable records in the heap** behind a `VREC()` accessor. The mechanical accessor commit lands first, then the storage change. Skip the PSRAM overflow (`db2353e`) at first. | `066f80b`, then `d373ce6`, `509622a`, `6f3c721`, `b833ce8`, `57b74f8` | +20–24 KB heap on the RP2040, +40–56 KB on the RP2350; RP2040 1–2% slower | **Largest bridge change:** 36 `g_vartbl` references in `bc_bridge.c` (including full-table name scans), 8 in `bc_source.c`, 4 in `bc_vm.c`, all moved to `VREC`. The VM's heap grows with the interpreter's. Prerequisite for Phase 4. | L |
-| 2.8 | **DO-loop fast path:** a `var OP number` condition is resolved once when the loop starts. Take the main-branch rewrite, which uses `VREC`. | `c50b6bc` | `DO WHILE i%<100000` 1.50→0.60 s (RP2040) | None; the VM compiles DO loops itself | S |
-
-Optional later: the IF jump table (no format change).
-
-**Compatibility decisions needed before 2.7.** The heap variable records
-change the CSUB CallTable entry at 0x60, remove `PEEK`/`POKE VARTBL`, change
-the SAVE CONTEXT format, and move heap sizes. See Open decisions.
-
-Exit: benchmarks recorded after each step; RUN-mode speedups visible on device; VM unchanged or faster.
-
-## Phase 3 — VM fidelity
-
-Make what the VM already compiles behave exactly like the interpreter.
-Independent of fallback, and shippable on its own.
-
-- [ ] **Error state:**
-  - Compile `MM.*` names to their MM.INFO codes, as the tokeniser does (C7). This fixes V1.
-  - `ON ERROR SKIP` counts down once per statement and resumes at the next statement with the operand stack reset, exactly as the interpreter does (C5). **Decided:** no compatibility constraint from existing FRUN behaviour.
-  - Guard bridged functions with `setjmp(ErrNext)`, check stack underflow, and restore registers and sync on the error path (C6). This fixes V2.
-- [ ] **Interrupts under FRUN (C1).** Once 2.3 is in, the VM dispatches interrupts itself:
-  - On a pending interrupt at a statement boundary, push a VM frame and call the interrupt SUB as a compiled call; IRETURN / END SUB returns to the VM.
-  - Interrupt SUBs the VM can't compile run through the bridge, with `InterruptReturn` honoured.
-  - Test with Phase 0's tick timer.
-- [ ] **Bridge state flow:** local strings get their own storage (C2); by-ref parameters go through `local_ref_val` (C3); local arrays sync back and rebind (C4).
-- [x] **Typed bridged functions** (C8): a bridged function that chooses its result type at run time is typed from its sub-function keyword (`MATH`, `STR2BIN`, `SPRITE`, `GPS`), the called function (`CALL("name")`) or the assignment target (`EVAL`, `CALL`); the bridge converts an integer or float result to the compiled type. `CHOICE` compiles natively and evaluates only the selected value. Tests `t272_runtime_typed_functions`, fidelity `c08`.
-- [ ] **Bridged MM.INFO and STR$:** all `MM.INFO(` forms by bridging (V7) and `STR$(x, m, n)` (V8).
-- [ ] **TRACE** prints line numbers in the VM (C9).
-- [ ] **Runtime errors as the interpreter raises them:** the interpreter's wording (C17), its argument range checks (C18), READ / `STEP 0` behaviour (C19), and file paths and file errors through the interpreter's path code (C20). LENGTH on string scalars (C15) and `LOCAL … LENGTH` (C16).
-- [ ] **Remaining VM rows from the true-up survey:** whole-array copy (V3), `DO UNTIL` (V4, interpreter side), MIN/MAX on long lines (V6), the `INT` range error matching the interpreter (W13), `Choice`, `MM.END` and assignment on the first `=` (W5, W7, W8) where the VM shares the bug.
-- [ ] **Audit and test the rest:** CHAIN (today it would act on the bridge's copy of the program), RUN inside a program, `CONTINUE` after Ctrl-C, `MM.STARTUP`, `END` inside nested calls.
-
-Exit: every fidelity test for C1–C20 and V1–V9 passes in compare mode.
-
-## Phase 4 — Bridge on shared storage
-
-Remove sync for globals so falling back costs little (C13). The prerequisite is 2.7.
-
-- [ ] **Globals live in the interpreter's records.** At compile/start time each VM global slot is bound to `&VREC(vi)->val` (`BCValue` and the record's value field are both 8-byte unions). Global numbers, strings, arrays and structs need no copying across a bridge. Handle strings with LENGTH, short strings stored in `dims`, type rules and OPTION EXPLICIT. Fast-loop register write-back (`bc_vm.c:4872ff, 5280`) still applies.
-- [ ] **Locals stay in VM slots** for speed (Fibonacci gains ~25×). A bridged statement syncs **only the locals it references**: the compiler records that set per bridge site, replacing the all-slot walk.
-- [ ] **Point the bridge at `ProgMemory`** (or the RUN image) instead of keeping a second tokenised copy (C13, `bc_bridge.c:897`). This saves program-size RAM on the RP2040.
-- [ ] Re-measure the benchmarks; bridging cost per statement recorded.
-
-Exit: a statement that falls back costs about as much as interpreting it, plus the referenced-locals sync.
-
-## Phase 5 — Per-statement fallback
-
-- [ ] **Compiler checkpoint and rollback** per statement: `code_len`, fixups, constants, slots, nesting, labels, line map, error flag. On a bridgeable error, roll back and emit a bridge record for the statement instead.
-- [ ] **Classify the 276 error sites:**
-  - **Bridgeable:** unsupported command or function forms, and static type errors. The interpreter only raises those when the line runs, so a line that never runs mustn't fail the compile.
-  - **Hard errors:** nesting and control structure (NEXT without FOR), `'!ASM`/`'!FAST` pragmas.
-  - **Whole-program fallback:** capacity limits (code, slots, SUBs) under `OPTION COMPILE`; a hard error under `FRUN`.
-- [ ] **Expression-level bridge:** an uncompilable expression inside a compiled statement (an IF/WHILE condition, an argument) is evaluated by the interpreter's `evaluate()`, typed by context. The statement itself stays compiled.
-- [ ] **Control flow stays native.** GOTO, GOSUB, RETURN, EXIT, IRETURN and block statements are always compiled (C10). If one can't be compiled, that's a hard error or a whole-program fallback, never a statement bridge.
-- [ ] **Coverage counters:** compiled vs bridged statements, executed counts, and the first bridge reason per line, for `MM.INFO(COMPILE)` and a `--vm-report` host flag.
-
-Exit: every program in `ports/host_native/tests/` and the benchmark corpus compiles. Unsupported forms appear as bridges in the coverage report, not as compile errors.
-
-## Phase 6 — `OPTION COMPILE` and `RUN`
-
-**Decided 2026-12-07: code this early.** It lands right after Phase 0, with
+**Decided 2026-12-07: code this early.** It landed right after Phase 0, with
 **whole-program fallback**: if the program doesn't compile, RUN runs it
 interpreted and `MM.INFO(COMPILE)` says why. Every later phase widens what
-compiles; Phase 5 replaces whole-program fallback with per-statement
-fallback. Until Phase 3 makes interrupts work in the VM (C1), a program that
+compiles; Phase 7 replaces whole-program fallback with per-statement
+fallback. Until Phase 5 makes interrupts work in the VM (C1), a program that
 arms an interrupt (`SETTICK`, `SETPIN … , INT`, `ON KEY`, and the other
 `IntSignal` sources) also runs interpreted, with that reason. The default is
 **OFF**.
 
-- [x] **Option storage:** `Option.Compile` takes one byte of the old `spare3[3]` (`FileIO.h:194`), so the layout doesn't change and nobody's options reset; OPTIONS.INI carries it as `Compile`. Values ON / OFF, default OFF; SHADOW is rejected with an error until Phase 7. Accepted in a program as well as at the prompt, as upstream; it saves only when the value changes. `OPTION LIST` shows `OPTION COMPILE ON` on every port (`option_print_common()`). On builds without the VM the option is accepted and RUN stays interpreted.
+- [x] **Option storage:** `Option.Compile` takes one byte of the old `spare3[3]` (`FileIO.h:194`), so the layout doesn't change and nobody's options reset; OPTIONS.INI carries it as `Compile`. Values ON / OFF, default OFF; SHADOW is rejected with an error until Phase 8. Accepted in a program as well as at the prompt, as upstream; it saves only when the value changes. `OPTION LIST` shows `OPTION COMPILE ON` on every port (`option_print_common()`). On builds without the VM the option is accepted and RUN stays interpreted.
 - [x] **The `do_run()` hook** (`Commands.c`), after `PrepareProgram()`: `bc_run_compiled_program()` lists the program with `llist()`, one text line per program line, compiles it, and runs it on the VM against the `ProgMemory` and `subfun[]` that RUN already prepared, with no second tokenised copy. This covers `RUN`, `RUN "file"`, AUTORUN and the editor. From the prompt the command line then ends as at the end of a program; from a running program, control returns to the prompt.
 - [x] **Library:** run interpreted, reason `library in use`.
-- [x] **Whole-program fallback** (until Phase 5): RUN interprets the program, silently, when it uses a library, fails to compile, runs out of memory compiling, or arms an interrupt (until C1). The compiler flags `SETTICK`, `IRETURN`, `INTERRUPT`, `IR`, `KEYPAD`, `ON KEY`, `ON PS2`, `SETPIN … INTH/INTL/INTB`, and any command given a SUB name as an argument (`PLAY … , done`, `GUI INTERRUPT down`, …).
-- [x] **`MM.INFO(COMPILE)`** returns `OFF`, `ON` (nothing run yet), `VM`, or `TEXT: <reason>` (`interrupt (SETTICK)`, `compile error at line N: …`, `library in use`, `not enough memory to compile`, …) on all four `fun_info` implementations, and from compiled code. The `n% compiled` figure comes with Phase 5's coverage counters.
+- [x] **Whole-program fallback** (until Phase 7): RUN interprets the program, silently, when it uses a library, fails to compile, runs out of memory compiling, or arms an interrupt (until C1). The compiler flags `SETTICK`, `IRETURN`, `INTERRUPT`, `IR`, `KEYPAD`, `ON KEY`, `ON PS2`, `SETPIN … INTH/INTL/INTB`, and any command given a SUB name as an argument (`PLAY … , done`, `GUI INTERRUPT down`, …).
+- [x] **`MM.INFO(COMPILE)`** returns `OFF`, `ON` (nothing run yet), `VM`, or `TEXT: <reason>` (`interrupt (SETTICK)`, `compile error at line N: …`, `library in use`, `not enough memory to compile`, …) on all four `fun_info` implementations, and from compiled code. The `n% compiled` figure comes with Phase 7's coverage counters.
 - [x] Bare `FRUN` (no file) compiles the program in memory; `FRUN "file"` is unchanged.
 - [ ] **Optional:** cache the compiled program keyed by a CRC of program + library, as upstream does, if compile time on device is noticeable. Measure first.
 - [x] Host tests: compare mode runs a third leg, `RUN` under `OPTION COMPILE ON` (`mmbasic_test --run-compiled` runs it alone), and checks its output against the interpreter's. `run_tests.sh` reports how many tests ran on the VM. `run_compile_option_tests.sh` (gated in `validate_all.sh`) covers the option, OPTION LIST, each fallback reason, MM.INFO(COMPILE) and bare FRUN. Scripted host runs no longer read or write `options.ini`, so one test's OPTION settings can't reach another.
@@ -271,35 +187,136 @@ The new leg exposed VM bugs, fixed with this phase:
   The compare harness's `EXPECT_ERROR_LINE:` header checks the line in the
   interpreter and compiled-RUN legs. The messages themselves are C17–C20.
 
-## Phase 7 — SHADOW on device
+## Phase 2 — Interpreter bug fixes (done)
+
+The VM delegates to the interpreter for every bridged statement, so
+interpreter bugs are VM bugs too. This phase is `upstream-trueup-plan.md` T1
+(memory safety, M1–M17) and the interpreter half of T2 (W1–W18), plus three
+more upstream fixes found in this pass:
+
+- [x] `CountLines` uses `p[0]` where it should use `p[1]` (`MMBasic.c:2419`). Upstream `1a999a3`. Test `t270_error_line_after_label` (a one-letter label put errors on the wrong line).
+- [x] The IRETURN stub `static char rti[2]` has no room for its terminator (`MM_Misc.c:2735`). Upstream `fc1ca32`. The shared-runtime ports' `[3]` stubs are `[4]` too.
+- [x] The I2C slave ready bits are cleared with a non-atomic `&= ~` (`drivers/i2c_bus/I2C.c:101-116`) while interrupt handlers set them. Upstream `0227df6`. `hal_i2c_slave_status_clear()`: interrupts masked on RP, atomic read-modify-writes on both sides on the dual-core ESP32-S3.
+
+Exit: survey §2.1 and §2.2 have no open rows.
+
+## Phase 3 — VM fidelity
+
+Make what the VM already compiles behave exactly like the interpreter.
+Independent of fallback and of Phase 4, and shippable on its own. The two
+items that touch code Phase 4 rewrites (bridged locals, interrupts) are
+Phase 5.
+
+- [ ] **Error state:**
+  - Compile `MM.*` names to their MM.INFO codes, as the tokeniser does (C7). This fixes V1.
+  - `ON ERROR SKIP` counts down once per statement and resumes at the next statement with the operand stack reset, exactly as the interpreter does (C5). **Decided:** no compatibility constraint from existing FRUN behaviour.
+  - Guard bridged functions with `setjmp(ErrNext)`, check stack underflow, and restore registers and sync on the error path (C6). This fixes V2.
+- [x] **Typed bridged functions** (C8): a bridged function that chooses its result type at run time is typed from its sub-function keyword (`MATH`, `STR2BIN`, `SPRITE`, `GPS`), the called function (`CALL("name")`) or the assignment target (`EVAL`, `CALL`); the bridge converts an integer or float result to the compiled type. `CHOICE` compiles natively and evaluates only the selected value. Tests `t272_runtime_typed_functions`, fidelity `c08`.
+- [ ] **Bridged MM.INFO and STR$:** all `MM.INFO(` forms by bridging (V7) and `STR$(x, m, n)` (V8).
+- [ ] **TRACE** prints line numbers in the VM (C9).
+- [ ] **Runtime errors as the interpreter raises them:** the interpreter's wording (C17), its argument range checks (C18), READ / `STEP 0` behaviour (C19), and file paths and file errors through the interpreter's path code (C20), with one table of open files that bridged file functions see (C22). LENGTH on string scalars (C15) and `LOCAL … LENGTH` (C16).
+- [ ] **Remaining VM rows from the true-up survey:** whole-array copy (V3), integer `^` with a variable exponent (V10: the interpreter's result type follows the exponent's sign at run time), and `PRINT #n` counting `TAB()` and `POS` from the file's own column (V11).
+- [x] VM halves of W5, W7, W8 and W13: bracketed assignment commands (`MID$(`, `BYTE(`, `BIT(`, `PIN(` …) bridge instead of compiling as array assignments; `END` and the end of the program call a compiled `SUB MM.END`; `CHOICE` truthiness; `INT`, `FIX` and `CINT` return range-checked integers. Also: `MIN`/`MAX` take one or more values, integer `^` with a non-negative constant exponent is an integer, a float `^` that overflows is "Overflow". Tests `t284`, `t288`, `t289`, `t272`, `t294`–`t296`.
+- [ ] **Audit and test the rest:** CHAIN (today it would act on the bridge's copy of the program), RUN inside a program, `CONTINUE` after Ctrl-C, `MM.STARTUP`, `END` inside nested calls.
+
+Exit: the fidelity tests for C5–C9, C15–C20, C22 and V1–V11 pass in compare
+mode. C11 is fixed by step 4.4, C21 in Phase 6.
+
+## Phase 4 — Upstream interpreter redesigns
+
+These go in dependency order. Each states what it changes for the VM.
+Upstream's save-time symbols (S5/S6) are **skipped**: they change the token
+format across every port, need the `T_NEWLINE` skip byte we don't have, and
+give FRUN nothing, since it compiles from source.
+
+| Step | Redesign | Upstream | What it bought upstream | Effect on our VM | Size |
+|---|---|---|---|---|---|
+| 4.1 | **Heap search hint** in `GetMemory` **and `TryGetMemory`** (the VM's allocator). Keep the ESP32 `FreeMemory` walk-stop guard. | `b4ef437` (+ `82233c1` PSRAM) | LOCAL string/array calls 33–62% faster with a full heap | Faster VM allocation | S |
+| 4.2 | **Stack check as an inline compare,** plus a low-water warning at the prompt, behind a new HAL stack-bounds function. Today `__get_MSP` returns `0xFFFFFFFF` on host, ESP32 and pc386, so stack checking is off on those ports. | `4bc9977` | 2.1–2.6% of every RP2040 workload | Applies inside bridged calls; the VM's own recursion should call it too | S |
+| 4.3 | **Interrupt sources signal when ready:** `IntSignal()` from each source replaces the full scan per statement. Needs a HAL critical section and an optional edge-latch hook; a port without the hook keeps today's scan (`INT_POLL_SCAN`). | `cc801c9` (= `791bf93` + `6c6fdd8`) | Statement loops 30% faster with SETTICK armed | The VM's interrupt check becomes a cheap flag test, which is a prerequisite for C1 in Phase 5 | M (~670 lines, ~90 call sites in our HAL drivers) |
+| 4.4 | **String cores** (`StrMid`, `StrInstr`, `StrVal`, …) as plain-C functions; interpreter `fun_*` and **the VM's string opcodes** both call them. | `bca6449` / `3b810e0` | No speed change; one implementation | Fixes C11 and any other VM/interpreter string mismatches by construction | S–M |
+| 4.5 | **One index for SUBs, FUNCTIONs, labels and line numbers,** replacing the linear `FindSubFun` / `findlabel` / `findline` scans, the pairwise duplicate check in `PrepareProgram`, and the RP2350 `funtbl_port.c` hook. Rebuild it after RESTORE CONTEXT. | `825ade6`, `39bec4b` | GOSUB to a far label 60.5→5.7 µs on the RP2040; SUB call in a 200-SUB program 28.3→15.3 µs; RP2350 +18–20 KB heap | `bc_bridge.c:845-980` stops rebuilding `subfun[]` through the port hash hooks and makes one core call; `FindSubFun`'s signature is unchanged | M |
+| 4.6 | **Locals on a stack** (F2) instead of hashing into the lower `g_vartbl`, then **each SUB's parameter list read once** (F1), then the **packed parameter blocks** (`a856559`, needs 4.5). Skip F3a (needs symbols). | `a7154a1`, `960ba97` (F1 part), `c934ce4`, `a856559` | Fixes "Too many local variables" after deep recursion; text SUB-call loops 10–11% faster | The bridge's local recreation (`bc_bridge.c:473-576`) keeps its semantics; C2–C4 are fixed after this, in Phase 5 | M |
+| 4.7 | **Variable records in the heap** behind a `VREC()` accessor. The mechanical accessor commit lands first, then the storage change. Skip the PSRAM overflow (`db2353e`) at first. | `066f80b`, then `d373ce6`, `509622a`, `6f3c721`, `b833ce8`, `57b74f8` | +20–24 KB heap on the RP2040, +40–56 KB on the RP2350; RP2040 1–2% slower | **Largest bridge change:** 36 `g_vartbl` references in `bc_bridge.c` (including full-table name scans), 8 in `bc_source.c`, 4 in `bc_vm.c`, all moved to `VREC`. The VM's heap grows with the interpreter's. Prerequisite for Phase 6. | L |
+| 4.8 | **DO-loop fast path:** a `var OP number` condition is resolved once when the loop starts. Take the main-branch rewrite, which uses `VREC`. | `c50b6bc` | `DO WHILE i%<100000` 1.50→0.60 s (RP2040) | None; the VM compiles DO loops itself | S |
+
+Optional later: the IF jump table (no format change).
+
+**Compatibility break in 4.7 (decided: accepted).** The heap variable
+records change the CSUB CallTable entry at 0x60, remove `PEEK`/`POKE VARTBL`,
+change the SAVE CONTEXT format, and move heap sizes. See Decisions.
+
+Exit: benchmarks recorded after each step; RUN-mode speedups visible on device; VM unchanged or faster.
+
+## Phase 5 — VM bridge state and interrupts
+
+The VM fidelity work that depends on Phase 4: bridged locals change shape
+with locals on a stack (4.6) and heap variable records (4.7), and the VM's
+interrupt check relies on interrupt sources signalling (4.3).
+
+- [ ] **Bridge state flow:** local strings get their own storage (C2); by-ref parameters go through `local_ref_val` (C3); local arrays sync back and rebind (C4).
+- [ ] **Interrupts under FRUN (C1).** The VM dispatches interrupts itself:
+  - On a pending interrupt at a statement boundary, push a VM frame and call the interrupt SUB as a compiled call; IRETURN / END SUB returns to the VM.
+  - Interrupt SUBs the VM can't compile run through the bridge, with `InterruptReturn` honoured.
+  - Test with Phase 0's tick timer; `t259`–`t261` then run in every leg.
+  - `OPTION COMPILE` stops falling back to the interpreter when a program arms an interrupt.
+
+Exit: the fidelity tests for C1–C3 pass in compare mode.
+
+## Phase 6 — Bridge on shared storage
+
+Remove sync for globals so falling back costs little (C13). The prerequisite is 4.7.
+
+- [ ] **Globals live in the interpreter's records.** At compile/start time each VM global slot is bound to `&VREC(vi)->val` (`BCValue` and the record's value field are both 8-byte unions). Global numbers, strings, arrays and structs need no copying across a bridge. Handle strings with LENGTH, short strings stored in `dims`, type rules and OPTION EXPLICIT. Fast-loop register write-back (`bc_vm.c:4872ff, 5280`) still applies.
+- [ ] **Locals stay in VM slots** for speed (Fibonacci gains ~25×). A bridged statement syncs **only the locals it references**: the compiler records that set per bridge site, replacing the all-slot walk.
+- [ ] **One name, one type (C21):** VM globals and locals are keyed by the name without its suffix, as the interpreter's records are, and a second type under one name is "Different type already declared".
+- [ ] **Point the bridge at `ProgMemory`** (or the RUN image) instead of keeping a second tokenised copy (C13, `bc_bridge.c:897`). This saves program-size RAM on the RP2040.
+- [ ] Re-measure the benchmarks; bridging cost per statement recorded.
+
+Exit: a statement that falls back costs about as much as interpreting it, plus the referenced-locals sync.
+
+## Phase 7 — Per-statement fallback
+
+- [ ] **Compiler checkpoint and rollback** per statement: `code_len`, fixups, constants, slots, nesting, labels, line map, error flag. On a bridgeable error, roll back and emit a bridge record for the statement instead.
+- [ ] **Classify the 276 error sites:**
+  - **Bridgeable:** unsupported command or function forms, and static type errors. The interpreter only raises those when the line runs, so a line that never runs mustn't fail the compile.
+  - **Hard errors:** nesting and control structure (NEXT without FOR), `'!ASM`/`'!FAST` pragmas.
+  - **Whole-program fallback:** capacity limits (code, slots, SUBs) under `OPTION COMPILE`; a hard error under `FRUN`.
+- [ ] **Expression-level bridge:** an uncompilable expression inside a compiled statement (an IF/WHILE condition, an argument) is evaluated by the interpreter's `evaluate()`, typed by context. The statement itself stays compiled.
+- [ ] **Control flow stays native.** GOTO, GOSUB, RETURN, EXIT, IRETURN and block statements are always compiled (C10). If one can't be compiled, that's a hard error or a whole-program fallback, never a statement bridge.
+- [ ] **Coverage counters:** compiled vs bridged statements, executed counts, and the first bridge reason per line, for `MM.INFO(COMPILE)` and a `--vm-report` host flag.
+
+Exit: every program in `ports/host_native/tests/` and the benchmark corpus compiles. Unsupported forms appear as bridges in the coverage report, not as compile errors.
+
+## Phase 8 — SHADOW on device
 
 - [ ] `OPTION COMPILE SHADOW`: wherever the VM computes a value (assignment right-hand side, IF/ELSEIF/DO/LOOP condition, drawing arguments), re-evaluate it with the interpreter and stop at the first bit that differs: `SHADOW: compiled 3.5, text 3.25`.
 - [ ] Skip checking where the interpreter would repeat a side effect: statements calling a user FUNCTION, `RND`, `TIMER`, `INKEY$`, `KEYDOWN(`, `MATH(RAND)` or `MM.INFO(`, as upstream does.
-- [ ] Depends on Phase 4 (the interpreter must see the same globals) and Phase 5 (the expression bridge is the re-evaluation path).
+- [ ] Depends on Phase 6 (the interpreter must see the same globals) and Phase 7 (the expression bridge is the re-evaluation path).
 
-## Phase 8 — Performance follow-ups
+## Phase 9 — Performance follow-ups
 
 Only after fidelity is done and measured:
 
 - Re-run the device benchmark comparison against upstream Route B.
-- Raise the RP2040 compile-table limits if Phase 6 programs hit them, within the heap gained in 2.7.
+- Raise the RP2040 compile-table limits if `OPTION COMPILE` programs hit them, within the heap gained in 4.7.
 - **Line map (C14):** store it compactly (line deltas, or entries only where a jump or error lookup needs them) so `solar_eclipse.bas` compiles on RP2350.
 - **LOCAL arrays:** a SUB that creates three LOCAL arrays is slower in the VM than in the interpreter (baseline: 3.29 µs against 2.40 µs per call).
 - Check the pc386 floppy size after each phase.
 - Revisit save-time symbols only if RUN-mode interpretation still matters once `OPTION COMPILE ON` is common.
 
-## Sequencing and parallelism
+## Order
+
+Phases are numbered in the order they run.
 
 ```
-P0 ── P6 (whole-program fallback) ─┬─ P1 ── P2.1 … P2.8 ── P4 ── P5 ── P7 ── P8
-                                   └─ P3 (error state, bridge state, typed functions)
-                                         └─ P3 interrupts (needs P2.3)
+P0 ── P1 ── P2 ── P3 ── P4.1 … P4.8 ── P5 ── P6 ── P7 ── P8 ── P9
 ```
 
-Phase 6 ships first, behind whole-program fallback, so `OPTION COMPILE ON`
-is usable from the start and each later phase shows up as more programs
-reported `VM` by `MM.INFO(COMPILE)`. Phase 3 can run alongside Phases 1–2,
-except VM interrupts, which wait for 2.3.
+`OPTION COMPILE` (Phase 1) shipped first, behind whole-program fallback, so
+each later phase shows up as more programs reported `VM` by
+`MM.INFO(COMPILE)`. Phase 3 depends only on Phase 2 and could run alongside
+Phase 4; Phase 5 needs 4.3, 4.6 and 4.7.
 
 ## Decisions
 
@@ -307,11 +324,11 @@ Decided 2026-12-07:
 
 - **`ON ERROR SKIP` in the VM matches the interpreter exactly.** There are no
   backward-compatibility concerns for existing FRUN programs.
-- **`OPTION COMPILE` is coded early** (Phase 6 right after Phase 0), with
-  whole-program fallback until Phase 5.
+- **`OPTION COMPILE` is coded early** (Phase 1, right after Phase 0), with
+  whole-program fallback until Phase 7.
 - **Default `OFF`.**
 
-- **Variable records move into the heap (2.7), accepting the compatibility
+- **Variable records move into the heap (4.7), accepting the compatibility
   break** that upstream made: CSUB CallTable 0x60 (`PicoCFunctions.h:74`),
   `PEEK/POKE VARTBL` (`MM_Misc.c:2527, 2697`) and the SAVE CONTEXT format
   (`FileIO.c:1537`) follow upstream's new behaviour.

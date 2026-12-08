@@ -2333,11 +2333,8 @@ void cmd_ctrlval(void) {
     if (*cmdline == '#') cmdline++;
     r = getint(cmdline, 1, Option.MaxCtrls - 1);
     if (Ctrl[r].type == 0) error("Control #% does not exist", r);
-    while (*cmdline && tokenfunction(*cmdline) != op_equal) cmdline++; // search for the = symbol
-    if (!*cmdline) error("Syntax");
-    ++cmdline; // step over the = symbol
-    skipspace(cmdline);
-    if (!*cmdline || *cmdline == '\'') error("Syntax");
+    cmdline = GetAssignedValue(cmdline); // the '=' after the closing bracket
+    if (*cmdline == '\'') error("Syntax");
     switch (Ctrl[r].type) {
     case CTRL_BUTTON:
     case CTRL_SWITCH:

@@ -515,15 +515,6 @@ void CallExecuteProgram(char * p) {
 
 #include "bytecode.h"
 
-int port_usb_count(void) {
-    return 0;
-}
-int port_usb_hid_field(int n, int field) {
-    (void)n;
-    (void)field;
-    return 0;
-}
-
 int port_mount_sd_drive(void) {
     /* A:/B:/C: are mounted from kmain via FatFs over FDC/ATA. Nothing
      * to do here — already mounted. SDCardStat-clear matches host. */
@@ -557,12 +548,6 @@ void port_drive_check(char drive) {
 void port_picocalc_set_keyboard_backlight(int level) {
     (void)level;
 }
-int port_picocalc_battery_pct(void) {
-    return 0;
-}
-int port_picocalc_is_charging(void) {
-    return 0;
-}
 void port_picocalc_factory_reset_options(void) {}
 
 void port_print_supported_boards(void) {}
@@ -580,14 +565,6 @@ void port_print_lcd_spi(void) {}
 void port_print_keyboard_heartbeat(void) {}
 void port_print_usb_kb_repeat(void) {}
 void port_clear_lcd_spi_if_shares_system(void) {}
-int port_pinno_alias_for_name(const char * n) {
-    (void)n;
-    return 0;
-}
-int port_pin_is_reserved_alias(int p) {
-    (void)p;
-    return 0;
-}
 const char * port_pin_reserved_label(int p) {
     (void)p;
     return NULL;
@@ -631,19 +608,7 @@ int port_audio_i2s_pio_slice(int p1, int p2) {
     return 0;
 }
 
-int port_mminfo_interrupts(int64_t * o) {
-    (void)o;
-    return 0;
-}
 int port_mminfo_touch_status(unsigned char * o) {
-    (void)o;
-    return 0;
-}
-int port_mminfo_scroll_start(int64_t * o) {
-    (void)o;
-    return 0;
-}
-int port_mminfo_screenbuff(int64_t * o) {
     (void)o;
     return 0;
 }

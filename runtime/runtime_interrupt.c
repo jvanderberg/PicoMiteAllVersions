@@ -15,6 +15,10 @@
 #define MMB_HOT_FUNC(name) name
 #endif
 
+/* The depth ON ERROR SKIP's count is used up at, saved with the count while an
+   interrupt runs.  Interrupts do not nest, so one slot holds it. */
+static int saved_error_skip_depth;
+
 void MMB_HOT_FUNC(mmbasic_runtime_interrupt_save_error_state)(
     int * saved_option_error_skip,
     char * saved_error_message,
@@ -26,6 +30,7 @@ void MMB_HOT_FUNC(mmbasic_runtime_interrupt_save_error_state)(
     if (saved_option_error_skip) {
         *saved_option_error_skip = option_error_skip ? *option_error_skip : 0;
     }
+    saved_error_skip_depth = ErrorSkipDepth;
     if (option_error_skip) *option_error_skip = 0;
     if (saved_error_message && saved_error_message_size && error_message) {
         strncpy(saved_error_message, error_message, saved_error_message_size - 1);
@@ -43,9 +48,11 @@ void MMB_HOT_FUNC(mmbasic_runtime_interrupt_restore_error_state)(
     int * option_error_skip,
     char * error_message,
     int * errno_value) {
+    ErrorSkipDepth = saved_error_skip_depth;
     if (option_error_skip) {
+        /* + 1 for IRETURN itself, where ExecuteProgram counts it */
         *option_error_skip = saved_option_error_skip > 0
-                                 ? saved_option_error_skip + 1
+                                 ? saved_option_error_skip + (ExecDepth <= ErrorSkipDepth ? 1 : 0)
                                  : saved_option_error_skip;
     }
     if (error_message && saved_error_message) strcpy(error_message, saved_error_message);

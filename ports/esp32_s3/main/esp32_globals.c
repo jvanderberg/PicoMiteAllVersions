@@ -40,18 +40,6 @@ void SoftReset(void) {
     esp_restart();
 }
 
-/* Stdio scope doesn't expose hardware register peek/poke. Return zero
- * so BASIC PEEK("...") / POKE paths error out cleanly via their
- * address-zero checks. */
-unsigned int GetPeekAddr(unsigned char * p) {
-    (void)p;
-    return 0;
-}
-unsigned int GetPokeAddr(unsigned char * p) {
-    (void)p;
-    return 0;
-}
-
 /* xchg_byte — SPI bit-bang exchange function pointer used by SPI
  * comms over GP pins. Stdio scope has no software SPI exposed; the
  * no-op accepts but discards data, returning 0. */

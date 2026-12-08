@@ -68,67 +68,6 @@ extern void SetBacklightSSD1963(int intensity);
 extern MMFLOAT FDiv(MMFLOAT a, MMFLOAT b);
 extern MMFLOAT FMul(MMFLOAT a, MMFLOAT b);
 extern MMFLOAT FSub(MMFLOAT a, MMFLOAT b);
-const char * PinFunction[] = {
-    "OFF",
-    "AIN",
-    "DIN",
-    "FIN",
-    "PER",
-    "CIN",
-    "INTH",
-    "INTL",
-    "DOUT",
-    "HEARTBEAT",
-    "INTB",
-    "UART0TX",
-    "UART0RX",
-    "UART1TX",
-    "UART1RX",
-    "I2C0SDA",
-    "I2C0SCL",
-    "I2C1SDA",
-    "I2C1SCL",
-    "SPI0RX",
-    "SPI0TX",
-    "SPI0SCK",
-    "SPI1RX",
-    "SPI1TX",
-    "SPI1SCK",
-    "IR",
-    "INT1",
-    "INT2",
-    "INT3",
-    "INT4",
-    "PWM0A",
-    "PWM0B",
-    "PWM1A",
-    "PWM1B",
-    "PWM2A",
-    "PWM2B",
-    "PWM3A",
-    "PWM3B",
-    "PWM4A",
-    "PWM4B",
-    "PWM5A",
-    "PWM5B",
-    "PWM6A",
-    "PWM6B",
-    "PWM7A",
-    "PWM7B",
-    "ADCRAW",
-    "PWM8A",
-    "PWM8B",
-    "PWM9A",
-    "PWM9B",
-    "PWM10A",
-    "PWM10B",
-    "PWM11A",
-    "PWM11B",
-    "PIO0",
-    "PIO1",
-    "PIO2",
-    "FFIN",
-};
 ;
 
 /* ExtCurrentConfig[] is defined in core/state/pin_state.c.
@@ -207,24 +146,8 @@ void writeIRclock(uint64_t timeset) {
 /* PINMAP[] and codemap() are per-port data + helper. Defined in
  * ports/<COMPILE>/pin_tables.c and declared in External.h via
  * `extern const uint8_t PINMAP[]` + `int codemap(int pin)`. Core
- * references them without a target-macro gate. */
-int codecheck(unsigned char * line) {
-    if ((line[0] == 'G' || line[0] == 'g') && (line[1] == 'P' || line[1] == 'p')) {
-        line += 2;
-        if (isnamestart(*line) || *line == '.') return 1;
-
-        if (isdigit(*line) && !isnamechar(line[1])) {
-            return 0;
-        }
-        line++;
-
-        if (!(isdigit(*line))) return 2;
-        line++;
-        if (isnamechar(*line)) return 3;
-    } else
-        return 4;
-    return 0;
-}
+ * references them without a target-macro gate. codecheck() is in
+ * shared/mmbasic/mm_info_shared.c. */
 /* PWM-wrap callback used by the RP2350 fast-timer path. Installed only
  * by the rp2350 fast-timer driver, which acknowledges the wrap IRQ
  * before invoking it; on other ports the function sits unused in flash
@@ -373,10 +296,7 @@ void cmd_pin(void) {
     pin = getinteger(cmdline);
     if (!code) pin = codemap(pin);
     if (IsInvalidPin(pin)) error("Invalid pin");
-    while (*cmdline && tokenfunction(*cmdline) != op_equal) cmdline++;
-    if (!*cmdline) error("Invalid syntax");
-    ++cmdline;
-    if (!*cmdline) error("Invalid syntax");
+    cmdline = GetAssignedValue(cmdline); // the '=' after the closing bracket
     value = getinteger(cmdline);
     ExtSet(pin, value);
 }
@@ -1509,10 +1429,7 @@ void cmd_port(void) {
     if ((argc & 0b11) != 0b11) error("Invalid syntax");
     if (!strchr((char *)cmdline, ')')) error("Syntax");
     // step over the equals sign and get the value for the assignment
-    while (*cmdline && tokenfunction(*cmdline) != op_equal) cmdline++;
-    if (!*cmdline) error("Invalid syntax");
-    ++cmdline;
-    if (!*cmdline) error("Invalid syntax");
+    cmdline = GetAssignedValue(cmdline); // the '=' after the closing bracket
     value = getinteger(cmdline);
     uint64_t mask = 0, setmask = 0, readmask;
 
@@ -3186,6 +3103,9 @@ void MIPS16 ClearExternalIO(void) {
     ADCInterrupt = NULL;
     CSubInterrupt = NULL;
     CSubComplete = 0;
+    /* A CSUB's tick and interrupt vectors point into the program that set
+       them: the next program must not inherit a call into wherever that code was. */
+    CFuncmSec = CFuncInt1 = CFuncInt2 = CFuncInt3 = CFuncInt4 = (unsigned int)NULL;
     keyselect = 0;
     g_myrand = NULL;
     CMM1 = 0;

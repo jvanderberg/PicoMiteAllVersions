@@ -415,25 +415,7 @@ void DrawRectangleSPI(int x1, int y1, int x2, int y2, int c) {
     } else {
         int i, t, y;
         unsigned char * p;
-        // make sure the coordinates are kept within the display area
-        if (x2 <= x1) {
-            t = x1;
-            x1 = x2;
-            x2 = t;
-        }
-        if (y2 <= y1) {
-            t = y1;
-            y1 = y2;
-            y2 = t;
-        }
-        if (x1 < 0) x1 = 0;
-        if (x1 >= HRes) x1 = HRes - 1;
-        if (x2 < 0) x2 = 0;
-        if (x2 >= HRes) x2 = HRes - 1;
-        if (y1 < 0) y1 = 0;
-        if (y1 >= VRes) y1 = VRes - 1;
-        if (y2 < 0) y2 = 0;
-        if (y2 >= VRes) y2 = VRes - 1;
+        if (!ClipRectangle(&x1, &y1, &x2, &y2)) return;
         DefineRegionSPI(x1, y1, x2, y2, 1);
         if (Option.DISPLAY_TYPE == ILI9488 || Option.DISPLAY_TYPE == ILI9488P || Option.DISPLAY_TYPE == ILI9481IPS) {
             i = x2 - x1 + 1;
@@ -541,25 +523,7 @@ void PhysicalDrawRectSPI(int x1, int y1, int x2, int y2, int c) {
 void DrawRectangleSPISCR(int x1, int y1, int x2, int y2, int c) {
     // convert the colours to 565 format
     int t;
-    // make sure the coordinates are kept within the display area
-    if (x2 <= x1) {
-        t = x1;
-        x1 = x2;
-        x2 = t;
-    }
-    if (y2 <= y1) {
-        t = y1;
-        y1 = y2;
-        y2 = t;
-    }
-    if (x1 < 0) x1 = 0;
-    if (x1 >= HRes) x1 = HRes - 1;
-    if (x2 < 0) x2 = 0;
-    if (x2 >= HRes) x2 = HRes - 1;
-    if (y1 < 0) y1 = 0;
-    if (y1 >= VRes) y1 = VRes - 1;
-    if (y2 < 0) y2 = 0;
-    if (y2 >= VRes) y2 = VRes - 1;
+    if (!ClipRectangle(&x1, &y1, &x2, &y2)) return;
     t = y2 - y1; // get the distance between the top and bottom
     // set y1 to the physical location in the frame buffer (only really has an effect when scrolling is in action)
     y1 = (y1 + ScrollStart) % VRes;
@@ -1053,24 +1017,7 @@ void DrawRectangleMEM(int x1, int y1, int x2, int y2, int c) {
     unsigned char * p = (void *)((unsigned int)LCDBuffer);
     int x, y, loc, t;
     unsigned char mask;
-    if (x1 < 0) x1 = 0;
-    if (x1 >= HRes) x1 = HRes - 1;
-    if (x2 < 0) x2 = 0;
-    if (x2 >= HRes) x2 = HRes - 1;
-    if (y1 < 0) y1 = 0;
-    if (y1 >= VRes) y1 = VRes - 1;
-    if (y2 < 0) y2 = 0;
-    if (y2 >= VRes) y2 = VRes - 1;
-    if (x2 <= x1) {
-        t = x1;
-        x1 = x2;
-        x2 = t;
-    }
-    if (y2 <= y1) {
-        t = y1;
-        y1 = y2;
-        y2 = t;
-    }
+    if (!ClipRectangle(&x1, &y1, &x2, &y2)) return;
     if (Option.DISPLAY_ORIENTATION == PORTRAIT) {
         t = x1;
         x1 = VRes - y2 - 1;

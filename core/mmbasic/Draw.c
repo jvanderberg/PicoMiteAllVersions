@@ -129,7 +129,8 @@ struct blitbuffer blitbuff[MAXBLITBUF + 1] = {0};
 char CMM1 = 0;
 short lastx, lasty;
 const int CMM1map[16] = {BLACK, BLUE, GREEN, CYAN, RED, MAGENTA, YELLOW, WHITE, MYRTLE, COBALT, MIDGREEN, CERULEAN, RUST, FUCHSIA, BROWN, LILAC};
-int RGB121map[16];
+int RGB121map[16] = {BLACK, BLUE, MYRTLE, COBALT, MIDGREEN, CERULEAN, GREEN, CYAN,
+                     RED, MAGENTA, RUST, FUCHSIA, BROWN, LILAC, YELLOW, WHITE};
 // pointers to the drawing primitives
 unsigned char LIFO[MAXBLITBUF];
 unsigned char zeroLIFO[MAXBLITBUF];
@@ -848,10 +849,103 @@ Draw a circle on the video output
 	fill - the colour to use for the fill or -1 if no fill
 	aspect - the ration of the x and y axis (a MMFLOAT).  1.0 gives a prefect circle
 ***********************************************************************************************/
-void DrawCircle(int x, int y, int radius, int w, int c, int fill, MMFLOAT aspect) {
+// CIRCLE with a border of w pixels or less: fill (when fill >= 0) then the outline in c
+void DrawCircleOutline(int x, int y, int radius, int w, int c, int fill, MMFLOAT aspect) {
     int a, b, P;
     int A, B;
     int asp;
+    int w1 = w, r1 = radius;
+    if (fill >= 0) {
+        while (w >= 0 && radius > 0) {
+            a = 0;
+            b = radius;
+            P = 1 - radius;
+            asp = aspect * (MMFLOAT)(1 << 10);
+
+            do {
+                A = (a * asp) >> 10;
+                B = (b * asp) >> 10;
+                if (fill >= 0 && w >= 0) {
+                    DrawRectangle(x - A, y + b, x + A, y + b, fill);
+                    DrawRectangle(x - A, y - b, x + A, y - b, fill);
+                    DrawRectangle(x - B, y + a, x + B, y + a, fill);
+                    DrawRectangle(x - B, y - a, x + B, y - a, fill);
+                }
+                if (P < 0)
+                    P += 3 + 2 * a++;
+                else
+                    P += 5 + 2 * (a++ - b--);
+
+            } while (a <= b);
+            w--;
+            radius--;
+        }
+    }
+    if (c != fill) {
+        w = w1;
+        radius = r1;
+        asp = aspect * (MMFLOAT)(1 << 10);
+        // With aspect > 1 the x coordinates are stretched, so consecutive points of the
+        // circle algorithm are more than one pixel apart and plotting single pixels leaves
+        // holes in the outline. In that case join them with short horizontal runs instead.
+        int stretched = (asp > 1024);
+        int lastA, lastB, lastb;
+        while (w >= 0 && radius > 0) {
+            a = 0;
+            b = radius;
+            P = 1 - radius;
+            lastA = 0;
+            lastB = (b * asp) >> 10;
+            lastb = b;
+            do {
+                A = (a * asp) >> 10;
+                B = (b * asp) >> 10;
+                if (w) {
+                    if (stretched) {
+                        // A only increases and B only decreases, so these are all left to right
+                        DrawRectangle(x + lastA, y + b, x + A, y + b, c);
+                        DrawRectangle(x - A, y + b, x - lastA, y + b, c);
+                        DrawRectangle(x + lastA, y - b, x + A, y - b, c);
+                        DrawRectangle(x - A, y - b, x - lastA, y - b, c);
+                        DrawRectangle(x + B, y + a, x + lastB, y + a, c);
+                        DrawRectangle(x - lastB, y + a, x - B, y + a, c);
+                        DrawRectangle(x + B, y - a, x + lastB, y - a, c);
+                        DrawRectangle(x - lastB, y - a, x - B, y - a, c);
+                    } else {
+                        DrawPixel(A + x, b + y, c);
+                        DrawPixel(B + x, a + y, c);
+                        DrawPixel(x - A, b + y, c);
+                        DrawPixel(x - B, a + y, c);
+                        DrawPixel(B + x, y - a, c);
+                        DrawPixel(A + x, y - b, c);
+                        DrawPixel(x - A, y - b, c);
+                        DrawPixel(x - B, y - a, c);
+                    }
+                }
+                lastA = A;
+                lastB = B;
+                lastb = b;
+                if (P < 0)
+                    P += 3 + 2 * a++;
+                else
+                    P += 5 + 2 * (a++ - b--);
+
+            } while (a <= b);
+            if (w && stretched) {
+                // the two octants stop short of each other at the 45 degree point, leaving a
+                // gap of aspect-1 pixels, so bridge the last row of the flat octant across
+                DrawRectangle(x + lastA, y + lastb, x + lastB, y + lastb, c);
+                DrawRectangle(x - lastB, y + lastb, x - lastA, y + lastb, c);
+                DrawRectangle(x + lastA, y - lastb, x + lastB, y - lastb, c);
+                DrawRectangle(x - lastB, y - lastb, x - lastA, y - lastb, c);
+            }
+            w--;
+            radius--;
+        }
+    }
+}
+
+void DrawCircle(int x, int y, int radius, int w, int c, int fill, MMFLOAT aspect) {
     MMFLOAT aspect2;
     if (w > 1) {
         if (fill >= 0) { // thick border with filled centre
@@ -890,64 +984,7 @@ void DrawCircle(int x, int y, int radius, int w, int c, int fill, MMFLOAT aspect
         }
 
     } else { //single thickness outline
-        int w1 = w, r1 = radius;
-        if (fill >= 0) {
-            while (w >= 0 && radius > 0) {
-                a = 0;
-                b = radius;
-                P = 1 - radius;
-                asp = aspect * (MMFLOAT)(1 << 10);
-
-                do {
-                    A = (a * asp) >> 10;
-                    B = (b * asp) >> 10;
-                    if (fill >= 0 && w >= 0) {
-                        DrawRectangle(x - A, y + b, x + A, y + b, fill);
-                        DrawRectangle(x - A, y - b, x + A, y - b, fill);
-                        DrawRectangle(x - B, y + a, x + B, y + a, fill);
-                        DrawRectangle(x - B, y - a, x + B, y - a, fill);
-                    }
-                    if (P < 0)
-                        P += 3 + 2 * a++;
-                    else
-                        P += 5 + 2 * (a++ - b--);
-
-                } while (a <= b);
-                w--;
-                radius--;
-            }
-        }
-        if (c != fill) {
-            w = w1;
-            radius = r1;
-            while (w >= 0 && radius > 0) {
-                a = 0;
-                b = radius;
-                P = 1 - radius;
-                asp = aspect * (MMFLOAT)(1 << 10);
-                do {
-                    A = (a * asp) >> 10;
-                    B = (b * asp) >> 10;
-                    if (w) {
-                        DrawPixel(A + x, b + y, c);
-                        DrawPixel(B + x, a + y, c);
-                        DrawPixel(x - A, b + y, c);
-                        DrawPixel(x - B, a + y, c);
-                        DrawPixel(B + x, y - a, c);
-                        DrawPixel(A + x, y - b, c);
-                        DrawPixel(x - A, y - b, c);
-                        DrawPixel(x - B, y - a, c);
-                    }
-                    if (P < 0)
-                        P += 3 + 2 * a++;
-                    else
-                        P += 5 + 2 * (a++ - b--);
-
-                } while (a <= b);
-                w--;
-                radius--;
-            }
-        }
+        DrawCircleOutline(x, y, radius, w, c, fill, aspect);
     }
     if (Option.Refresh) Display_Refresh();
 }
@@ -4875,7 +4912,7 @@ void fun_sprite(void) {
         else
             iret = -1;
     } else if (t == 11)
-        iret = (int64_t)((uint32_t)spritebuff[bnbr].spritebuffptr);
+        iret = (int64_t)(uintptr_t)spritebuff[bnbr].spritebuffptr;
     else if (t == 7) {
         int rbnbr = 0;
         int x1 = 0, y1 = 0, h1 = 0, w1 = 0;
@@ -5054,12 +5091,10 @@ void cmd_blit(void) {
         h = getinteger(argv[8]);
         if (w < 1 || h < 1) return;
         if (x1 < 0) {
-            x2 -= x1;
             w += x1;
             x1 = 0;
         }
         if (y1 < 0) {
-            y2 -= y1;
             h += y1;
             y1 = 0;
         }
@@ -5490,7 +5525,7 @@ void DrawPixel16(int x, int y, int c) {
     if (x < 0 || y < 0 || x >= HRes || y >= VRes) return;
     if ((Option.DISPLAY_TYPE >= VIRTUAL && Option.DISPLAY_TYPE < NEXTGEN) && WriteBuf == NULL) WriteBuf = GetMemory(VMaxH * VMaxV / 8);
     unsigned char colour = RGB121(c);
-    uint8_t * p = (uint8_t *)(((uint32_t)WriteBuf) + (y * (HRes >> 1)) + (x >> 1));
+    uint8_t * p = (uint8_t *)(((uintptr_t)WriteBuf) + (y * (HRes >> 1)) + (x >> 1));
     if (x & 1) {
         *p &= 0x0F;
         *p |= (colour << 4);
@@ -5500,34 +5535,17 @@ void DrawPixel16(int x, int y, int c) {
     }
 }
 void DrawRectangle16(int x1, int y1, int x2, int y2, int c) {
-    int x, y, x1p, x2p, t;
+    int x, y, x1p, x2p;
     //    unsigned char mask;
     unsigned char colour = RGB121(c);
     ;
     unsigned char bcolour = (colour << 4) | colour;
     if ((Option.DISPLAY_TYPE >= VIRTUAL && Option.DISPLAY_TYPE < NEXTGEN) && WriteBuf == NULL) WriteBuf = GetMemory(VMaxH * VMaxV / 8);
-    if (x1 < 0) x1 = 0;
-    if (x1 >= HRes) x1 = HRes - 1;
-    if (x2 < 0) x2 = 0;
-    if (x2 >= HRes) x2 = HRes - 1;
-    if (y1 < 0) y1 = 0;
-    if (y1 >= VRes) y1 = VRes - 1;
-    if (y2 < 0) y2 = 0;
-    if (y2 >= VRes) y2 = VRes - 1;
-    if (x2 <= x1) {
-        t = x1;
-        x1 = x2;
-        x2 = t;
-    }
-    if (y2 <= y1) {
-        t = y1;
-        y1 = y2;
-        y2 = t;
-    }
+    if (!ClipRectangle(&x1, &y1, &x2, &y2)) return;
     for (y = y1; y <= y2; y++) {
         x1p = x1;
         x2p = x2;
-        uint8_t * p = (uint8_t *)(((uint32_t)WriteBuf) + (y * (HRes >> 1)) + (x1 >> 1));
+        uint8_t * p = (uint8_t *)(((uintptr_t)WriteBuf) + (y * (HRes >> 1)) + (x1 >> 1));
         if ((x1 % 2) == 1) {
             *p &= 0x0F;
             *p |= (colour << 4);
@@ -5535,7 +5553,7 @@ void DrawRectangle16(int x1, int y1, int x2, int y2, int c) {
             x1p++;
         }
         if ((x2 % 2) == 0) {
-            uint8_t * q = (uint8_t *)(((uint32_t)WriteBuf) + (y * (HRes >> 1)) + (x2 >> 1));
+            uint8_t * q = (uint8_t *)(((uintptr_t)WriteBuf) + (y * (HRes >> 1)) + (x2 >> 1));
             *q &= 0xF0;
             *q |= colour;
             x2p--;
@@ -5559,7 +5577,7 @@ void DrawBitmap16(int x1, int y1, int width, int height, int scale, int fc, int 
                     x = x1 + k * scale + m;
                     y = y1 + i * scale + j;
                     if (x >= 0 && x < HRes && y >= 0 && y < VRes) { // if the coordinates are valid
-                        uint8_t * p = (uint8_t *)(((uint32_t)WriteBuf) + (y * (HRes >> 1)) + (x >> 1));
+                        uint8_t * p = (uint8_t *)(((uintptr_t)WriteBuf) + (y * (HRes >> 1)) + (x >> 1));
                         if ((bitmap[((i * width) + k) / 8] >> (((height * width) - ((i * width) + k) - 1) % 8)) & 1) {
                             if (x & 1) {
                                 *p &= 0x0F;
@@ -5637,7 +5655,7 @@ void DrawBuffer16(int x1, int y1, int x2, int y2, unsigned char * p) {
             c.rgbbytes[1] = *p++;
             c.rgbbytes[2] = *p++;
             fcolour = RGB121(c.rgb);
-            pp = (uint8_t *)(((uint32_t)WriteBuf) + (y * (HRes >> 1)) + (x >> 1));
+            pp = (uint8_t *)(((uintptr_t)WriteBuf) + (y * (HRes >> 1)) + (x >> 1));
             if (x & 1) {
                 *pp &= 0x0F;
                 *pp |= (fcolour << 4);
@@ -5722,7 +5740,7 @@ void ReadBuffer16(int x1, int y1, int x2, int y2, unsigned char * c) {
     if (y2 >= VRes) yy2 = VRes - 1;
     for (y = yy1; y <= yy2; y++) {
         for (x = xx1; x <= xx2; x++) {
-            pp = (uint8_t *)(((uint32_t)WriteBuf) + (y * (HRes >> 1)) + (x >> 1));
+            pp = (uint8_t *)(((uintptr_t)WriteBuf) + (y * (HRes >> 1)) + (x >> 1));
             uint8_t eff = hal_vga_ops_layer_merge_byte(*pp, x, y);
             if (x & 1)
                 t = colours[eff >> 4];
@@ -5751,7 +5769,7 @@ void ReadBuffer16Fast(int x1, int y1, int x2, int y2, unsigned char * c) {
     for (y = y1; y <= y2; y++) {
         for (x = x1; x <= x2; x++) {
             if (x >= 0 && x < HRes && y >= 0 && y < VRes) {
-                pp = (uint8_t *)(((uint32_t)WriteBuf) + (y * (HRes >> 1)) + (x >> 1));
+                pp = (uint8_t *)(((uintptr_t)WriteBuf) + (y * (HRes >> 1)) + (x >> 1));
                 if (!(x & 1)) {
                     if (toggle)
                         *c++ |= (((*pp) & 0x0F)) << 4;
@@ -5781,7 +5799,7 @@ void ReadBuffer16Fast(int x1, int y1, int x2, int y2, unsigned char * c) {
 void DrawPixel2(int x, int y, int c) {
     if (x < 0 || y < 0 || x >= HRes || y >= VRes) return;
     if ((Option.DISPLAY_TYPE >= VIRTUAL && Option.DISPLAY_TYPE < NEXTGEN) && WriteBuf == NULL) WriteBuf = GetMemory(VMaxH * VMaxV / 8);
-    uint8_t * p = (uint8_t *)(((uint32_t)WriteBuf) + (y * (HRes >> 3)) + (x >> 3));
+    uint8_t * p = (uint8_t *)(((uintptr_t)WriteBuf) + (y * (HRes >> 3)) + (x >> 3));
     uint8_t bit = 1 << (x % 8);
     if (c)
         *p |= bit;
@@ -5789,38 +5807,11 @@ void DrawPixel2(int x, int y, int c) {
         *p &= ~bit;
 }
 void DrawRectangle2(int x1, int y1, int x2, int y2, int c) {
-    int x, y, x1p, x2p, t;
+    int x, y, x1p, x2p;
     unsigned char mask;
     volatile unsigned char * p;
     if ((Option.DISPLAY_TYPE >= VIRTUAL && Option.DISPLAY_TYPE < NEXTGEN) && WriteBuf == NULL) WriteBuf = GetMemory(VMaxH * VMaxV / 8);
-    if (x1 < 0) x1 = 0;
-    if (x1 >= HRes) x1 = HRes - 1;
-    if (x2 < 0) x2 = 0;
-    if (x2 >= HRes) x2 = HRes - 1;
-    if (y1 < 0) y1 = 0;
-    if (y1 >= VRes) y1 = VRes - 1;
-    if (y2 < 0) y2 = 0;
-    if (y2 >= VRes) y2 = VRes - 1;
-    if (x2 <= x1) {
-        t = x1;
-        x1 = x2;
-        x2 = t;
-    }
-    if (y2 <= y1) {
-        t = y1;
-        y1 = y2;
-        y2 = t;
-    }
-    if (x2 <= x1) {
-        t = x1;
-        x1 = x2;
-        x2 = t;
-    }
-    if (y2 <= y1) {
-        t = y1;
-        y1 = y2;
-        y2 = t;
-    }
+    if (!ClipRectangle(&x1, &y1, &x2, &y2)) return;
     if (x1 == x2) {
         for (y = y1; y <= y2; y++) {
             p = &WriteBuf[(y * (HRes >> 3)) + (x1 >> 3)];
@@ -6205,6 +6196,8 @@ void MIPS16 InitDisplayVirtual(void) {
 //    x1, y1, x2, y2 - the coordinates
 //    c - the colour
 void MIPS16 DrawRectangleUser(int x1, int y1, int x2, int y2, int c) {
+    if (!ClipRectangle(&x1, &y1, &x2, &y2)) // (MM.USER_RECTANGLE is not called for one wholly off the screen)
+        return;
     char callstr[256];
     unsigned char * nextstmtSaved = nextstmt;
     if (FindSubFun((unsigned char *)"MM.USER_RECTANGLE", 0) >= 0) {
@@ -6255,7 +6248,7 @@ void MIPS16 DrawBitmapUser(int x1, int y1, int width, int height, int scale, int
         strcat(callstr, ",");
         IntToStr(callstr + strlen(callstr), bc, 10);
         strcat(callstr, ",&H");
-        IntToStr(callstr + strlen(callstr), (unsigned int)bitmap, 16);
+        IntToStr(callstr + strlen(callstr), (int64_t)(uintptr_t)bitmap, 16);
         callstr[strlen(callstr) + 1] = 0; // two NULL chars required to terminate the call
         g_LocalIndex++;
         ExecuteProgram((unsigned char *)callstr);

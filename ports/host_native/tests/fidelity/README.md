@@ -1,7 +1,7 @@
 # Interpreter/VM fidelity corpus
 
 Acceptance tests for `docs/compiler-update-plan.md`. Each file targets one
-gap, C1–C20 from the plan or V1–V9 from `docs/upstream-trueup/survey.md` §2.3,
+gap, C1–C22 from the plan or V1–V11 from `docs/upstream-trueup/survey.md` §2.3,
 and runs in compare mode: both engines must succeed, print the same output
 and pass the BASIC assertions in the file.
 
@@ -35,9 +35,9 @@ the same commit. A `RUN_ARGS:` comment on line 1 is honoured as in
 
 | Gap | Why | Test lands with |
 |---|---|---|
-| C4 | Local arrays are aliased, so a bridged SORT or element write already reaches the VM. The unsynced case is a bridged REDIM of a local array, and the interpreter cannot REDIM a local either. | Phase 4, when locals move to shared storage |
-| C10 | No bridged statement changes the VM's control flow today. GOTO, GOSUB, loops and blocks compile natively; `CALL` and `EXECUTE` run their target to completion inside the bridge; `IRETURN` bridges but cannot run until interrupts work under FRUN (C1). See `docs/vm-command-coverage.md`. | Phase 3 (IRETURN, with C1) or Phase 5 |
-| C12 | Every program that fails to compile today is a compiler bug with its own test (V5–V8, C8). A generic test needs a way to force one statement to fall back. | Phase 5 |
+| C4 | Local arrays are aliased, so a bridged SORT or element write already reaches the VM. The unsynced case is a bridged REDIM of a local array, and the interpreter cannot REDIM a local either. | Phase 5, with C2 and C3 |
+| C10 | No bridged statement changes the VM's control flow today. GOTO, GOSUB, loops and blocks compile natively; `CALL` and `EXECUTE` run their target to completion inside the bridge; `IRETURN` bridges but cannot run until interrupts work under FRUN (C1). See `docs/vm-command-coverage.md`. | Phase 5 (IRETURN, with C1) or Phase 7 |
+| C12 | Every program that fails to compile today is a compiler bug with its own test (V5–V8, C8). A generic test needs a way to force one statement to fall back. | Phase 7 |
 | C13 | Bridge cost is a performance gap, measured by the benchmark harness. | Phase 0 benchmark harness |
 
 V2 is covered by `c06_bridged_function_error_skip.bas`.

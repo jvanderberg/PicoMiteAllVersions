@@ -136,6 +136,8 @@ set(PICOMITE_LEGACY_CORE_SOURCES
 	core/mmbasic/XModem.c
 	core/mmbasic/MM_Misc.c
 	shared/mmbasic/mm_misc_shared.c
+	shared/mmbasic/mm_info_shared.c
+	shared/mmbasic/mm_peek_shared.c
 	drivers/fs_lfs_fatfs/fs_lfs_fatfs_helpers.c
 	core/mmbasic/OptionCommands.c
 	shared/cmd_ws2812_shared.c

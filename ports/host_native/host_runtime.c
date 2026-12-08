@@ -339,20 +339,9 @@ const uint8_t PINMAP[48] = {0};
 const uint8_t PINMAP[30] = {0};
 #endif
 
-/* PinFunction */
-const char * PinFunction[64] = {NULL};
-
 /* Host has no USB host stack — USB hooks return 0 (no devices). The
  * full HID[4] array (≈336 B BSS) lives only in USBKeyboard.c on USB
  * device builds. */
-int port_usb_count(void) {
-    return 0;
-}
-int port_usb_hid_field(int n, int field) {
-    (void)n;
-    (void)field;
-    return 0;
-}
 
 /* LFS config is defined by FileIO.c. */
 
@@ -523,6 +512,20 @@ static void host_runtime_service(void) {
     audio_runtime_service();
     if (host_raw_mode_is_active() && host_poll_break_key(BreakKey)) {
         MMAbort = true;
+    }
+    if (KeyInterrupt != NULL) {
+        /* ON KEY k: keys arrive into the console buffer, with k going to the
+         * interrupt instead, as the device's console drivers take them. */
+        while (host_runtime_keys_ready()) {
+            int c = host_runtime_keys_consume();
+            if (c == keyselect) {
+                Keycomplete = 1;
+            } else {
+                ConsoleRxBuf[ConsoleRxBufHead] = (char)c;
+                ConsoleRxBufHead = (ConsoleRxBufHead + 1) % CONSOLE_RX_BUF_SIZE;
+            }
+        }
+        if (host_raw_mode_is_active() && host_poll_select_key(keyselect)) Keycomplete = 1;
     }
     if (host_runtime_poll_hook) host_runtime_poll_hook();
     mmbasic_runtime_poll_service_once(&in_service, host_runtime_network_service);
@@ -884,14 +887,6 @@ void port_picocalc_set_keyboard_backlight(int level) {
     (void)level;
     error("Not supported on host");
 }
-int port_picocalc_battery_pct(void) {
-    error("Not supported on host");
-    return 0;
-}
-int port_picocalc_is_charging(void) {
-    error("Not supported on host");
-    return 0;
-}
 void port_picocalc_factory_reset_options(void) {
     error("Not supported on host");
 }
@@ -916,14 +911,6 @@ void port_print_lcd_spi(void) {}
 void port_print_keyboard_heartbeat(void) {}
 void port_print_usb_kb_repeat(void) {}
 void port_clear_lcd_spi_if_shares_system(void) {}
-int port_pinno_alias_for_name(const char * name) {
-    (void)name;
-    return 0;
-}
-int port_pin_is_reserved_alias(int pin) {
-    (void)pin;
-    return 0;
-}
 const char * port_pin_reserved_label(int pin) {
     (void)pin;
     return NULL;
@@ -977,22 +964,10 @@ int port_audio_i2s_pio_slice(int pin1, int pin2) {
 }
 
 /* MM.INFO INTERRUPTS — host has no NVIC. */
-int port_mminfo_interrupts(int64_t * out_iret) {
-    (void)out_iret;
-    return 0;
-}
 
 /* MM.INFO TOUCH / SCROLL / SCREENBUFF — host has none. */
 int port_mminfo_touch_status(unsigned char * out_sret) {
     (void)out_sret;
-    return 0;
-}
-int port_mminfo_scroll_start(int64_t * out_iret) {
-    (void)out_iret;
-    return 0;
-}
-int port_mminfo_screenbuff(int64_t * out_iret) {
-    (void)out_iret;
     return 0;
 }
 

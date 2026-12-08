@@ -122,6 +122,8 @@ static int source_ctrlval_numeric_hint = 0;
  * target.  A bridged function whose result type is only known at run time
  * (EVAL, CALL) takes the target's type when it is the whole right-hand side. */
 static const char * source_rhs_start = NULL;
+/* The compiler bc_compile_source is running, for the name parser's errors. */
+static BCCompiler * source_active_cs = NULL;
 static uint8_t source_rhs_type = 0;
 
 static void source_skip_space(const char ** pp) {
@@ -148,7 +150,7 @@ static int source_line_empty_or_comment(const char * p) {
 static void source_statement_end(BCCompiler * cs, const char * p) {
     source_skip_space(&p);
     if (*p != '\0' && *p != '\'')
-        bc_set_error(cs, "Unsupported source syntax near: %.24s", p);
+        bc_set_error(cs, "Unexpected text: %.24s", p); /* the interpreter's checkend() */
 }
 
 static void source_insert_byte(BCCompiler * cs, uint32_t pos, uint8_t b) {
@@ -465,11 +467,33 @@ static int source_parse_varname(const char ** pp, char * name, int * name_len, u
         len++;
     }
 
+    /* A name is at most 31 characters, as in the interpreter; only a dotted
+     * one (a STATIC's SUBNAME.VAR or a structure member path) may be 32. */
+    int base_len = *type ? len - 1 : len;
+    if (source_active_cs && (base_len > MAXVARLEN ||
+                             (base_len == MAXVARLEN && memchr(p, '.', MAXVARLEN) == NULL)))
+        bc_set_error(source_active_cs, "Variable name too long");
+
     int copy_len = len > MAXVARLEN ? MAXVARLEN : len;
     name[copy_len] = '\0';
     *name_len = copy_len;
     *pp = p + len;
     return 1;
+}
+
+/* A label reference read up to BC_MAX_LABEL_NAME characters: more name
+ * characters after it make it too long, as the interpreter says. */
+static int source_label_too_long(BCCompiler * cs, const char * p) {
+    if (!(isalnum((unsigned char)*p) || *p == '_' || *p == '.')) return 0;
+    bc_set_error(cs, "Label too long");
+    return 1;
+}
+
+/* A SUB or FUNCTION name is at most 31 characters, as in the interpreter. */
+static void source_check_subfun_name(BCCompiler * cs, const char * p) {
+    int n = 0;
+    while (isnamechar((unsigned char)p[n])) n++;
+    if (n >= MAXVARLEN) bc_set_error(cs, "Function name too long");
 }
 
 // LHS classifier — walks a struct-reference prefix WITHOUT emitting bytecode.
@@ -1017,6 +1041,32 @@ static int source_name_is_command(const char * name, int name_len) {
     return 0;
 }
 
+/* An actual or implied END: SUB MM.END runs first when the program has one
+ * (but not from inside MM.END itself, where END just ends). */
+static void source_emit_end(BCCompiler * cs) {
+    int idx = bc_find_subfun(cs, "MM.END", 6);
+    if (idx >= 0 && idx != cs->current_subfun && cs->subfuns[idx].return_type == 0 &&
+        !cs->subfuns[idx].bridged) {
+        bc_emit_byte(cs, OP_CALL_SUB);
+        bc_emit_u16(cs, (uint16_t)idx);
+        bc_emit_byte(cs, 0);
+    }
+    bc_emit_byte(cs, OP_END);
+}
+
+/* A command whose token carries its '(' (MID$(, BYTE(, PIN(, MAP( ...): an
+ * assignment form, NAME(args) = value. The name includes any type suffix. */
+static int source_name_is_bracket_command(const char * name, int name_len) {
+    if (name_len <= 0) return 0;
+    for (int i = 0; i < CommandTableSize - 1; i++) {
+        const char * n = (const char *)commandtbl[i].name;
+        if ((int)strlen(n) == name_len + 1 && n[name_len] == '(' &&
+            strncasecmp(n, name, (size_t)name_len) == 0)
+            return 1;
+    }
+    return 0;
+}
+
 static uint16_t source_resolve_global(BCCompiler * cs, const char * name, int name_len,
                                       uint8_t type, int create) {
     uint16_t slot = bc_find_slot(cs, name, name_len);
@@ -1320,6 +1370,7 @@ static uint8_t source_bridge_result_type(BCCompiler * cs, const char * name, int
         static const char * const flts[] = {"V", "D", NULL};
         return source_word_in(word, flts) ? T_NBR : T_INT;
     }
+    if (source_name_eq(name, name_len, "PEEK")) return strcmp(word, "FLOAT") == 0 ? T_NBR : T_INT;
     if (source_name_eq(name, name_len, "GPS")) {
         static const char * const strs[] = {"TIME", "DATE", NULL};
         static const char * const flts[] = {"LATITUDE", "LONGITUDE", "SPEED", "TRACK",
@@ -2283,7 +2334,7 @@ static uint8_t source_parse_primary(BCSourceFrontend * fe, BCCompiler * cs, cons
                 p++;
             bc_emit_byte(cs, is_int ? OP_MATH_INT : OP_MATH_ABS);
             *pp = p;
-            return is_int ? T_NBR : arg_type;
+            return is_int ? T_INT : arg_type;
         }
 
         if ((source_name_eq(name, name_len, "FIX") ||
@@ -2364,11 +2415,16 @@ static uint8_t source_parse_primary(BCSourceFrontend * fe, BCCompiler * cs, cons
             p = after_name + 1;
             uint8_t arg1_type = source_parse_expression(fe, cs, &p);
             source_emit_float_conversion(cs, arg1_type);
-            if (!source_expect_char(cs, &p, ',', "Expected ',' in MIN/MAX")) return 0;
-            uint8_t arg2_type = source_parse_expression(fe, cs, &p);
-            source_emit_float_conversion(cs, arg2_type);
+            source_skip_space(&p);
+            while (*p == ',') { /* one or more values, as the interpreter takes */
+                p++;
+                uint8_t argn_type = source_parse_expression(fe, cs, &p);
+                source_emit_float_conversion(cs, argn_type);
+                bc_emit_byte(cs, is_min ? OP_MATH_MIN : OP_MATH_MAX);
+                if (cs->has_error) return 0;
+                source_skip_space(&p);
+            }
             if (!source_expect_char(cs, &p, ')', "Expected ')' after MIN/MAX")) return 0;
-            bc_emit_byte(cs, is_min ? OP_MATH_MIN : OP_MATH_MAX);
             *pp = p;
             return T_NBR;
         }
@@ -2614,6 +2670,18 @@ static uint8_t source_parse_power_expr(BCSourceFrontend * fe, BCCompiler * cs, c
         uint32_t right_start = cs->code_len;
         uint8_t right = source_parse_unary(fe, cs, &p);
         if (cs->has_error) return 0;
+        /* integer ^ a non-negative integer constant is an integer, as in the
+         * interpreter; with any other exponent the result is a float */
+        if (left == T_INT && right == T_INT && cs->code_len == right_start + 9 &&
+            cs->code[right_start] == OP_PUSH_INT) {
+            int64_t e;
+            memcpy(&e, &cs->code[right_start + 1], sizeof(e));
+            if (e >= 0) {
+                bc_emit_byte(cs, OP_POW_I);
+                *pp = p;
+                continue;
+            }
+        }
         if (left == T_INT)
             source_insert_byte(cs, right_start, OP_CVT_I2F);
         else if (left != T_NBR)
@@ -3678,6 +3746,10 @@ static int source_emit_jump_to_target(BCCompiler * cs, const char ** pp,
             name[n++] = *p++;
         }
         name[n] = '\0';
+        if (source_label_too_long(cs, p)) {
+            *pp = p;
+            return 0;
+        }
         bc_emit_byte(cs, opcode);
         uint32_t patch = cs->code_len;
         bc_emit_u32(cs, 0);
@@ -4195,6 +4267,12 @@ static void source_compile_dim(BCSourceFrontend * fe, BCCompiler * cs, const cha
                         cs->slots[slot].is_array = 1;
                         cs->slots[slot].ndims = (uint8_t)arr_ndim;
                     }
+                } else {
+                    /* A scalar on the same line takes the line's type, as
+                     * it does in cmd_dim, rather than the default float
+                     * a later first use would give it. */
+                    uint16_t slot = source_resolve_global(cs, name, name_len, vtype, 1);
+                    if (slot != 0xFFFF && !cs->slots[slot].is_array) cs->slots[slot].type = vtype;
                 }
                 while (*walk && *walk != ',' && *walk != '\n') walk++;
                 if (*walk == ',') walk++;
@@ -5028,6 +5106,14 @@ static void source_compile_static(BCSourceFrontend * fe, BCCompiler * cs, const 
         uint8_t vtype = 0;
         if (!source_parse_varname(&p, name, &name_len, &vtype)) {
             bc_set_error(cs, "Expected name in STATIC");
+            *pp = p;
+            return;
+        }
+        /* the interpreter keeps a STATIC as SUBNAME.VAR, so the two names
+         * come to at most 31 characters together */
+        if (cs->current_subfun >= 0 &&
+            (int)strlen(cs->subfuns[cs->current_subfun].name) + name_len - (vtype ? 1 : 0) > MAXVARLEN - 1) {
+            bc_set_error(cs, "Variable name too long");
             *pp = p;
             return;
         }
@@ -7293,6 +7379,7 @@ static void source_compile_exit(BCCompiler * cs, const char ** pp) {
             *pp = p;
             return;
         }
+        bc_emit_byte(cs, OP_FOR_POP);
         uint32_t patch = source_emit_jmp_placeholder(cs, OP_JMP);
         if (ne->exit_fixup_count < 64) ne->exit_fixups[ne->exit_fixup_count++] = patch;
         *pp = p;
@@ -9110,6 +9197,7 @@ static void source_compile_statement(BCSourceFrontend * fe, BCCompiler * cs, con
                 name[n++] = *p++;
             }
             name[n] = '\0';
+            if (source_label_too_long(cs, p)) return;
             bc_emit_byte(cs, OP_RESTORE_DATA);
             uint32_t patch = cs->code_len;
             bc_emit_u16(cs, 0);
@@ -9500,7 +9588,7 @@ static void source_compile_statement(BCSourceFrontend * fe, BCCompiler * cs, con
             source_statement_end(cs, p);
             return;
         }
-        bc_emit_byte(cs, OP_END);
+        source_emit_end(cs);
         source_statement_end(cs, p);
         return;
     }
@@ -9593,9 +9681,16 @@ static void source_compile_statement(BCSourceFrontend * fe, BCCompiler * cs, con
         /* A statement that begins with a built-in command keyword is that
          * command, even if a same-named variable or sub exists — let it bridge
          * to the interpreter rather than be parsed as an assignment/call. The
-         * bare name (suffix excluded) is what the command table holds. */
-        if (source_parse_varname(&probe, name, &name_len, &type) &&
-            !source_name_is_command(name, type ? name_len - 1 : name_len)) {
+         * bare name (suffix excluded) is what the command table holds; an
+         * assignment command such as MID$( is held with its suffix and '('. */
+        int is_var = source_parse_varname(&probe, name, &name_len, &type) &&
+                     !source_name_is_command(name, type ? name_len - 1 : name_len);
+        if (is_var) {
+            const char * q = probe;
+            source_skip_space(&q);
+            if (*q == '(' && source_name_is_bracket_command(name, name_len)) is_var = 0;
+        }
+        if (is_var) {
             source_skip_space(&probe);
             if (*probe == '=') {
                 source_compile_assignment(fe, cs, &p);
@@ -9976,6 +10071,7 @@ static void source_predeclare_line(BCCompiler * cs, const char * line, int line_
     if (source_keyword(&p, "SUB")) {
         source_skip_space(&p);
         const char * name_start = p;
+        source_check_subfun_name(cs, p);
         char name[MAXVARLEN + 1];
         int name_len = 0;
         uint8_t type = 0;
@@ -10002,6 +10098,7 @@ static void source_predeclare_line(BCCompiler * cs, const char * line, int line_
     if (source_keyword(&p, "FUNCTION")) {
         source_skip_space(&p);
         const char * name_start = p;
+        source_check_subfun_name(cs, p);
         char name[MAXVARLEN + 1];
         int name_len = 0;
         uint8_t ret_type = 0;
@@ -10365,7 +10462,7 @@ static int source_program_uses_struct_extract_insert(const char * source) {
     return source_program_uses_struct_subcmd(source, wanted);
 }
 
-int bc_compile_source(BCCompiler * cs, const char * source, const char * source_name) {
+static int bc_compile_source_body(BCCompiler * cs, const char * source, const char * source_name) {
     BCSourceFrontend fe;
     memset(&fe, 0, sizeof(fe));
     (void)source_name;
@@ -10411,10 +10508,17 @@ int bc_compile_source(BCCompiler * cs, const char * source, const char * source_
     }
 
     bc_crash_checkpoint(BC_CK_COMPILE_EMIT_END, "emit OP_END");
-    bc_emit_byte(cs, OP_END);
+    source_emit_end(cs);
     bc_crash_checkpoint(BC_CK_COMPILE_FIXUPS, "resolve fixups");
     bc_resolve_fixups(cs);
     bc_crash_checkpoint(BC_CK_COMPILE_DONE, "compile done");
     source_asm_buf_free(&fe); /* no-op if never allocated */
     return cs->has_error ? -1 : 0;
+}
+
+int bc_compile_source(BCCompiler * cs, const char * source, const char * source_name) {
+    source_active_cs = cs;
+    int r = bc_compile_source_body(cs, source, source_name);
+    source_active_cs = NULL;
+    return r;
 }

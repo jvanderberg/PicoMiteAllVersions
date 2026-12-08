@@ -102,7 +102,23 @@ int mmbasic_runtime_console_decode_escape_sequence(void) {
     return mmbasic_escdecode_run(host_escdecode_read_byte_ms);
 }
 
+/* ON KEY k: while it is armed, key k goes to the interrupt, not to the
+ * reader, as the device's console drivers divert it. */
+static int console_key(int c) {
+    if (c >= 0 && KeyInterrupt != NULL && c == keyselect) {
+        Keycomplete = 1;
+        return -1;
+    }
+    return c;
+}
+
+static int console_inkey(void);
+
 int MMInkey(void) {
+    return console_key(console_inkey());
+}
+
+static int console_inkey(void) {
     console_service();
 
     /* Drain any chars left over from an earlier unrecognised escape

@@ -88,7 +88,7 @@ CORE_SRCS = core/mmbasic/MMBasic.c core/mmbasic/Commands.c core/mmbasic/Function
             shared/gfx/gfx_box_shared.c shared/gfx/gfx_circle_shared.c shared/gfx/gfx_line_shared.c \
             shared/gfx/gfx_pixel_shared.c shared/gfx/gfx_cls_shared.c shared/gfx/gfx_text_shared.c \
             shared/gfx/gfx_console_shared.c \
-            shared/mmbasic/mm_misc_shared.c shared/mmbasic/options_ini.c core/mmbasic/OptionCommands.c \
+            shared/mmbasic/mm_misc_shared.c shared/mmbasic/mm_info_shared.c shared/mmbasic/mm_peek_shared.c drivers/fs_hal_stat/fs_hal_stat_helpers.c drivers/mminfo_stub/mminfo_stub.c drivers/rgb121_present_pixels/rgb121_present_pixels.c shared/mmbasic/options_ini.c core/mmbasic/OptionCommands.c \
             shared/peripheral/pwm_cmd.c shared/peripheral/i2c_config.c \
             shared/peripheral/uart_config.c shared/peripheral/spi_config.c \
             display_state.c pin_state.c option_state.c audio_state.c \

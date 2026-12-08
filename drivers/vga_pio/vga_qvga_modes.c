@@ -317,11 +317,8 @@ void cmd_map(void) {
         for (int i = 0; i < 16; i++) map16[i] = RGB121(remap[i]);
     } else {
         static bool first = true;
-        int cl = getinteger(cmdline);
-        while (*cmdline && tokenfunction(*cmdline) != op_equal) cmdline++;
-        if (!*cmdline) error("Invalid syntax");
-        ++cmdline;
-        if (!*cmdline) error("Invalid syntax");
+        int cl = getint(cmdline, 0, 255);    // remap[] has 256 entries
+        cmdline = GetAssignedValue(cmdline); // the '=' after the closing bracket
         int col = getColour((char *)cmdline, 0);
         if (first) {
             for (int i = 0; i < 16; i++) remap[i] = RGB121map[i];

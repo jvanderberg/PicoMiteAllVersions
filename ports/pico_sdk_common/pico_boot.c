@@ -354,7 +354,8 @@ int MIPS16 main() {
 #endif
     *tknbuf = 0;
     ContinuePoint = nextstmt; // in case the user wants to use the continue command
-    hal_keyboard_init();      /* USB: TinyUSB init; PS/2: initKeyboard */
+    ContinueLocalIndex = 0;
+    hal_keyboard_init(); /* USB: TinyUSB init; PS/2: initKeyboard */
     /* PS/2 ports also init mouse0 here. The hal_keyboard_init() PS/2
      * impl already calls initKeyboard(); add the mouse init alongside. */
     hal_keyboard_init_external_mouse();

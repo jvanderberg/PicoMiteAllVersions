@@ -1,6 +1,6 @@
 ' GAP: C1 interrupts do not run under FRUN
 ' STATUS: open
-' FIX: compiler-update-plan.md Phase 3
+' FIX: compiler-update-plan.md Phase 5
 n = 0
 SetTick 5, T
 Pause 60

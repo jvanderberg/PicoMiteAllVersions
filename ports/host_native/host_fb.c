@@ -173,11 +173,11 @@ void host_fb_fill_rect(int x1, int y1, int x2, int y2, int c) {
         y1 = y2;
         y2 = t;
     }
+    if (x2 < 0 || x1 >= host_fb_width || y2 < 0 || y1 >= host_fb_height) return;
     x1 = host_clamp_int(x1, 0, host_fb_width - 1);
     x2 = host_clamp_int(x2, 0, host_fb_width - 1);
     y1 = host_clamp_int(y1, 0, host_fb_height - 1);
     y2 = host_clamp_int(y2, 0, host_fb_height - 1);
-    if (x1 > x2 || y1 > y2) return;
 
     uint32_t colour = host_fb_colour24(c);
     for (int y = y1; y <= y2; ++y) {

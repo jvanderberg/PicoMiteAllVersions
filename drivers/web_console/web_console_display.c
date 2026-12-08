@@ -181,11 +181,11 @@ void web_console_display_rect(web_console_display_t * d,
         y1 = y2;
         y2 = t;
     }
+    if (x2 < 0 || x1 >= d->width || y2 < 0 || y1 >= d->height) return;
     x1 = clamp_int(x1, 0, d->width - 1);
     x2 = clamp_int(x2, 0, d->width - 1);
     y1 = clamp_int(y1, 0, d->height - 1);
     y2 = clamp_int(y2, 0, d->height - 1);
-    if (x1 > x2 || y1 > y2) return;
 
     uint32_t c = colour24(colour);
     for (int y = y1; y <= y2; ++y) {

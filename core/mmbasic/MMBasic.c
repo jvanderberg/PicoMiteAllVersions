@@ -140,7 +140,7 @@ extern uint32_t core1stack[];
 unsigned char FunKey[NBRPROGKEYS][MAXKEYLEN + 1]; // data storage for the programmable function keys
 #endif
 
-uint32_t DefinedSubFunMem;   // Records memory allocated to DefinedSubFun in case of an error
+uintptr_t DefinedSubFunMem;  // Records memory allocated to DefinedSubFun in case of an error
 int DefinedSubFunLocalIndex; // Records LocalIndex at start of DefinedSubFun in case of an error
 char digit[256] = {
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, //0
@@ -182,6 +182,7 @@ unsigned char * cmdline;                            // Command line terminated w
 unsigned char * nextstmt;                           // Pointer to the next statement to be executed.
 unsigned char *CurrentLinePtr, *SaveCurrentLinePtr; // Pointer to the current line (used in error reporting)
 unsigned char * ContinuePoint;                      // Where to continue from if using the continue statement
+int ContinueLocalIndex;                             // and the SUB/FUNCTION level it was at (a break in a SUB)
 
 extern int TraceOn;
 extern unsigned char * TraceBuff[TRACE_BUFF_SIZE];
@@ -405,7 +406,10 @@ void * ResolveStructMember(unsigned char * struct_ptr, int struct_idx,
                     char * s;
                     int targ = T_NOTYPE;
                     evaluate(argv[ai], &f, &in, (unsigned char **)&s, &targ, false);
-                    if (targ == T_NBR) in = FloatToInt32(f);
+                    if (targ == T_NBR)
+                        in = FloatToInt32(f);
+                    else if (targ == T_INT && in != (int)in)
+                        error("Index out of bounds"); // too big for any array: must not wrap to a small index
                     mem_dim[ai / 2] = (int)in;
                 }
                 int expected_dims = 0;
@@ -494,7 +498,10 @@ void * ResolveStructMember(unsigned char * struct_ptr, int struct_idx,
                 char * s;
                 int targ = T_NOTYPE;
                 evaluate(argv[ai], &f, &in, (unsigned char **)&s, &targ, false);
-                if (targ == T_NBR) in = FloatToInt32(f);
+                if (targ == T_NBR)
+                    in = FloatToInt32(f);
+                else if (targ == T_INT && in != (int)in)
+                    error("Index out of bounds"); // too big for any array: must not wrap to a small index
                 mem_dim[ai / 2] = (int)in;
             }
             int expected_dims = 0;
@@ -602,8 +609,15 @@ int CheckEmpty(char * p) {
 // run a program
 // this will continuously execute a program until the end (marked by TWO zero chars)
 // the argument p must point to the first line to be executed
+/* ON ERROR SKIP's count is used up by the statements of the ExecuteProgram
+   that ran it, not by those of a FUNCTION one of them calls (its body runs in
+   an ExecuteProgram of its own, one deeper).  A SUB's body runs in its
+   caller's loop, so its statements count.  ExecDepth is the current depth
+   (0 at the prompt), ErrorSkipDepth the depth the count is used up at. */
+int ExecDepth, ErrorSkipDepth;
 void MIPS16 MMB_HOT_FUNC(ExecuteProgram)(unsigned char * p) {
     int i, SaveLocalIndex = 0;
+    int MyDepth = ++ExecDepth;
     jmp_buf SaveErrNext;
     memcpy(SaveErrNext, ErrNext, sizeof(jmp_buf)); // we call ExecuteProgram() recursively so we need to store/restore old jump buffer between calls
     skipspace(p);                                  // just in case, skip any whitespace
@@ -633,7 +647,7 @@ void MIPS16 MMB_HOT_FUNC(ExecuteProgram)(unsigned char * p) {
         if (*p) { // if p is pointing to a command
             if (*p == '\'')
                 nextstmt = cmdline = p + 1;
-            else if (p[0] >= C_BASETOKEN && p[1] >= C_BASETOKEN)
+            else if (commandtbl_is_cmd(p))
                 nextstmt = cmdline = p + sizeof(CommandToken); // a command token
             else
                 nextstmt = cmdline = p; // a call to a user SUB starts with its name, which can be
@@ -643,7 +657,7 @@ void MIPS16 MMB_HOT_FUNC(ExecuteProgram)(unsigned char * p) {
             if (*p && *p != '\'') {            // ignore a comment line
                 SaveLocalIndex = g_LocalIndex; // save this if we need to cleanup after an error
                 if (setjmp(ErrNext) == 0) {    // return to the else leg of this if error and OPTION ERROR SKIP/IGNORE is in effect
-                    if (p[0] >= C_BASETOKEN && p[1] >= C_BASETOKEN) {
+                    if (commandtbl_is_cmd(p)) {
                         cmdtoken = commandtbl_decode(p);
                         targ = T_CMD;
                         commandtbl[cmdtoken].fptr(); // execute the command
@@ -660,9 +674,13 @@ void MIPS16 MMB_HOT_FUNC(ExecuteProgram)(unsigned char * p) {
                     }
                 } else {
                     g_LocalIndex = SaveLocalIndex; // restore so that we can clean up any memory leaks
+                    ExecDepth = MyDepth;           // the error may have come from a deeper call
                     ClearTempMemory();
                 }
-                if (OptionErrorSkip > 0) OptionErrorSkip--;   // if OPTION ERROR SKIP decrement the count - we do not error if it is greater than zero
+                if (OptionErrorSkip > 0 && ExecDepth <= ErrorSkipDepth) {
+                    OptionErrorSkip--;          // if OPTION ERROR SKIP decrement the count - we do not error if it is greater than zero
+                    ErrorSkipDepth = ExecDepth; // a count left when a FUNCTION returns goes on in its caller
+                }
                 if (g_TempMemoryIsChanged) ClearTempMemory(); // at the end of each command we need to clear any temporary string vars
                 if (core1stack[0] != 0x12345678) error("CPU2 Stack overflow");
                 if (!OptionNoCheck) {
@@ -675,6 +693,7 @@ void MIPS16 MMB_HOT_FUNC(ExecuteProgram)(unsigned char * p) {
         if ((p[0] == 0 && p[1] == 0) || (p[0] == 0xff && p[1] == 0xff)) break; // the end of the program is marked by TWO zero chars, empty flash by two 0xff
     }
     memcpy(ErrNext, SaveErrNext, sizeof(jmp_buf)); // restore old jump buffer
+    ExecDepth = MyDepth - 1;
 }
 
 /********************************************************************************************************************************************
@@ -771,6 +790,13 @@ int MIPS16 PrepareProgramExt(unsigned char * p, int i, unsigned char ** CFunPtr,
             skipspace(p);
             if (!isnamestart(*p)) {
                 if (ErrAbort) error("Invalid identifier");
+                i--;
+                continue;
+            }
+            int nl = 0;
+            while (isnamechar(p[nl])) nl++;
+            if (nl >= MAXVARLEN) { // at most 31 characters, as for a variable
+                if (ErrAbort) error("Function name too long");
                 i--;
                 continue;
             }
@@ -1031,6 +1057,15 @@ void MIPS16 MMB_DISPATCH_FUNC(DefinedSubFun)(int isfun, unsigned char * cmd, int
     skipspace(tp);
     skipspace(p);
 
+    // a SUB or CSUB called with its arguments in brackets, MySub(a, b): nothing may follow the
+    // closing bracket, or MySub (a - b) \ 8 - 1 would pass a - b and drop the rest, as MySub (a), b
+    // would drop b. (A FUNCTION's bracket is followed by the rest of its expression.)
+    if (!isfun && *tp == '(') {
+        CurrentLinePtr = CallersLinePtr; // the error is the caller's
+        checkend(getclosebracket(tp) + 1);
+        CurrentLinePtr = SubLinePtr;
+    }
+
     // similar if this is a CSUB
     CommandToken tkn = commandtbl_decode(SubLinePtr);
     if (tkn == cmdCSUB) {
@@ -1046,7 +1081,7 @@ void MIPS16 MMB_DISPATCH_FUNC(DefinedSubFun)(int isfun, unsigned char * cmd, int
 #define buffneeded MAX_ARG_COUNT * (sizeof(union u_argval) + 2 * sizeof(int) + 3 * sizeof(unsigned char *) + sizeof(unsigned char)) + 2 * STRINGSIZE
     // allocate memory for processing the arguments
     argval = GetSystemMemory(buffneeded);
-    DefinedSubFunMem = (uint32_t)argval; //save pointer to memory for cleanup on error
+    DefinedSubFunMem = (uintptr_t)argval; //save pointer to memory for cleanup on error
     argtype = (void *)argval + MAX_ARG_COUNT * sizeof(union u_argval);
     argVarIndex = (void *)argtype + MAX_ARG_COUNT * sizeof(int);
     argbuf1 = (void *)argVarIndex + MAX_ARG_COUNT * sizeof(int);
@@ -1141,6 +1176,14 @@ void MIPS16 MMB_DISPATCH_FUNC(DefinedSubFun)(int isfun, unsigned char * cmd, int
     // now we step through the parameters in the definition of the sub/fun
     // for each one we create the local variable and compare its type to that supplied in the callers list
     CurrentLinePtr = SubLinePtr; // any errors must be at the definition
+    if (CallersLinePtr == NULL && g_LocalIndex == 0 && g_hashlistpointer) {
+        /* A call typed at the prompt, over the locals an error or a break left
+         * in a SUB or FUNCTION on the level this call takes: that call is over,
+         * and CONTINUE cannot go back into it. (Not at the prompt itself:
+         * CONTINUE after a break needs them, and its loops.) */
+        ClearVars(1, true);
+        ContinuePoint = NULL;
+    }
     g_LocalIndex++;
     for (i = 0; i < argc2; i += 2) { // count through the arguments in the definition of the sub/fun
         ArgType = T_NOTYPE;
@@ -1630,14 +1673,14 @@ void MIPS16 tokenise(int console) {
 
             // next test if it is a label
             if (labelvalid && isnamestart(*p)) {
-                for (i = 0, tp = p + 1; i < MAXVARLEN - 1; i++, tp++)
-                    if (!isnamechar(*tp)) break;               // search for the first invalid char
-                if (*tp == ':') {                              // Yes !!  It is a label
-                    labelvalid = false;                        // we do not want any more labels
-                    *op++ = T_LABEL;                           // insert the token
-                    *op++ = tp - p;                            // insert the length of the label
-                    for (i = tp - p; i > 0; i--) *op++ = *p++; // copy the label
-                    p++;                                       // step over the terminating colon
+                for (i = 0, tp = p + 1; i < MAXVARLEN - 2; i++, tp++) // at most 31 characters
+                    if (!isnamechar(*tp)) break;                      // search for the first invalid char
+                if (*tp == ':') {                                     // Yes !!  It is a label
+                    labelvalid = false;                               // we do not want any more labels
+                    *op++ = T_LABEL;                                  // insert the token
+                    *op++ = tp - p;                                   // insert the length of the label
+                    for (i = tp - p; i > 0; i--) *op++ = *p++;        // copy the label
+                    p++;                                              // step over the terminating colon
                     continue;
                 }
             }
@@ -2332,8 +2375,8 @@ unsigned char MIPS16 * findlabel(unsigned char * labelptr) {
     // this assumes that the first character has already been verified as a valid label character
     label[1] = *labelptr++;
     for (i = 2;; i++) {
-        if (!isnamechar(*labelptr)) break;          // the end of the label
-        if (i > MAXVARLEN) error("Label too long"); // too long, not a correctly formed label
+        if (!isnamechar(*labelptr)) break;           // the end of the label
+        if (i >= MAXVARLEN) error("Label too long"); // a label is at most 31 characters
         label[i] = *labelptr++;
     }
     label[0] = i - 1; // the length byte
@@ -2492,6 +2535,10 @@ void MIPS16 MMB_HOT_FUNC (*findvar)(unsigned char * p, int action) {
         *s++ = u;
         if (++namelen > MAXVARLEN) error("Variable name too long");
     } while (isnamechar(*p));
+    // a name is at most MAXVARLEN-1 (31) characters, so its entry always ends
+    // in a zero; only a dotted name (a STATIC's SUBNAME.VAR, the two up to 31
+    // together, or a structure member path) may be 32
+    if (namelen == MAXVARLEN && memchr(name, '.', MAXVARLEN) == NULL) error("Variable name too long");
     hash %= MAXVARHASH; //scale 0-255
 
     if (namelen != MAXVARLEN) *s = 0;
@@ -2584,10 +2631,17 @@ void MIPS16 MMB_HOT_FUNC (*findvar)(unsigned char * p, int action) {
                 int targ = T_NOTYPE;
                 evaluate(argv[i], &f, &in, (unsigned char **)&s, &targ, false); // get the value and type of the argument
                 if (targ == T_STR) dnbr = MAXDIM;                               // force an error to be thrown later (with the correct message)
-                if (targ == T_NBR) in = FloatToInt32(f);
+                if (targ == T_NBR)
+                    in = FloatToInt32(f);
+                else if (targ == T_INT && in != (int)in)
+                    error("Index out of bounds"); // too big for any array: must not wrap to a small index
                 dim[i / 2] = in;
                 if (dim[i / 2] < g_OptionBase) error("Dimensions");
             }
+            // an index that read a struct member left its type here: it is not this variable's
+            g_StructMemberType = 0;
+            g_StructMemberOffset = 0;
+            g_StructMemberSize = 0;
         }
     }
 
@@ -3509,8 +3563,8 @@ void MIPS16 FloatToStr(char * p, MMFLOAT f, int m, int n, unsigned char ch) {
     int exp, trim = false, digit;
     MMFLOAT rounding;
     char * pp;
-    if (f == INFINITY) {
-        strcpy(p, "INF");
+    if (isinf(f) || isnan(f)) { // the code below cannot format these: -INF printed garbage
+        strcpy(p, isnan(f) ? "NAN" : (f > 0 ? "INF" : "-INF"));
         return;
     }
     ch &= 0x7f; // make sure that ch is an ASCII char
@@ -3706,8 +3760,10 @@ void MIPS16 ClearRuntime(bool all) {
     OptionConsole = 3;
     DefaultType = T_NBR;
     ds18b20Timers = NULL; // InitHeap(true) will recover the memory allocated to this array
+    g_myrand = NULL;      // and the MATH RANDOMIZE generator's state
     findlabel(NULL);      // clear the label cache
     OptionErrorSkip = 0;
+    MMEndRunning = false;
     optionangle = 1.0;
     useoptionangle = false;
     optionfulltime = false;
@@ -3729,6 +3785,7 @@ void MIPS16 ClearRuntime(bool all) {
     g_flag = 0;
     g_varcnt = 0;
     CurrentLinePtr = ContinuePoint = NULL;
+    ContinueLocalIndex = 0;
     for (i = 0; i < MAXSUBFUN; i++) subfun[i] = NULL;
     hal_gui_controls_clear_for_program();
 }
@@ -3751,13 +3808,15 @@ void MIPS16 ClearProgram(bool psram) {
 
 // round a float to an integer
 int MMB_DISPATCH_FUNC(FloatToInt32)(MMFLOAT x) {
-    if (x < LONG_MIN - 0.5 || x > LONG_MAX + 0.5)
+    if (isnan(x) || x < (MMFLOAT)INT32_MIN - 0.5 || x > (MMFLOAT)INT32_MAX + 0.5) // NaN fails every comparison
         error("Number too large");
     return (x >= 0 ? (int)(x + 0.5) : (int)(x - 0.5));
 }
 
 int64_t MMB_DISPATCH_FUNC(FloatToInt64)(MMFLOAT x) {
-    if (x < (-(0x7fffffffffffffffLL) - 1) - 0.5 || x > 0x7fffffffffffffffLL + 0.5)
+    // NaN fails every comparison, and 2^63 itself is out of range: as a double
+    // 0x7fffffffffffffff + 0.5 rounds to 2^63
+    if (isnan(x) || x < -9223372036854775808.0 || x >= 9223372036854775808.0)
         error("Number too large");
     if ((x < -0xfffffffffffff) || (x > 0xfffffffffffff))
         return (int64_t)(x);
@@ -3946,6 +4005,32 @@ unsigned char MMB_HOT_FUNC (*getclosebracket)(unsigned char * p) {
         p++;
     } while (i);
     return p - 1;
+}
+
+// For an assignment written NAME(args) = value whose command token carries the '(' (MID$(, PIN(, MAP( ...):
+// p is just after that '('.  Step over the arguments to the ')' that closes them (a string is skipped, a
+// function token opens a bracket, as in getclosebracket) and return the value's text after the '=' that
+// must follow it.  The first '=' in the statement is no use: a comparison inside the brackets is the same token.
+unsigned char * GetAssignedValue(unsigned char * p) {
+    int depth = 1;
+    for (;;) {
+        if (*p == 0) error("Syntax");
+        if (*p == '"') {
+            while (*++p != '"')
+                if (*p == 0) error("Syntax");
+        } else if (*p == ')') {
+            if (--depth == 0) break;
+        } else if (*p == '(' || (tokentype(*p) & T_FUN))
+            depth++;
+        p++;
+    }
+    p++;
+    skipspace(p);
+    if (tokenfunction(*p) != op_equal) error("Syntax");
+    p++;
+    skipspace(p);
+    if (*p == 0) error("Syntax");
+    return p;
 }
 
 // check that there is no excess text following an element

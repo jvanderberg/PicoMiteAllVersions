@@ -1379,7 +1379,19 @@ int hxcmod_fillbuffer( modcontext * modctx, msample * outbuffer, unsigned long n
 							modctx->tablepos++;
 							modctx->patternpos = 0;
 							if(modctx->tablepos >= modctx->song.length){
-								if(noloop) return 1;
+								if(noloop){
+									/* the module is over: the rest of this buffer would otherwise
+									   keep its previous fill and play again after the last note */
+									for( ; i < nbsample; i++ ){
+#ifdef HXCMOD_MONO_OUTPUT
+										outbuffer[i] = 0;
+#else
+										outbuffer[(i*2)] = 0;
+										outbuffer[(i*2)+1] = 0;
+#endif
+									}
+									return 1;
+								}
 								else modctx->tablepos = 0;
 							}
 						}

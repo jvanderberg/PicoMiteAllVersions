@@ -2,8 +2,8 @@
 # run_fidelity_tests.sh — run the interpreter/VM fidelity corpus.
 #
 # Each tests/fidelity/*.bas file targets one gap from
-# docs/compiler-update-plan.md (C1-C20) or docs/upstream-trueup/survey.md
-# (V1-V9) and carries a header:
+# docs/compiler-update-plan.md (C1-C22) or docs/upstream-trueup/survey.md
+# (V1-V11) and carries a header:
 #
 #   ' GAP: <id> <description>
 #   ' STATUS: open | fixed

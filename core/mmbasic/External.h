@@ -245,6 +245,7 @@ void gpio_callback(unsigned int gpio, uint32_t events);
         };                                  \
     }
 extern int CheckPin(int pin, int action);
+extern unsigned int CFuncmSec;
 extern unsigned int CFuncInt1;
 extern unsigned int CFuncInt2;
 extern unsigned int CFuncInt3;

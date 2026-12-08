@@ -151,15 +151,18 @@ int esp32_wifi_option_setter(unsigned char * cmdline) {
         NULL);
 }
 
-int esp32_wifi_get_ssid(unsigned char * out_sret, int * out_targ) {
+/* MM.INFO(OPTION SSID). */
+int port_web_get_ssid(unsigned char * out_sret, int * out_targ) {
     strcpy((char *)out_sret, (char *)Option.SSID);
     CtoM(out_sret);
     *out_targ = T_STR;
     return 1;
 }
 
-int esp32_wifi_mminfo(unsigned char * ep, int64_t * out_iret,
-                      unsigned char * out_sret, int * out_targ) {
+/* MM.INFO(TCP REQUEST / TCP PORT / UDP PORT / IP ADDRESS / MAX CONNECTIONS /
+ * WIFI STATUS / TCPIP STATUS). */
+int port_web_mminfo(unsigned char * ep, int64_t * out_iret,
+                    unsigned char * out_sret, int * out_targ) {
     const mm_net_info_hooks_t hooks = {
         .before_query = esp32_info_before_query,
         .tcp_path = esp32_tcp_server_path,

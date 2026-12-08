@@ -36,6 +36,7 @@
 
 extern jmp_buf ErrNext;
 extern int OptionErrorSkip;
+extern int ExecDepth;
 
 /* Zero-length MMBasic string for uninitialized string variables */
 static uint8_t vm_empty_string[1] = {0};
@@ -658,6 +659,19 @@ static void vm_text_fail_msg(void * ctx, const char * msg) {
 
 static void vm_text_fail_range(void * ctx, int value, int min, int max) {
     bc_vm_error((BCVMState *)ctx, "%d is invalid (valid is %d to %d)", value, min, max);
+}
+
+/* A FOR whose variable is already looping in this SUB or FUNCTION (the
+ * program left that loop by GOTO) replaces the old entry, as the
+ * interpreter's FOR does, so re-entered loops never fill the stack. */
+static void bc_vm_for_forget(BCVMState * vm, uint16_t raw_var) {
+    int base = vm->csp > 0 ? vm->call_stack[vm->csp - 1].for_sp : 0;
+    for (int i = base; i < vm->fsp; i++) {
+        if (vm->for_stack[i].var_slot != raw_var) continue;
+        for (; i < vm->fsp - 1; i++) vm->for_stack[i] = vm->for_stack[i + 1];
+        vm->fsp--;
+        return;
+    }
 }
 
 static void bc_vm_poll_interrupts(void) {
@@ -1666,6 +1680,7 @@ static void bc_vm_execute_syscall(BCVMState * vm, uint16_t sysid, uint8_t argc,
 void bc_vm_execute(BCVMState * vm) {
     jmp_buf saved_err_next;
     memcpy(saved_err_next, ErrNext, sizeof(jmp_buf));
+    int saved_exec_depth = ExecDepth;
 
 /* ---- Helper macros ---- */
 #define DISPATCH() goto * dispatch_table[*vm->pc++]
@@ -1752,6 +1767,7 @@ void bc_vm_execute(BCVMState * vm) {
         [OP_MUL_F] = &&op_mul_f,
         [OP_DIV_F] = &&op_div_f,
         [OP_POW_F] = &&op_pow_f,
+        [OP_POW_I] = &&op_pow_i,
         [OP_MOD_F] = &&op_mod_f,
 
         /* String Operations */
@@ -1810,6 +1826,7 @@ void bc_vm_execute(BCVMState * vm) {
         [OP_FOR_NEXT_I] = &&op_for_next_i,
         [OP_FOR_INIT_F] = &&op_for_init_f,
         [OP_FOR_NEXT_F] = &&op_for_next_f,
+        [OP_FOR_POP] = &&op_for_pop,
 
         /* SUB / FUNCTION */
         [OP_CALL_SUB] = &&op_call_sub,
@@ -1976,6 +1993,7 @@ void bc_vm_execute(BCVMState * vm) {
     };
 
     if (setjmp(ErrNext) != 0) {
+        ExecDepth = saved_exec_depth; // the error may have come from an interpreter FUNCTION a bridged call ran
         if (OptionErrorSkip > 0) OptionErrorSkip--;
         ClearTempMemory();
     }
@@ -2269,6 +2287,20 @@ op_div_f: {
 op_pow_f: {
     MMFLOAT b = POP_F();
     vm->stack[vm->sp].f = pow(vm->stack[vm->sp].f, b);
+    if (vm->stack[vm->sp].f == INFINITY) error("Overflow");
+    DISPATCH();
+}
+
+op_pow_i: {
+    /* by squaring: at most 64 steps, unsigned so the wrap-around is defined */
+    uint64_t e = (uint64_t)POP_I();
+    uint64_t r = 1, b = (uint64_t)vm->stack[vm->sp].i;
+    while (e) {
+        if (e & 1) r *= b;
+        b *= b;
+        e >>= 1;
+    }
+    vm->stack[vm->sp].i = (int64_t)r;
     DISPATCH();
 }
 
@@ -2689,6 +2721,7 @@ op_for_init_i: {
     int step_is_local = (raw_step & 0x8000) != 0;
     uint16_t step_slot = raw_step & 0x7FFF;
 
+    bc_vm_for_forget(vm, raw_var);
     if (vm->fsp >= VM_MAX_FOR)
         bc_vm_error(vm, "FOR stack overflow");
 
@@ -2773,6 +2806,7 @@ op_for_init_f: {
     int step_is_local = (raw_step & 0x8000) != 0;
     uint16_t step_slot = raw_step & 0x7FFF;
 
+    bc_vm_for_forget(vm, raw_var);
     if (vm->fsp >= VM_MAX_FOR)
         bc_vm_error(vm, "FOR stack overflow");
 
@@ -2834,6 +2868,11 @@ op_for_next_f: {
     } else {
         if (vm->fsp > 0) vm->fsp--;
     }
+    DISPATCH();
+}
+
+op_for_pop: {
+    if (vm->fsp > 0) vm->fsp--;
     DISPATCH();
 }
 
@@ -4122,23 +4161,23 @@ op_math_sgn: {
 }
 
 op_math_int: {
-    /* INT(x) = floor(x), returns float */
+    /* INT(x) = floor(x) as an integer: NaN, INF and beyond +-2^63 are "Number too large" */
     MMFLOAT v = POP_F();
-    PUSH_F(floor(v));
+    PUSH_I(FloatToInt64(floor(v)));
     DISPATCH();
 }
 
 op_math_fix: {
-    /* FIX(x) = truncate toward zero, returns int */
+    /* FIX(x) = truncate toward zero, returns int, range-checked as INT */
     MMFLOAT v = POP_F();
-    PUSH_I((int64_t)v);
+    PUSH_I(FloatToInt64(trunc(v)));
     DISPATCH();
 }
 
 op_math_cint: {
-    /* CINT(x) = round to nearest integer */
+    /* CINT(x) = round to nearest integer, half away from zero, range-checked */
     MMFLOAT v = POP_F();
-    PUSH_I((int64_t)(v + (v >= 0.0 ? 0.5 : -0.5)));
+    PUSH_I(FloatToInt64(v));
     DISPATCH();
 }
 

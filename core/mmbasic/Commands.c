@@ -139,6 +139,19 @@ void MIPS16 MMB_DISPATCH_FUNC(cmd_inc)(void) {
     }
 }
 // the PRINT command
+/* PRINT's output of the MMBasic string s. The console keeps MMCharPos as it
+ * writes; for a file or COM port (filecol) the column is counted here, as
+ * the console counts it. */
+static void print_put(int fnbr, int filecol, unsigned char * s) {
+    MMfputs(s, fnbr);
+    if (!filecol) return;
+    for (int n = *s++; n > 0; n--, s++) {
+        if (isprint(*s)) MMCharPos++;
+        if (*s == '\t') MMCharPos = ((MMCharPos - 1) / 8 + 1) * 8 + 1;
+        if (*s == '\r') MMCharPos = 1;
+    }
+}
+
 void cmd_print(void) {
     unsigned char *s, *p;
     unsigned char * ss;
@@ -194,11 +207,16 @@ void cmd_print(void) {
         fnbr = 0; // no file number so default to the standard output
         i = 0;
     }
+    /* A file or COM port has a column of its own: TAB() and POS in its items
+     * count from it, and the console's column is left as it was. */
+    int filecol = (fnbr >= 1 && fnbr <= MAXOPENFILES);
+    int conpos = MMCharPos;
+    if (filecol) MMCharPos = FileCharPos[fnbr];
 
     for (; i < argc; i++) { // step through the arguments
         if (*argv[i] == ',') {
-            MMfputc('\t', fnbr); // print a tab for a comma
-            docrlf = false;      // a trailing comma should suppress CR/LF
+            print_put(fnbr, filecol, (unsigned char *)"\1\t"); // print a tab for a comma
+            docrlf = false;                                    // a trailing comma should suppress CR/LF
         } else if (*argv[i] == ';') {
             docrlf = false; // other than suppress cr/lf do nothing for a semicolon
         } else {            // we have a normal expression
@@ -209,22 +227,26 @@ void cmd_print(void) {
                 if (t & T_NBR) {
                     *inpbuf = ' ';                                                                                 // preload a space
                     FloatToStr((char *)inpbuf + ((f >= 0) ? 1 : 0), f, 0, STR_AUTO_PRECISION, (unsigned char)' '); // if positive output a space instead of the sign
-                    MMfputs((unsigned char *)CtoM(inpbuf), fnbr);                                                  // convert to a MMBasic string and output
+                    print_put(fnbr, filecol, (unsigned char *)CtoM(inpbuf));                                       // convert to a MMBasic string and output
                 } else if (t & T_INT) {
                     *inpbuf = ' ';                                            // preload a space
                     IntToStr((char *)inpbuf + ((i64 >= 0) ? 1 : 0), i64, 10); // if positive output a space instead of the sign
-                    MMfputs((unsigned char *)CtoM(inpbuf), fnbr);             // convert to a MMBasic string and output
+                    print_put(fnbr, filecol, (unsigned char *)CtoM(inpbuf));  // convert to a MMBasic string and output
                 } else if (t & T_STR) {
-                    MMfputs((unsigned char *)s, fnbr); // print if a string (s is a MMBasic string)
+                    print_put(fnbr, filecol, (unsigned char *)s); // print if a string (s is a MMBasic string)
                 } else
                     error("Attempt to print reserved word");
             }
             docrlf = true;
         }
     }
-    if (docrlf) MMfputs((unsigned char *)"\2\r\n", fnbr); // print the terminating cr/lf unless it has been suppressed
+    if (docrlf) print_put(fnbr, filecol, (unsigned char *)"\2\r\n"); // print the terminating cr/lf unless it has been suppressed
     if (PrintPixelMode != 0) SSPrintString("\033[m");
     PrintPixelMode = 0;
+    if (filecol) { // the file's column waits for its next PRINT; the console's is restored
+        FileCharPos[fnbr] = MMCharPos;
+        MMCharPos = conpos;
+    }
 }
 void cmd_arrayset(void) {
     array_set(cmdline);
@@ -486,15 +508,17 @@ void MIPS16 MMB_HOT_FUNC(cmd_let)(void) {
     unsigned char * s;
     unsigned char *p1, *p2;
 
-    p1 = cmdline;
-    // search through the line looking for the equals sign
-    while (*p1 && tokenfunction(*p1) != op_equal) p1++;
-    if (!*p1) error("Unknown command");
-
-    // check that we have a straight forward variable
-    p2 = skipvar(cmdline, false);
-    skipspace(p2);
-    if (p1 != p2) error("Syntax");
+    // the equals sign must follow the variable: skipvar() steps over its indices (a comparison
+    // inside them is the same token, so the first '=' in the line is no use)
+    p1 = skipvar(cmdline, true);
+    skipspace(p1);
+    if (tokenfunction(*p1) != op_equal) { // the same errors as a scan for the first '=' gives
+        p1 = cmdline;
+        while (*p1 && tokenfunction(*p1) != op_equal) p1++;
+        if (!*p1) error("Unknown command");
+        skipvar(cmdline, false);
+        error("Syntax");
+    }
 
     // create the variable and get the length if it is a string
     p2 = findvar(cmdline, V_FIND);
@@ -662,6 +686,7 @@ void MIPS16 ListProgram(unsigned char * p, int all) {
     }
 }
 
+bool ProgramRunStarted = false; // set where do_run starts the program; running off its end is an implied END
 void MIPS16 do_run(unsigned char * cmdline, bool CMM2mode) {
     // RUN [ filename$ ] [, cmd_args$ ]
     unsigned char *filename = (unsigned char *)"", *cmd_args = (unsigned char *)"";
@@ -720,7 +745,9 @@ void MIPS16 do_run(unsigned char * cmdline, bool CMM2mode) {
     /* initMouse0 is a no-op stub on USB builds (drivers/usb_host_kbd/
      * USBKeyboard.c) since Option.MOUSE_CLOCK is never set there. */
     if (mouse0 == false && Option.MOUSE_CLOCK) initMouse0(0);
+    ProgramRunStarted = true;
     if (bc_run_compiled_program()) {
+        ProgramRunStarted = false; // the VM ran SUB MM.END at the program's END itself
         /* OPTION COMPILE: the VM ran the whole program. From the prompt,
          * end the command line as the end of the program would; from a
          * running program, return to the prompt. */
@@ -796,7 +823,7 @@ void MIPS16 cmd_list(void) {
                         strcat(out, "FLOAT ");
                     }
                 }
-                strcat(out, (char *)g_vartbl[i].name);
+                strncat(out, (char *)g_vartbl[i].name, MAXVARLEN); // (a 32-character name has no zero)
                 if (g_vartbl[i].type & T_INT) {
                     if (g_vartbl[i].namelen & NAMELEN_EXPLICIT) strcat(out, "%");
                 }
@@ -1195,6 +1222,7 @@ void MIPS16 cmd_continue(void) {
     if (CurrentLinePtr) error("Invalid in a program");
     if (ContinuePoint == NULL) error("Cannot continue");
     //    IgnorePIN = false;
+    g_LocalIndex = ContinueLocalIndex; // a break in a SUB: its locals, and its END SUB clears its level, not level 0 (every variable)
     nextstmt = ContinuePoint;
 }
 
@@ -1463,6 +1491,20 @@ void MIPS16 MMB_DISPATCH_FUNC(cmd_else)(void) {
     nextstmt = p;
 }
 
+/* SUB MM.END, which runs at an actual or implied END.  An END inside MM.END
+   just ends; it leaves by longjmp, so the prompt and RUN clear the flag. */
+bool MMEndRunning = false;
+void RunMMEnd(void) {
+    if (MMEndRunning) return;
+    MMEndRunning = true;
+    ExecuteProgram((unsigned char *)"MM.END\0");
+    MMEndRunning = false;
+    if (Option.SerialConsole)
+        while (ConsoleTxBufHead != ConsoleTxBufTail) routinechecks();
+    fflush(stdout);
+    memset(inpbuf, 0, STRINGSIZE);
+}
+
 void do_end(bool ecmd) {
     hal_display_merge_abort();
     hal_vm_framebuffer_shutdown_runtime();
@@ -1474,11 +1516,7 @@ void do_end(bool ecmd) {
         getargs(&cmdline, 1, (unsigned char *)",");
         if (argc == 1) {
             if (FindSubFun((unsigned char *)"MM.END", 0) >= 0 && checkstring(argv[0], (unsigned char *)"NOEND") == NULL) {
-                ExecuteProgram((unsigned char *)"MM.END\0");
-                if (Option.SerialConsole)
-                    while (ConsoleTxBufHead != ConsoleTxBufTail) routinechecks();
-                fflush(stdout);
-                memset(inpbuf, 0, STRINGSIZE);
+                RunMMEnd();
             } else {
                 unsigned char * cmd_args = (unsigned char *)"";
                 cmd_args = getCstring(argv[0]);
@@ -1488,11 +1526,7 @@ void do_end(bool ecmd) {
                 CtoM(ptr);
             }
         } else if (FindSubFun((unsigned char *)"MM.END", 0) >= 0) {
-            ExecuteProgram((unsigned char *)"MM.END\0");
-            if (Option.SerialConsole)
-                while (ConsoleTxBufHead != ConsoleTxBufTail) routinechecks();
-            fflush(stdout);
-            memset(inpbuf, 0, STRINGSIZE);
+            RunMMEnd();
         }
     }
     if (!(MMerrno == 16)) hal_watchdog_disable();
@@ -1505,6 +1539,8 @@ void do_end(bool ecmd) {
     }
     InterruptUsed = 0;
     InterruptReturn = NULL;
+    KeyInterrupt = NULL; // ON KEY k ends with the program, as SETTICK does: left armed, the prompt swallowed key k
+    Keycomplete = false;
     memset(inpbuf, 0, STRINGSIZE);
     CloseAudio(1);
     CloseAllFiles();
@@ -2204,8 +2240,9 @@ loopback:
                     goto breakout;
     } else {
         // if no variables specified search the for stack looking for an entry with the same program position as
-        // this NEXT statement. This cheats by using the cmdline as an identifier and may not work inside an IF THEN ELSE
-        for (i = 0; i < g_forindex; i++) {
+        // this NEXT statement. This cheats by using the cmdline as an identifier and may not work inside an IF THEN ELSE.
+        // The most recent entry first: in a recursive SUB or FUNCTION that is the current call's loop
+        for (i = g_forindex - 1; i >= 0; i--) {
             p = g_forstack[i].nextptr + sizeof(CommandToken);
             skipspace(p);
             if (p == cmdline) goto breakout;
@@ -2257,26 +2294,28 @@ breakout:
 }
 
 void MIPS16 MMB_DISPATCH_FUNC(cmd_do)(void) {
-    int i;
+    int i, doUntil = 0;
     unsigned char *p, *tp, *evalp;
     if (cmdtoken == cmdWHILE) error("Unknown command");
-    // if it is a DO loop find the WHILE token and (if found) get a pointer to its expression
+    // if it is a DO loop find the WHILE or UNTIL token and (if found) get a pointer to its expression
     while (*cmdline && *cmdline != tokenWHILE && *cmdline != tokenUNTIL) cmdline++;
-    if (*cmdline == tokenUNTIL) error("Syntax");
-    if (*cmdline == tokenWHILE) {
+    if (*cmdline == tokenWHILE || *cmdline == tokenUNTIL) {
+        doUntil = (*cmdline == tokenUNTIL);
         evalp = ++cmdline;
     } else
         evalp = NULL;
     // check if this loop is already in the stack and remove it if it is
     // this is necessary as the program can jump out of the loop without hitting
     // the LOOP or WEND stmt and this will eventually result in a stack overflow
+    // only an entry at this SUB level: a recursive call reaches the same DO while its caller's loop is still running
     for (i = 0; i < g_doindex; i++) {
-        if (g_dostack[i].doptr == nextstmt) {
+        if (g_dostack[i].doptr == nextstmt && g_dostack[i].level == g_LocalIndex) {
             while (i < g_doindex - 1) {
                 g_dostack[i].evalptr = g_dostack[i + 1].evalptr;
                 g_dostack[i].loopptr = g_dostack[i + 1].loopptr;
                 g_dostack[i].doptr = g_dostack[i + 1].doptr;
                 g_dostack[i].level = g_dostack[i + 1].level;
+                g_dostack[i].untiltest = g_dostack[i + 1].untiltest;
                 i++;
             }
             g_doindex--;
@@ -2289,6 +2328,7 @@ void MIPS16 MMB_DISPATCH_FUNC(cmd_do)(void) {
     g_dostack[g_doindex].evalptr = evalp;
     g_dostack[g_doindex].doptr = nextstmt;
     g_dostack[g_doindex].level = g_LocalIndex;
+    g_dostack[g_doindex].untiltest = doUntil;
 
     // now find the matching LOOP command
     i = 1;
@@ -2317,7 +2357,8 @@ void MIPS16 MMB_DISPATCH_FUNC(cmd_do)(void) {
     g_doindex++;
 
     // do the evaluation (if there is something to evaluate) and if false go straight to the command after the LOOP or WEND statement
-    if (g_dostack[g_doindex - 1].evalptr != NULL && getnumber(g_dostack[g_doindex - 1].evalptr) == 0) {
+    if (g_dostack[g_doindex - 1].evalptr != NULL &&
+        (getnumber(g_dostack[g_doindex - 1].evalptr) != 0) == g_dostack[g_doindex - 1].untiltest) {
         g_doindex--;                             // remove the entry in the table
         nextstmt = g_dostack[g_doindex].loopptr; // point to the LOOP or WEND statement
         skipelement(nextstmt);                   // skip to the next command
@@ -2329,8 +2370,9 @@ void MIPS16 MMB_HOT_FUNC(cmd_loop)(void) {
     int tst = 0; // initialise tst to stop the compiler from complaining
     int i;
 
-    // search the do table looking for an entry with the same program position as this LOOP statement
-    for (i = 0; i < g_doindex; i++) {
+    // search the do table looking for an entry with the same program position as this LOOP statement,
+    // the most recent first: in a recursive SUB or FUNCTION that is the current call's
+    for (i = g_doindex - 1; i >= 0; i--) {
         p = g_dostack[i].loopptr + sizeof(CommandToken);
         skipspace(p);
         if (p == cmdline) {
@@ -2349,9 +2391,9 @@ void MIPS16 MMB_HOT_FUNC(cmd_loop)(void) {
                     tst = 1;           // and loop forever
                     checkend(cmdline); // make sure that there is nothing else
                 }
-            } else {                                          // if was DO WHILE
-                tst = (getnumber(g_dostack[i].evalptr) != 0); // evaluate its expression
-                checkend(cmdline);                            // make sure that there is nothing else
+            } else {                                                                    // if was DO WHILE or DO UNTIL
+                tst = (getnumber(g_dostack[i].evalptr) != 0) != g_dostack[i].untiltest; // evaluate its expression
+                checkend(cmdline);                                                      // make sure that there is nothing else
             }
 
             // test the expression value and reset the program pointer if we are still looping
@@ -2406,7 +2448,7 @@ void cmd_error(void) {
     if (*cmdline && *cmdline != '\'') {
         s = getCstring(cmdline);
         // CurrentLinePtr = NULL;                                      // suppress printing the line that caused the issue
-        error((char *)s);
+        error("$", (char *)s); // the text as the argument: as the format its %, @, $ and | would read arguments there are none of
     } else
         error("");
 }
@@ -2420,7 +2462,7 @@ void cmd_randomize(void) {
     if (argc == 1)
         i = getinteger(argv[0]);
     else
-        i = (uint32_t)hal_time_us_64();
+        i = (int)(hal_time_us_64() & 0x7FFFFFFF); // the counter passes 2^31 after 35.8 minutes: keep the seed positive
     if (i < 0) error("Number out of bounds");
     srand(i);
 }
@@ -2501,10 +2543,7 @@ void cmd_mid(void) {
     int num = 0;
     if (argc == 5) num = getint(argv[4], 1, sourcestring[0]);
     if (start + num - 1 > sourcestring[0]) error("Selection exceeds length of string");
-    while (*cmdline && tokenfunction(*cmdline) != op_equal) cmdline++;
-    if (!*cmdline) error("Syntax");
-    ++cmdline;
-    if (!*cmdline) error("Syntax");
+    cmdline = GetAssignedValue(cmdline); // the '=' after the closing bracket
     char * value = (char *)getstring(cmdline);
     if (num == 0) num = value[0];
     p = (unsigned char *)&value[1];
@@ -2525,10 +2564,7 @@ void cmd_byte(void) {
     if (!(g_vartbl[g_VarIndex].type & T_STR)) error("Not a string");
     unsigned char * sourcestring = (unsigned char *)getstring(argv[0]);
     int start = getint(argv[2], 1, sourcestring[0]);
-    while (*cmdline && tokenfunction(*cmdline) != op_equal) cmdline++;
-    if (!*cmdline) error("Syntax");
-    ++cmdline;
-    if (!*cmdline) error("Syntax");
+    cmdline = GetAssignedValue(cmdline); // the '=' after the closing bracket
     int value = getint(cmdline, 0, 255);
     sourcestring[start] = value;
 }
@@ -2538,10 +2574,7 @@ void cmd_bit(void) {
     if (g_vartbl[g_VarIndex].type & T_CONST) error("Cannot change a constant");
     if (!(g_vartbl[g_VarIndex].type & T_INT)) error("Not an integer");
     uint64_t bit = (uint64_t)1 << (uint64_t)getint(argv[2], 0, 63);
-    while (*cmdline && tokenfunction(*cmdline) != op_equal) cmdline++;
-    if (!*cmdline) error("Syntax");
-    ++cmdline;
-    if (!*cmdline) error("Syntax");
+    cmdline = GetAssignedValue(cmdline); // the '=' after the closing bracket
     int value = getint(cmdline, 0, 1);
     if (value)
         *source |= bit;
@@ -2557,10 +2590,7 @@ void cmd_flags(void) {
 void cmd_flag(void) {
     getargs(&cmdline, 1, (unsigned char *)",");
     uint64_t bit = (uint64_t)1 << (uint64_t)getint(argv[0], 0, 63);
-    while (*cmdline && tokenfunction(*cmdline) != op_equal) cmdline++;
-    if (!*cmdline) error("Syntax");
-    ++cmdline;
-    if (!*cmdline) error("Syntax");
+    cmdline = GetAssignedValue(cmdline); // the '=' after the closing bracket
     int value = getint(cmdline, 0, 1);
     if (value)
         g_flag |= bit;
@@ -3296,6 +3326,7 @@ void cmd_on(void) {
                 OptionErrorSkip = 2;
             else
                 OptionErrorSkip = getint(p, 1, 10000) + 1;
+            ErrorSkipDepth = ExecDepth; // the count is used up at this depth (see ExecuteProgram)
             return;
         }
         error("Syntax");
@@ -4576,14 +4607,13 @@ void cmd_redim(void) {
     int oldsize = 0, newsize = 0;
     int length = -1;
     unsigned char * tp;
-    unsigned char old[MAXVARLEN + 1];
+    unsigned char old[STRINGSIZE]; // a whole argument: the name and its dimension expressions
     int preserve = ((tp = checkstring(cmdline, (unsigned char *)"PRESERVE")) ? 1 : 0);
     if (tp == NULL) tp = cmdline;
     {
         getargs(&tp, MAX_ARG_COUNT, (unsigned char *)",");
         for (int i = 0; i < argc; i += 2) {
-            strncpy((char *)old, (char *)argv[i], MAXVARLEN);
-            old[MAXVARLEN] = 0;
+            strcpy((char *)old, (char *)argv[i]); // argv[i] is shorter than a line
             parse_and_strip((char *)old, newdims);
             findvar(old, V_FIND | V_NOFIND_ERR | V_EMPTY_OK);
             if (g_vartbl[g_VarIndex].type & T_STR)
@@ -4830,9 +4860,8 @@ void execute_one_command(unsigned char * p) {
 
     CheckAbort();
     targ = T_CMD;
-    skipspace(p); // skip any whitespace
-    if (p[0] >= C_BASETOKEN && p[1] >= C_BASETOKEN) {
-        //                    if(*(char*)p >= C_BASETOKEN && *(char*)p - C_BASETOKEN < CommandTableSize - 1 && (commandtbl[*(char*)p - C_BASETOKEN].type & T_CMD)) {
+    skipspace(p);               // skip any whitespace
+    if (commandtbl_is_cmd(p)) { // two token bytes that name a command: two adjacent operator tokens are not one
         CommandToken cmd = commandtbl_decode(p);
         if (cmd == cmdWHILE || cmd == cmdDO || cmd == cmdFOR) error("Invalid inside THEN ... ELSE");
         cmdtoken = cmd;

@@ -350,7 +350,7 @@ void edit(unsigned char * cmdline, bool cmdfile) {
                         txtp = p + StartEditChar;
                     }
                 } else {
-                    if (StartEditPoint == (unsigned char *)nbrlines) {
+                    if (StartEditPoint == (unsigned char *)(uintptr_t)nbrlines) {
                         y = nbrlines;
                         tempx = x = StartEditChar;
                         txtp = p + StartEditChar;
@@ -1698,7 +1698,7 @@ void editDisplayMsg(unsigned char * msg) {
 void SaveToProgMemory(void) {
     SaveProgramToFlash(EdBuff, true);
     ClearProgram(true);
-    StartEditPoint = (unsigned char *)(edy + cury); // record out position in case the editor is invoked again
+    StartEditPoint = (unsigned char *)(uintptr_t)(edy + cury); // record out position in case the editor is invoked again
     StartEditChar = edx + curx;
     // bugfix for when the edit point is a space
     // the space could be at the end of a line which will be trimmed in SaveProgramToFlash() leaving StartEditChar referring to something not there

@@ -355,10 +355,12 @@ static int run_interpreter(char * output, int outsize) {
     MMerrno = 0;
     host_error_reported = 0;
     mmbasic_runtime_port_begin();
-    PrepareProgram(1);
     if (setjmp(mark) == 0) {
         mark_armed = 1;
+        PrepareProgram(1); /* its errors (a bad SUB name, say) are the run's errors */
         ExecuteProgram(ProgMemory);
+        /* running off the last line is an implied END, as at the prompt */
+        if (FindSubFun((unsigned char *)"MM.END", 0) >= 0) RunMMEnd();
         result = host_runtime_timed_out() ? 2 : (host_error_reported ? 1 : 0);
     } else {
         error_in_recovery = 0;
@@ -429,7 +431,10 @@ static int run_compiled(char * output, int outsize) {
         CurrentLinePtr = NULL;
         strcpy((char *)inpbuf, "RUN");
         tokenise(true);
+        ProgramRunStarted = false;
         ExecuteProgram(tknbuf);
+        /* running off the last line is an implied END, as at the prompt */
+        if (ProgramRunStarted && FindSubFun((unsigned char *)"MM.END", 0) >= 0) RunMMEnd();
         result = host_runtime_timed_out() ? 2 : (host_error_reported ? 1 : 0);
     } else {
         error_in_recovery = 0;

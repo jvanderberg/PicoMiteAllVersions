@@ -318,6 +318,57 @@ run_repl_piped_not_contains \
     "Error" \
     "AUTOSAVE\nPRINT \"first\"\n\x1aAUTOSAVE APPEND\nPRINT \"second\"\n\x1aLIST\n" || true
 
+# --- Program end and the prompt ---
+# A program's ON ERROR IGNORE does not stay in force at the prompt
+run_repl_piped \
+    "prompt_clears_on_error" \
+    "Divide by zero" \
+    "AUTOSAVE\nON ERROR IGNORE\n\x1aRUN\nPRINT 1/0\n" || true
+
+# Running off the last line is an implied END: SUB MM.END runs
+run_repl_piped \
+    "implied_end_runs_mm_end" \
+    "mmend ran 7" \
+    "AUTOSAVE\ng = 7\nSUB MM.END\nPRINT \"mmend ran\"; g\nEND SUB\n\x1aRUN\n" || true
+
+# ON KEY k is disarmed when the program ends: the prompt gets key k again
+run_repl_piped \
+    "on_key_disarmed_at_end" \
+    "xQx" \
+    "AUTOSAVE\nON KEY 81, H\nEND\nSUB H\nEND SUB\n\x1aRUN\nPRINT \"xQx\"\n" || true
+
+# A SUB called at the prompt after an error inside a SUB: the stopped call's
+# locals go, so the new call can declare its own
+run_repl_piped \
+    "sub_call_after_error_in_sub" \
+    "q= 1" \
+    "AUTOSAVE\nSUB Boom(x)\nLOCAL q\nq = 1 / x\nPRINT \"q=\"; q\nEND SUB\nBoom 0\n\x1aRUN\nBoom 1\n" || true
+
+# CONTINUE after a stop inside a SUB goes on at the SUB's level: its LOCAL is
+# still there and its END SUB leaves the globals alone
+STOP_IN_SUB="AUTOSAVE\ng = 7\nS\nPRINT \"main done g\"; g\nSUB S\nLOCAL n\nn = 5\nx = 1 / 0\nPRINT \"sub n\"; n\nEND SUB\nSUB T\nLOCAL n\nPRINT \"T\"\nEND SUB\n\x1aRUN\n"
+run_repl_piped \
+    "continue_in_sub_keeps_locals" \
+    "sub n 5" \
+    "${STOP_IN_SUB}CONTINUE\n" || true
+run_repl_piped \
+    "continue_in_sub_keeps_globals" \
+    "main done g 7" \
+    "${STOP_IN_SUB}CONTINUE\n" || true
+
+# Commands typed at the prompt (inspecting a variable, an error there) leave
+# the program's stop to CONTINUE from
+run_repl_piped \
+    "continue_after_inspecting" \
+    "sub n 5" \
+    "${STOP_IN_SUB}PRINT \"g is\"; g\nPRINT 1 / 0\nCONTINUE\n" || true
+
+# A SUB called at the prompt ends the stopped call: CONTINUE cannot go back
+run_repl_piped \
+    "continue_after_prompt_call" \
+    "Cannot continue" \
+    "${STOP_IN_SUB}T\nCONTINUE\n" || true
+
 echo ""
 echo "Results: $PASSED passed, $FAILED failed"
 

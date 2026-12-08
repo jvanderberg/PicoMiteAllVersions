@@ -130,46 +130,73 @@ Exit: all T1 tests green in compare mode; `validate_all.sh` green.
 - [x] W1 one-letter SUB skips next line — ported from the new repo's
   `9c1aeb9` (ExecuteProgram and `makeargs` after THEN/ELSE); test
   `t262_one_letter_sub_call`.
-- [ ] W2/W3 DO and bare NEXT in recursive SUBs — `74f8f23`
-- [ ] W4 `ON ERROR SKIP` count consumed inside called FUNCTION — `74f8f23`;
-  plus V1 (VM never sets `MM.ERRMSG$`/`MM.ERRNO` under ON ERROR SKIP) and V2
-  (FORMAT$ error under ON ERROR SKIP corrupts VM PC/stack). Fix together:
-  they share the error-recovery path.
-- [ ] W5 assignment on first `=` (interp `cmd_let` and `bc_source.c`) — `ad5caaf`
-- [ ] W6 struct member as index — V7 RC1 #7
-- [ ] W7 `SUB MM.END` on falling off the end (both engines) — `8a9e3b6`
+- [x] W2/W3 DO and bare NEXT in recursive SUBs — `74f8f23`; test
+  `t282_recursive_do_next`.
+- [x] W4 `ON ERROR SKIP` count consumed inside called FUNCTION — `74f8f23`;
+  test `t283_error_skip_function_depth`.
+- [ ] V1 (VM never sets `MM.ERRMSG$`/`MM.ERRNO` under ON ERROR SKIP) and V2
+  (FORMAT$ error under ON ERROR SKIP corrupts VM PC/stack): the VM's
+  error-recovery path, in the compiler plan's VM batch. Fidelity test
+  `v01_errmsg_under_skip`.
+- [x] W5 assignment on first `=` (interp `cmd_let` and `bc_source.c`) — `ad5caaf`;
+  tests `t284_assign_after_bracket`, `t290_operator_tokens_statement`.
+- [x] W6 struct member as index — V7 RC1 #7; test `t291_struct_member_index`.
+- [x] W7 `SUB MM.END` on falling off the end (both engines) — `8a9e3b6`; tests
+  `t288_mm_end_implied`, `t289_mm_end_explicit`.
 - [x] W8 `CHOICE` truthiness (both engines): any non-zero condition is true;
   the VM compiles CHOICE natively. Test `t272_runtime_typed_functions`.
-- [ ] W9 `ERROR "50% off"` format string — `3bc65b5`
-- [ ] W10 `MySub (a-b)\8-1` argument parsing (interp) and VM support — V7 RC5
-- [ ] W11 `REDIM` 32-char truncation — `884269c`
-- [ ] Numbers: W12 `-INF`/`NAN` printing, W13 `INT`/`FIX` range error (and
+- [x] W9 `ERROR "50% off"` format string — `3bc65b5`; test `t285_error_format_string`.
+- [x] W10 `MySub (a-b)\8-1` argument parsing (interp) and VM support — V7 RC5;
+  tests `t292_sub_call_bracket_end`, `t293_sub_call_bracket_forms`.
+- [x] W11 `REDIM` 32-char truncation — `884269c`; test `t286_redim_long_argument`.
+- [x] Numbers: W12 `-INF`/`NAN` printing, W13 `INT`/`FIX` range error (and
   make the VM raise the same error), W14 `ABS`/`SGN` range, W15 32-bit index
-  wrap, W16 integer `^` step cap — all from the 6.04 "Numbers" list.
-- [ ] W17 `MATH RANDOMIZE` seed 0, ≥2^31, 69069 multiplier — `4861a1a`
+  wrap, W16 integer `^` step cap — all from the 6.04 "Numbers" list. Tests
+  `t294_numbers`, `t295_int_too_large`, `t296_fix_too_large`,
+  `t297_index_beyond_32_bits`.
+- [x] W17 `MATH RANDOMIZE` seed 0, ≥2^31, 69069 multiplier — `4861a1a`; test
+  `t287_math_randomize_seed`.
 - [ ] V3 whole-array copy: until T4 lands the feature, make the VM refuse
   `a() = b()` exactly as the interpreter does.
-- [ ] V4 `DO UNTIL`: implement in the interpreter (feature is in T4, but the
-  divergence is a bug, so it lands here).
+- [x] V4 `DO UNTIL`: implement in the interpreter (feature is in T4, but the
+  divergence is a bug, so it lands here). Fidelity test `v04_do_until`.
 - [x] V5 VM "Duplicate label" on `T : T : T`. The VM now uses the
   tokeniser's label rule: only at the start of a line, colon directly after
   the name. Fidelity test `v05_repeated_sub_call`.
 - [ ] V7 VM support for `MM.INFO(…)` (bridge it); V8 `STR$(x, m, n)` format
   arguments in the VM.
-- [ ] V9 `MM.INFO(CPUSPEED)`: the device `fun_info` already returns a
-  string. Host ports (host_native, WASM, stdio, ansi, pc386) link a stub
-  `fun_info` (`host_peripheral_stubs.c`) that answers about ten keys and
-  returns integer 0 for the rest. Fix by sharing the real `fun_info` with
-  port hooks for the hardware keys, which also closes the rest of the host's
-  MM.INFO gap (interpreter parity).
+- [x] V9 `MM.INFO(CPUSPEED)`: every port now runs the device `fun_info`
+  (`shared/mmbasic/mm_info_shared.c`), with board hooks for the hardware
+  keys, which also closes the rest of the host's MM.INFO gap. Fidelity test
+  `v09_cpuspeed_string`, test `t298_mm_info_shared`.
 - [x] §2.4 ON ERROR IGNORE lost across interrupts (`runtime/runtime_interrupt.c`).
   The interrupted code's ON ERROR mode is saved as-is, as upstream's #86
   (`bc6f1d7`) does. Test `t260_on_error_interrupt`.
 - [x] `MATH PID START` scheduled the first callback in milliseconds instead
   of seconds (`MATHS.c`, upstream 6.04). Test `t261_math_pid_interval`.
-- [ ] §2.4 REPL-state bugs (#35, #87, #94), PRINT comma/TAB columns (#37,
-  #38), CIRCLE gaps (`79168bf`), ON KEY left armed: reproduce each; fix every
-  one that reproduces.
+- [x] §2.4 REPL-state bugs (#35, #87, #94), PRINT comma/TAB columns (#37,
+  #38), CIRCLE gaps (`79168bf`), ON KEY left armed: all reproduced, all fixed.
+  #87/#94: REPL shim tests `sub_call_after_error_in_sub`,
+  `continue_in_sub_keeps_*`, `continue_after_inspecting`,
+  `continue_after_prompt_call`. #37/#38: `t299_print_columns` (the VM's
+  file column is V11). CIRCLE: `t301_circle_aspect_outline` (one outline
+  routine now serves both engines). ON KEY: shim test `on_key_disarmed_at_end`,
+  plus `t300_on_key_select` for the host delivering the ON KEY key.
+- [x] Found along the way: VM `EXIT FOR` leaked a FOR-stack entry (32 early
+  exits overflowed; `t302_exit_for_stack`); a DIM line mixing arrays and
+  scalars left the VM's scalars float (`t303_dim_mixed_types`); PEEK/POKE
+  were narrow copies on host/ESP32/pc386 (POKE a no-op, BLIT MEMORY a NULL
+  read) — now one shared implementation (`shared/mmbasic/mm_peek_shared.c`)
+  with 64-bit-clean addresses (`t304_peek_poke`); the host drew nothing for
+  BLIT MEMORY/COMPRESSED without a framebuffer and its RGB121 palette was
+  black until the first error.
+- [x] §2.4 off-screen rectangles: upstream's `ClipRectangle` in every
+  driver's `DrawRectangle` (`t305_clip_offscreen`). DIR$/KILL loop: doesn't
+  apply to our DIR$; littlefs handle-reopen guard ported. 32-character names:
+  both engines refuse them, including a STATIC whose SUB + variable names
+  pass 31 (`t306_name_lengths`–`t310_static_name_too_long`). The host
+  harness also reports errors raised while a program is prepared instead of
+  aborting.
 
 Exit: §2 of the survey has no open rows; compare-mode suite green.
 
@@ -237,7 +264,7 @@ All portable; all must run on host and WASM.
 - [ ] `PLAY MODSAMPLE` rate/pan/LOOP/CHANGE/STOP — `264ccde`; 5 ms fade on
   stop — `67727c8`
 - [ ] `TILEMAP LOAD` — `dba7552`; check against our TILEMAP GAME engine branch.
-- [ ] Shared `ClipRectangle` used by every driver's `DrawRectangle` — `cd31f0b`
+- [x] Shared `ClipRectangle` used by every driver's `DrawRectangle` — `cd31f0b`
 - [ ] `GUI CURSOR` (keyboard-driven GUI on the touchless PicoCalc), then
   `GUI LISTBOX`/`SLIDER`, `CLICK()` — `4df7e48`
 - [ ] Turtle, Raycaster, Bezier/Star/Fill/Bitstream/Mandelbrot — by demand

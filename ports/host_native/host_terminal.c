@@ -180,6 +180,30 @@ int host_poll_break_key(int break_key) {
     return seen;
 }
 
+/* ON KEY k: takes every byte k waiting in the input and reports whether
+ * there was one, as the device's console drivers divert k when it arrives. */
+int host_poll_select_key(int key) {
+    int seen = 0;
+    int n = host_pending_count;
+    for (int i = 0; i < n; ++i) {
+        int c = host_pending_pop_front();
+        if (c < 0) break;
+        if (c == (key & 0xff))
+            seen = 1;
+        else
+            host_pending_push_back(c);
+    }
+    while (1) {
+        int c = host_read_os_byte_nonblock();
+        if (c < 0) break;
+        if (c == (key & 0xff))
+            seen = 1;
+        else
+            host_pending_push_back(c);
+    }
+    return seen;
+}
+
 int host_read_byte_blocking_ms(int ms) {
     /* Poll in 1 ms slices rather than reconfiguring VMIN/VTIME mid-stream. */
     for (int i = 0; i < ms; ++i) {

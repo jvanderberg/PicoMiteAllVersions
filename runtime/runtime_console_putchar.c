@@ -23,6 +23,7 @@ extern int MMCharPos;
 char MMputchar(char c, int flush) {
     putConsole(c, flush);
     if (isprint((unsigned char)c)) MMCharPos++;
+    if (c == '\t') MMCharPos = ((MMCharPos - 1) / 8 + 1) * 8 + 1; // a terminal's tab stops
     if (c == '\r') MMCharPos = 1;
     return c;
 }

@@ -607,9 +607,9 @@ void bc_bridge_call_cmd(BCVMState * vm, const uint8_t * tok, uint16_t len) {
     buf[len] = 0;
 
     /* Classify the first two bytes the same way the interpreter's ExecuteProgram
-     * line-loop does: two command-token bytes (high bit set on both) dispatch
-     * via commandtbl; otherwise try FindSubFun for a user-defined SUB call. */
-    int is_cmd = (buf[0] >= C_BASETOKEN && buf[1] >= C_BASETOKEN);
+     * line-loop does: two token bytes that name a command dispatch via
+     * commandtbl; otherwise try FindSubFun for a user-defined SUB call. */
+    int is_cmd = commandtbl_is_cmd(buf);
 
     /* Save interpreter context */
     int saved_cmdtoken = cmdtoken;
@@ -656,6 +656,7 @@ void bc_bridge_call_cmd(BCVMState * vm, const uint8_t * tok, uint16_t len) {
         OptionExplicit = saved_explicit;
     }
 
+    int saved_exec_depth = ExecDepth;
     if (setjmp(ErrNext) == 0) {
         if (is_cmd) {
             int cmd_idx = bridge_decode_cmd(buf);
@@ -677,15 +678,13 @@ void bc_bridge_call_cmd(BCVMState * vm, const uint8_t * tok, uint16_t len) {
              * drive the body; in the bridge we do that ourselves.  A double-NUL
              * sentinel makes ExecuteProgram exit when `End Sub` / `Exit Sub`
              * pops us back. */
+            /* the interpreter's errors for a statement that is neither */
             if (!isnamestart((unsigned char)buf[0])) {
-                bc_vm_error(vm, "Bridge: invalid statement '%s'", (char *)buf);
-                return;
+                if (buf[0] == '~') error("Unknown command");
+                error("Invalid character: @", (int)buf[0]);
             }
             int idx = FindSubFun(buf, 0);
-            if (idx < 0) {
-                bc_vm_error(vm, "Bridge: unknown SUB '%s'", (char *)buf);
-                return;
-            }
+            if (idx < 0) error("Unknown command");
             static unsigned char sub_ret_sentinel[4] = {0, 0, 0, 0};
             unsigned char * pre_nextstmt = nextstmt;
             cmdline = buf;
@@ -701,6 +700,7 @@ void bc_bridge_call_cmd(BCVMState * vm, const uint8_t * tok, uint16_t len) {
         }
     } else {
         g_LocalIndex = saved_local_index;
+        ExecDepth = saved_exec_depth; // the error may have come from a SUB body's ExecuteProgram
         ClearTempMemory();
     }
     if (OptionErrorSkip > 0) OptionErrorSkip--;

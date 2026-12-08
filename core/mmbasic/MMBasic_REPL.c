@@ -148,12 +148,21 @@ void MMBasic_RunPromptLoop(void) {
         mark_armed = 1;
         error_in_recovery = 0;
         FlashLoad = 0;
+        ExecDepth = 0;       // see ExecuteProgram
+        OptionErrorSkip = 0; // the prompt has no ON ERROR of the program's
+        MMEndRunning = false;
         //        LoadOptions();
         hal_keyboard_clear_repeat_state();
         ScrewUpTimer = 0;
         ProgMemory = (uint8_t *)flash_progmemory;
-        ContinuePoint = nextstmt; // in case the user wants to use the continue command
-        *tknbuf = 0;              // we do not want to run whatever is in the token buffer
+        if (!(nextstmt >= tknbuf && nextstmt < tknbuf + STRINGSIZE)) {
+            /* Stopped in the program (not in a line typed at the prompt, which
+             * leaves the last stop to CONTINUE from): where to continue from,
+             * and its level, as a break in a SUB goes on in it. */
+            ContinuePoint = nextstmt;
+            ContinueLocalIndex = g_LocalIndex;
+        }
+        *tknbuf = 0; // we do not want to run whatever is in the token buffer
         optionangle = 1.0;
         useoptionangle = false;
         savewatchdog = WatchdogSet = false;
@@ -261,14 +270,21 @@ void MMBasic_RunPromptLoop(void) {
         WatchdogSet = savewatchdog;
         CommandToken tkn = commandtbl_decode(tknbuf);
         if (tkn == GetCommandValue((unsigned char *)"RUN") || tkn == GetCommandValue((unsigned char *)"FRUN") || tkn == GetCommandValue((unsigned char *)"EDIT") || tkn == GetCommandValue((unsigned char *)"AUTOSAVE")) i = 1;
+        ProgramRunStarted = false;
         if (setjmp(jmprun) != 0) {
+            ExecDepth = 0; // see ExecuteProgram
             PrepareProgram(false);
             CurrentLinePtr = 0;
         }
         ExecuteProgram(tknbuf); // execute the line straight away
         if (i) {
-            cmdline = NULL;
-            do_end(false);
+            if (ProgramRunStarted) { // the program ran off its last line: an implied END, which runs MM.END
+                cmdline = (unsigned char *)"";
+                do_end(true);
+            } else {
+                cmdline = NULL;
+                do_end(false);
+            }
             longjmp(mark, 1); // jump back to the input prompt
         } else {
             memset(inpbuf, 0, STRINGSIZE);

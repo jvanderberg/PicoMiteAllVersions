@@ -44,6 +44,9 @@ set(CORE_SRCS
     ${REPO_ROOT}/shared/gfx/gfx_text_shared.c
     ${REPO_ROOT}/shared/gfx/gfx_console_shared.c
     ${REPO_ROOT}/shared/mmbasic/mm_misc_shared.c
+    ${REPO_ROOT}/shared/mmbasic/mm_info_shared.c
+    ${REPO_ROOT}/shared/mmbasic/mm_peek_shared.c
+    ${REPO_ROOT}/drivers/mminfo_stub/mminfo_stub.c
     ${REPO_ROOT}/drivers/fs_lfs_fatfs/fs_lfs_fatfs_helpers.c
     ${REPO_ROOT}/core/mmbasic/OptionCommands.c
     ${REPO_ROOT}/shared/cmd_ws2812_shared.c

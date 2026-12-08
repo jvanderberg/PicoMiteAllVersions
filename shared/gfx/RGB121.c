@@ -35,11 +35,8 @@ int VResD = 0;
 int HResS = 0;
 int VResS = 0;
 
-/* Standard 16-colour PicoMite palette, byte-identical to the table
- * LoadOptions installs into the global RGB121map[]. Used directly here
- * so blit121 doesn't depend on LoadOptions having already been called
- * — on host the global RGB121map is zero until the first error fires
- * LoadOptions, which used to leave TILEMAP DRAW painting black. */
+/* Standard 16-colour PicoMite palette, byte-identical to the default
+ * RGB121map[]. */
 static const int rgb121_palette[16] = {
     BLACK, BLUE, MYRTLE, COBALT,
     MIDGREEN, CERULEAN, GREEN, CYAN,

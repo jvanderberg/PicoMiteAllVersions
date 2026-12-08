@@ -293,9 +293,6 @@ const uint8_t PINMAP[30] = {
     [17] = 17,
 };
 
-/* PinFunction */
-const char * PinFunction[64] = {NULL};
-
 /* Tile color arrays */
 uint8_t map16[16] = {0};
 uint16_t tilefcols[80 * 40] = {0};

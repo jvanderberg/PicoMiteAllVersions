@@ -134,7 +134,7 @@ void MIPS16 cmd_memory(void) {
             if (destinationsize * 64 / size < n) error("Destination array too small");
         } else
             top = (void *)GetPokeAddr(argv[2]);
-        if ((uint32_t)from % 8) error("Source address not divisible by 8");
+        if ((uintptr_t)from % 8) error("Source address not divisible by 8");
         if (size == 1) {
             uint8_t * to = (uint8_t *)top;
             for (i = 0; i < n; i++) {
@@ -160,13 +160,13 @@ void MIPS16 cmd_memory(void) {
             }
         } else if (size == 16) {
             uint16_t * to = (uint16_t *)top;
-            if ((uint32_t)to % 2) error("Destination address not divisible by 2");
+            if ((uintptr_t)to % 2) error("Destination address not divisible by 2");
             while (n--) {
                 *to++ = (uint16_t)*from++;
             }
         } else if (size == 32) {
             uint32_t * to = (uint32_t *)top;
-            if ((uint32_t)to % 4) error("Destination address not divisible by 4");
+            if ((uintptr_t)to % 4) error("Destination address not divisible by 4");
             while (n--) {
                 *to++ = (uint32_t)*from++;
             }
@@ -242,7 +242,7 @@ void MIPS16 cmd_memory(void) {
             if (n > destinationsize) error("Destination array too small");
         } else
             to = (uint64_t *)GetPokeAddr(argv[2]);
-        if ((uint32_t)to % 8) error("Source address not divisible by 8");
+        if ((uintptr_t)to % 8) error("Source address not divisible by 8");
         if (size == 1) {
             uint8_t * from = (uint8_t *)fromp;
             for (i = 0; i < n; i++) {
@@ -268,13 +268,13 @@ void MIPS16 cmd_memory(void) {
             }
         } else if (size == 16) {
             uint16_t * from = (uint16_t *)fromp;
-            if ((uint32_t)from % 2) error("Source address not divisible by 2");
+            if ((uintptr_t)from % 2) error("Source address not divisible by 2");
             while (n--) {
                 *to++ = (uint64_t)*from++;
             }
         } else if (size == 32) {
             uint32_t * from = (uint32_t *)fromp;
-            if ((uint32_t)from % 4) error("Source address not divisible by 4");
+            if ((uintptr_t)from % 4) error("Source address not divisible by 4");
             while (n--) {
                 *to++ = (uint64_t)*from++;
             }
@@ -291,8 +291,8 @@ void MIPS16 cmd_memory(void) {
             if (n <= 0) return;
             uint64_t * from = (uint64_t *)GetPokeAddr(argv[0]);
             uint64_t * to = (uint64_t *)GetPokeAddr(argv[2]);
-            if ((uint32_t)from % 8) error("Address not divisible by 8");
-            if ((uint32_t)to % 8) error("Address not divisible by 8");
+            if ((uintptr_t)from % 8) error("Address not divisible by 8");
+            if ((uintptr_t)to % 8) error("Address not divisible by 8");
             if (argc >= 7 && *argv[6]) stepin = getint(argv[6], 0, 0xFFFF);
             if (argc == 9) stepout = getint(argv[8], 0, 0xFFFF);
             if (stepin == 1 && stepout == 1)
@@ -324,8 +324,8 @@ void MIPS16 cmd_memory(void) {
             if (n <= 0) return;
             MMFLOAT * from = (MMFLOAT *)GetPokeAddr(argv[0]);
             MMFLOAT * to = (MMFLOAT *)GetPokeAddr(argv[2]);
-            if ((uint32_t)from % 8) error("Address not divisible by 8");
-            if ((uint32_t)to % 8) error("Address not divisible by 8");
+            if ((uintptr_t)from % 8) error("Address not divisible by 8");
+            if ((uintptr_t)to % 8) error("Address not divisible by 8");
             if (argc >= 7 && *argv[6]) stepin = getint(argv[6], 0, 0xFFFF);
             if (argc == 9) stepout = getint(argv[8], 0, 0xFFFF);
             if (n <= 0) return;
@@ -397,7 +397,7 @@ void MIPS16 cmd_memory(void) {
             getargs(&p, 5, (unsigned char *)","); //assume byte
             if (argc != 5) error("Syntax");
             short * to = (short *)GetPokeAddr(argv[0]);
-            if ((uint32_t)to % 2) error("Address not divisible by 2");
+            if ((uintptr_t)to % 2) error("Address not divisible by 2");
             short * q = to;
             short data = getint(argv[2], 0, 65535);
             int n = getinteger(argv[4]);
@@ -412,7 +412,7 @@ void MIPS16 cmd_memory(void) {
             getargs(&p, 5, (unsigned char *)","); //assume byte
             if (argc != 5) error("Syntax");
             unsigned int * to = (unsigned int *)GetPokeAddr(argv[0]);
-            if ((uint32_t)to % 4) error("Address not divisible by 4");
+            if ((uintptr_t)to % 4) error("Address not divisible by 4");
             unsigned int * q = to;
             unsigned int data = getint(argv[2], 0, 0xFFFFFFFF);
             int n = getinteger(argv[4]);
@@ -428,7 +428,7 @@ void MIPS16 cmd_memory(void) {
             getargs(&p, 7, (unsigned char *)",");
             if (argc < 5) error("Syntax");
             uint64_t * to = (uint64_t *)GetPokeAddr(argv[0]);
-            if ((uint32_t)to % 8) error("Address not divisible by 8");
+            if ((uintptr_t)to % 8) error("Address not divisible by 8");
             int64_t data;
             data = getinteger(argv[2]);
             int n = getinteger(argv[4]);
@@ -449,7 +449,7 @@ void MIPS16 cmd_memory(void) {
             getargs(&p, 7, (unsigned char *)","); //assume byte
             if (argc < 5) error("Syntax");
             MMFLOAT * to = (MMFLOAT *)GetPokeAddr(argv[0]);
-            if ((uint32_t)to % 8) error("Address not divisible by 8");
+            if ((uintptr_t)to % 8) error("Address not divisible by 8");
             MMFLOAT data;
             data = getnumber(argv[2]);
             int n = getinteger(argv[4]);
@@ -649,8 +649,8 @@ void MIPS16 cmd_memory(void) {
             i++;
         }
         p++;
-        i++;                             //get 0xFF that ends the program and count it
-        while ((unsigned int)p & 0b11) { //count to the next word boundary
+        i++;                          //get 0xFF that ends the program and count it
+        while ((uintptr_t)p & 0b11) { //count to the next word boundary
             p++;
             i++;
         }
@@ -933,17 +933,17 @@ void InitHeap(bool all) {
 
 static inline __attribute__((always_inline)) unsigned int MBitsGet(unsigned char * addr) {
     unsigned int i, *p;
-    addr -= (unsigned int)&MMHeap[0];
-    p = &mmap[((unsigned int)addr / PAGESIZE) / PAGESPERWORD];               // point to the word in the memory map
-    i = ((((unsigned int)addr / PAGESIZE)) & (PAGESPERWORD - 1)) * PAGEBITS; // get the position of the bits in the word
+    uintptr_t off = (uintptr_t)addr - (uintptr_t)&MMHeap[0];
+    p = &mmap[(off / PAGESIZE) / PAGESPERWORD];               // point to the word in the memory map
+    i = (((off / PAGESIZE)) & (PAGESPERWORD - 1)) * PAGEBITS; // get the position of the bits in the word
     return (*p >> i) & ((1 << PAGEBITS) - 1);
 }
 
 static inline __attribute__((always_inline)) void MBitsSet(unsigned char * addr, int bits) {
     unsigned int i, *p;
-    addr -= (unsigned int)&MMHeap[0];
-    p = &mmap[((unsigned int)addr / PAGESIZE) / PAGESPERWORD];               // point to the word in the memory map
-    i = ((((unsigned int)addr / PAGESIZE)) & (PAGESPERWORD - 1)) * PAGEBITS; // get the position of the bits in the word
+    uintptr_t off = (uintptr_t)addr - (uintptr_t)&MMHeap[0];
+    p = &mmap[(off / PAGESIZE) / PAGESPERWORD];               // point to the word in the memory map
+    i = (((off / PAGESIZE)) & (PAGESPERWORD - 1)) * PAGEBITS; // get the position of the bits in the word
     *p = (bits << i) | (*p & (~(((1 << PAGEBITS) - 1) << i)));
 }
 void MIPS64 MMB_HOT_FUNC (*GetSystemMemory)(int size) { //get memory from the bottom up
@@ -1070,8 +1070,8 @@ void * TryGetMemory(int size) {
 
 void * GetAlignedMemory(int size) {
     unsigned char * addr = MMHeap;
-    while (((uint32_t)addr & (size - 1)) && (!((MBitsGet(addr) & PUSED))) && ((uint32_t)addr < (uint32_t)MMHeap + heap_memory_size)) addr += PAGESIZE;
-    if ((uint32_t)addr == (uint32_t)MMHeap + heap_memory_size) error("NEM[mem:align] want=%", size);
+    while (((uintptr_t)addr & (size - 1)) && (!((MBitsGet(addr) & PUSED))) && ((uintptr_t)addr < (uintptr_t)MMHeap + heap_memory_size)) addr += PAGESIZE;
+    if ((uintptr_t)addr == (uintptr_t)MMHeap + heap_memory_size) error("NEM[mem:align] want=%", size);
     unsigned char * retaddr = addr;
     for (; size > 0; addr += PAGESIZE, size -= PAGESIZE) {
         if (!(MBitsGet(addr) & PUSED)) {

@@ -326,6 +326,7 @@ enum {
 };
 #define FILE_SLOT_MARKER (MAXCOMPORTS + 1)
 extern struct uFileTable FileTable[MAXOPENFILES + 1];
+extern int FileCharPos[MAXOPENFILES + 1];
 /* Per-fnbr HAL fd (see FileIO.c for ownership semantics). Indexed by
  * MMBasic file number (1..MAXOPENFILES); slot 0 is the console sentinel.
  * Callers that used to read FileTable[fnbr].fptr / .lfsptr should use

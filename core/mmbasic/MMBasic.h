@@ -264,6 +264,7 @@ extern int NextData;                                       // used to track the 
 extern unsigned char * NextDataLine;                       // used to track the next line to read in DATA & READ stmts
 extern unsigned char *CurrentLinePtr, *SaveCurrentLinePtr; // pointer to the current line being executed
 extern unsigned char * ContinuePoint;                      // Where to continue from if using the continue statement
+extern int ContinueLocalIndex;                             // and the SUB/FUNCTION level it was at
 extern int ProgramChanged;                                 // true if the program in memory has been changed and not saved
 
 extern unsigned char inpbuf[];  // used to store user keystrokes until we have a line
@@ -280,7 +281,8 @@ extern unsigned char * cmdline;  // Command line terminated with a zero unsigned
 extern unsigned char * nextstmt; // Pointer to the next statement to be executed.
 extern unsigned char * ep;       // Pointer to the argument to a function
 
-extern int OptionErrorSkip; // value of OPTION ERROR
+extern int OptionErrorSkip;           // value of OPTION ERROR
+extern int ExecDepth, ErrorSkipDepth; // ON ERROR SKIP's count: see ExecuteProgram
 extern int MMerrno;
 
 extern char MMErrMsg[MAXERRMSG]; // array holding the error msg
@@ -297,6 +299,14 @@ struct s_tokentbl {           // structure of the token table
 };
 extern const struct s_tokentbl tokentbl[];
 extern const struct s_tokentbl commandtbl[];
+/* True when p starts a statement that is a command: two token bytes whose
+   decoded number is inside commandtbl and names a command.  Two adjacent
+   one-byte function or operator tokens pass the byte test alone. */
+static inline int commandtbl_is_cmd(const unsigned char * p) {
+    if (!(p[0] >= C_BASETOKEN && p[1] >= C_BASETOKEN)) return 0;
+    unsigned int t = ((unsigned int)(p[0] & 0x7f)) | ((unsigned int)(p[1] & 0x7f) << 7);
+    return t < (unsigned int)(CommandTableSize - 1) && (commandtbl[t].type & T_CMD);
+}
 
 extern unsigned char tokenTHEN, tokenELSE, tokenGOTO, tokenEQUAL, tokenTO, tokenSTEP, tokenWHILE, tokenUNTIL, tokenGOSUB, tokenAS, tokenFOR;
 extern unsigned short cmdIF, cmdENDIF, cmdEND_IF, cmdELSEIF, cmdELSE_IF, cmdELSE, cmdSELECT_CASE, cmdFOR, cmdNEXT, cmdWHILE, cmdENDSUB, cmdENDFUNCTION, cmdLOCAL, cmdSTATIC, cmdCASE, cmdDO, cmdLOOP, cmdCASE_ELSE, cmdEND_SELECT;
@@ -337,6 +347,7 @@ unsigned char * skipvar(unsigned char * p, int noerror);
 unsigned char * skipexpression(unsigned char * p);
 int FunctionType(unsigned char * p);
 unsigned char * getclosebracket(unsigned char * p);
+unsigned char * GetAssignedValue(unsigned char * p);
 void makeupper(unsigned char * p);
 void checkend(unsigned char * p);
 char * fstrstr(const char * s1, const char * s2);

@@ -293,6 +293,7 @@ int ForceFileClose(int fnbr);
 int FSerror;
 FATFS FatFs;
 struct uFileTable FileTable[MAXOPENFILES + 1];
+int FileCharPos[MAXOPENFILES + 1]; // PRINT's column for each file or COM port: 1 when it is opened
 volatile BYTE SDCardStat = STA_NOINIT | STA_NODISK;
 int OptionFileErrorAbort = true;
 void fileio_flash_write_begin(void) {
@@ -1121,6 +1122,17 @@ static inline void hal_path_with_drive(char * dst, size_t n, const char * stripp
 // s$ = DIR$(fspec, DIR|FILE|ALL)       will return the first entry
 // s$ = DIR$()                          will return the next
 // If s$ is empty then no (more) files found
+// littlefs links an open directory handle into lfs.mlist and lfs_dir_close()
+// unlinks it. A command that error()s between the two (Ctrl-C at KILL's Y/N)
+// leaves the handle linked, and opening it again then makes the list
+// circular, which hangs littlefs the next time it walks the list (every
+// commit). Unlinking first is always safe: lfs_dir_close() on a handle that is
+// not in the list does nothing.
+static int lfs_dir_reopen(lfs_dir_t * dir, const char * path) {
+    lfs_dir_close(&lfs, dir);
+    return lfs_dir_open(&lfs, dir, path);
+}
+
 void fun_dir(void) {
     static hal_fs_dir_t * dir_handle = NULL;
     static struct hal_dirent dent;
@@ -1372,7 +1384,7 @@ void MIPS16 cmd_kill(void) {
             PRet();
         }
         if (fromfilesystem == 0)
-            FSerror = lfs_dir_open(&lfs, &lfs_dir, fromdir);
+            FSerror = lfs_dir_reopen(&lfs_dir, fromdir);
         else
             FSerror = hal_ff_findfirst(&djd, &fnod, fromdir, pp);
         ErrorCheck(0);
@@ -2343,6 +2355,7 @@ int BasicFileOpen(char * fname, int fnbr, int mode) {
 
     hal_fds[fnbr] = fd;
     FileTable[fnbr].com = FILE_SLOT_MARKER;
+    FileCharPos[fnbr] = 1;
     /* filesource still distinguishes A: (LFS) from B: (FatFS) for error-
      * code mapping and Audio.c's WAV-streaming SD-removal probe. The
      * SD read-cache lives in the HAL slot, not here. */
@@ -2556,7 +2569,7 @@ void MIPS16 cmd_copy(void) {
             error("Source and destination are the same");
         }
         if (fromfilesystem == 0)
-            FSerror = lfs_dir_open(&lfs, &lfs_dir, fromdir);
+            FSerror = lfs_dir_reopen(&lfs_dir, fromdir);
         else
             FSerror = hal_ff_findfirst(&djd, &fnod, fromdir, pp);
         ErrorCheck(0);
@@ -2925,7 +2938,7 @@ void MIPS16 cmd_files(void) {
     if (!fullpathname[FatFSFileSystem][0]) MMPrintString("/");
     PRet();
     if (FatFSFileSystem == 0)
-        FSerror = lfs_dir_open(&lfs, &lfs_dir, fullpathname[FatFSFileSystem]);
+        FSerror = lfs_dir_reopen(&lfs_dir, fullpathname[FatFSFileSystem]);
     else {
         char dirpath[FF_MAX_LFN + 4];
         hal_path_with_drive(dirpath, sizeof(dirpath), fullpathname[FatFSFileSystem]);
@@ -2965,8 +2978,7 @@ void MIPS16 cmd_files(void) {
          * don't link LFS at all — using the close/open pair keeps the
          * symbol footprint identical to before this refactor.) */
         if (FatFSFileSystem == 0) {
-            lfs_dir_close(&lfs, &lfs_dir);
-            FSerror = lfs_dir_open(&lfs, &lfs_dir, fullpathname[FatFSFileSystem]);
+            FSerror = lfs_dir_reopen(&lfs_dir, fullpathname[FatFSFileSystem]);
         } else {
             hal_ff_closedir(&djd);
             char dirpath[FF_MAX_LFN + 4];
@@ -3545,6 +3557,7 @@ void cmd_open(void) {
             fnbr = FindFreeFileNbr();
             GPSfnbr = fnbr;
             FileTable[fnbr].com = fname[3] - '0';
+            FileCharPos[fnbr] = 1;
             if (mem_equal((unsigned char *)fname, (unsigned char *)"COM1:", 5))
                 GPSchannel = 1;
             if (mem_equal((unsigned char *)fname, (unsigned char *)"COM2:", 5))
@@ -3560,6 +3573,7 @@ void cmd_open(void) {
                 error("Already open");
             SerialOpen((unsigned char *)fname);
             FileTable[fnbr].com = fname[3] - '0';
+            FileCharPos[fnbr] = 1;
         }
     }
 }

@@ -56,6 +56,7 @@ typedef struct s_dostack {
     unsigned char * loopptr; // pointer to the loop statement
     unsigned char * doptr;   // pointer to the DO statement
     unsigned char level;     // the sub/function level that the loop was created
+    unsigned char untiltest; // 1 for DO UNTIL: the loop ends when the condition is true
 } dostackval;
 
 extern struct s_dostack g_dostack[MAXDOLOOPS];
@@ -94,6 +95,9 @@ struct sa_data {
 extern void SaveContext(void);
 extern void RestoreContext(bool keep);
 extern void do_end(bool ecmd);
+extern void RunMMEnd(void);
+extern bool MMEndRunning;      // SUB MM.END is running: an END inside it does not run it again
+extern bool ProgramRunStarted; // RUN started a program: its running off the end is an implied END
 extern struct sa_data datastore[MAXRESTORE];
 extern int restorepointer;
 extern unsigned short *frame, *outframe;

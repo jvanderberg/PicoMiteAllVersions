@@ -165,6 +165,8 @@ or release-note items where no single commit was isolated.
 | V6 | 21× `Min(` on one line | V: compile error "Expected ',' in MIN/MAX" on valid source (see M2) |
 | V7 | VM refuses `MM.INFO(` entirely | `x = MM.Info(HEAP)` → "Unsupported VM function: MM" (found running upstream's `Bas/bench` programs) |
 | V8 | VM refuses `STR$` with format arguments | `Str$(x, 0, 3)` → "Expected ')' after STR$" |
+| V10 | Integer `^` with a variable exponent is a float in the VM | `e% = 62: Print 2 ^ e%` → I: `4611686018427387904`; V: `4.611686018e+18`. The interpreter's result type follows the exponent's sign at run time; the VM types it at compile time. A non-negative constant exponent compiles to an integer power |
+| V11 | The VM's `PRINT #n` counts `TAB()` and `POS` from the console's column | `Print "console";` then `Print #1, "abc"; Tab(10); "d"` → I: `abc      d`; V: `abc  d`. The interpreter gives each file its own column (#38); the VM evaluates `TAB()` with the console's |
 | V9 | `MM.INFO(CPUSPEED)` is not a string on host | upstream's own benchmarks do `Val(MM.Info(CPUSPEED))` → "Expected a string" on host. The device `fun_info` already returns a string; host ports link a stub `fun_info` (`host_peripheral_stubs.c`) that returns integer 0 for any key it doesn't know (`CPUSPEED`, `VERSION`, `HEAP`, …) |
 
 ### 2.4 Suspected, not yet confirmed
@@ -173,22 +175,37 @@ or release-note items where no single commit was isolated.
   `runtime/runtime_interrupt.c` saved 0 whenever the skip value was not
   positive, so a main program's `ON ERROR IGNORE` (-1) was wiped when an
   interrupt returned. It now saves the value as-is, as upstream's #86 does.
-- CIRCLE outline gaps with aspect > 1 and width 1 — our `DrawCircle` is the
-  pre-fix upstream code (`79168bf`).
+- **CIRCLE outline gaps with aspect > 1 and width 1.** Confirmed and fixed:
+  upstream's `79168bf` joins the points with short runs and bridges the 45°
+  point. The VM had its own copy of the outline loop; both engines now call
+  one `DrawCircleOutline` (`t301_circle_aspect_outline`).
 - **PNG `width*height*bpp` can overflow 32 bits in our upng path.** Confirmed
   and fixed: upng refuses a width or height of 0 or over 16384 (upstream's
   limit) and sizes its buffers in 64 bits.
-- Shapes drawn off-screen draw a line along the edge because both ends are
-  clamped independently, in every driver's `DrawRectangle`
-  (`draw_rgb332`, `hdmi_modes`, `spi_lcd*`, …). Upstream fixed it with one
-  shared `ClipRectangle` (`cd31f0b`).
-- REPL-state bugs: ON ERROR left set at the prompt after a run (#35); calling a
-  SUB at the prompt after an error inside a SUB (#87); CONTINUE after a break
-  inside a SUB (#94).
-- `PRINT` comma columns / `TAB`, and `PRINT #n` using the console's column
-  (#37, #38).
-- `DIR$` loop that KILLs files; `ON KEY` staying armed after the program ends;
-  32-character names accepted.
+- **Shapes drawn off-screen draw a line along the edge** because both ends
+  were clamped independently, in every driver's `DrawRectangle`. Confirmed
+  and fixed: upstream's `ClipRectangle` (`cd31f0b`) is in `Draw.h` and every
+  driver's `DrawRectangle` uses it; the host and web framebuffers skip a
+  rectangle that is wholly off-screen (`t305_clip_offscreen`).
+- **REPL-state bugs.** Confirmed and fixed: ON ERROR left set at the prompt
+  after a run (#35); calling a SUB at the prompt after an error inside a SUB
+  (#87: the stopped call's locals are cleared first); CONTINUE after a break
+  inside a SUB (#94: CONTINUE restores the SUB's local level, and refuses
+  after a SUB has run at the prompt). REPL shim tests.
+- **`PRINT` comma columns / `TAB`, and `PRINT #n` using the console's
+  column** (#37, #38). Confirmed and fixed in the interpreter: a comma moves
+  to the next 8-column stop, and each file keeps its own column
+  (`t299_print_columns`). The VM's file column is V11.
+- **`DIR$` loop that KILLs files.** Doesn't apply: our `DIR$` keeps its own
+  directory handle open across calls, and a loop KILLing 40 files kills all
+  40. Upstream's guard against reopening an open littlefs directory handle is
+  ported (`lfs_dir_reopen` in `FileIO.c`).
+- **`ON KEY` staying armed after the program ends.** Confirmed and fixed:
+  END disarms it (REPL shim test, `t300_on_key_select`).
+- **32-character names accepted.** Confirmed and fixed in both engines: a
+  variable, label, SUB or FUNCTION name is at most 31 characters, and a
+  STATIC's SUB name plus variable name at most 31 together
+  (`t306_name_lengths`–`t310_static_name_too_long`).
 
 ### 2.5 Test-infrastructure gap (closed)
 
@@ -261,7 +278,7 @@ driver, **D** device-only. Value is for PicoCalc plus host/web users.
 | `SAVE PNG`; RLE-compressed `SAVE IMAGE` BMP | 7.00 RC5 | No (we decode PNG only) | C | M | S (`PngEncoder.c` 292) | `ec6fd02` |
 | PNG decoded a line at a time; crops large images | 7.00 | No | C | M | M | V7 notes |
 | `TILEMAP LOAD file$, …` | 6.04 | No | C | M | S | `dba7552` |
-| Shared `ClipRectangle` for all `DrawRectangle`s | 8.00 | No (bug 2.4) | C | M | M | `cd31f0b` |
+| Shared `ClipRectangle` for all `DrawRectangle`s | 8.00 | Yes (bug 2.4) | C | M | M | `cd31f0b` |
 | `GUI LISTBOX`, `GUI SLIDER`, `GUI CURSOR`, `CLICK()`; GUI fully touch/no-touch | 6.03 | No | H | M (`GUI CURSOR` makes GUI usable on the touchless PicoCalc) | M–L | `4df7e48`, `docs/GUI_LISTBOX_SLIDER_User_Manual.md` |
 | Turtle graphics | ≤6.02 | No | C | M | M (~1.1k) | `graphics/Turtle.c` |
 | Raycaster (`RAY`) | ≤6.02 | No | C | M | M (~1.7k) | `docs/Raycaster_User_Manual.md` |

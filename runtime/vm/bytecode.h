@@ -65,6 +65,7 @@ typedef enum {
     OP_DIV_F = 0x2B,
     OP_POW_F = 0x2C,
     OP_MOD_F = 0x2D,
+    OP_POW_I = 0x2E, /* integer ^ a non-negative integer, as the interpreter's op_exp */
 
     /* String Operations */
     OP_ADD_S = 0x30, /* concatenate (pop 2, push 1) */
@@ -119,6 +120,7 @@ typedef enum {
     OP_FOR_NEXT_I = 0x67, /* var:16, lim:16, step:16, loop_off:16 */
     OP_FOR_INIT_F = 0x68, /* var:16, lim:16, step:16, exit_off:16 */
     OP_FOR_NEXT_F = 0x69, /* var:16, lim:16, step:16, loop_off:16 */
+    OP_FOR_POP = 0x6A,    /* drop the innermost FOR (EXIT FOR) */
 
     /* SUB / FUNCTION */
     OP_CALL_SUB = 0x70, /* idx:16, nargs:8 */
@@ -225,7 +227,7 @@ typedef enum {
     OP_MATH_EXP = 0xB6,  /* pop float, push float EXP(x) */
     OP_MATH_ABS = 0xB7,  /* pop num, push num ABS(x) — preserves type */
     OP_MATH_SGN = 0xB8,  /* pop num, push int SGN(x) */
-    OP_MATH_INT = 0xB9,  /* pop float, push float INT(x) — floor */
+    OP_MATH_INT = 0xB9,  /* pop float, push int INT(x) — floor */
     OP_MATH_FIX = 0xBA,  /* pop float, push int FIX(x) — truncate */
     OP_MATH_CINT = 0xBB, /* pop float, push int CINT(x) — round */
     OP_MATH_RAD = 0xBC,  /* pop float, push float RAD(x) */
