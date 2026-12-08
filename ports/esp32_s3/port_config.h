@@ -101,7 +101,8 @@
  * heap, but VM runtime allocations still come from this MMBasic heap.
  * The board has ESP-IDF-managed Octal PSRAM available to explicit
  * heap_caps users only. Do not route AllMemory there implicitly. */
-#define HAL_PORT_HEAP_MEMORY_SIZE (48 * 1024)
+#define HAL_PORT_HEAP_MEMORY_SIZE (68 * 1024) // with the variables' records (see MMBasic.h)
+#define MAX_PROG_SIZE (48 * 1024)             // the flash layout, independent of the heap
 
 /* Stage-D per-port memory + clock + MMBasic-table values. The flash
  * offsets remain the legacy 1 MB values because FileIO.c still computes

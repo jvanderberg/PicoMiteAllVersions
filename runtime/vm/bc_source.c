@@ -58,7 +58,7 @@ typedef struct {
      * and aliased through `v->val.s = arr->data`, the interpreter walks
      * the pointer array as if it were contiguous strings and corrupts
      * memory.  When this flag is set, DIMs that allocate non-struct
-     * string arrays also bridge, so the array lives in g_vartbl with
+     * string arrays also bridge, so the array lives in the interpreter's variables with
      * the contiguous layout the bridged EXTRACT/INSERT expects. */
     int uses_struct_extract_insert;
 
@@ -4156,7 +4156,7 @@ static int source_peek_dim_struct_type(const char * p) {
 
 // Tokenize a DIM/other statement through MMBasic's tokeniser and emit a
 // BRIDGE_CMD with the resulting bytes.  Used to route DIM-of-struct through
-// the interpreter's cmd_dim so struct memory is allocated in g_vartbl (and
+// the interpreter's cmd_dim so struct memory is allocated in the interpreter's variables (and
 // the post-bridge sync picks it up for subsequent VM field accesses).
 static void source_emit_bridge_for_stmt(BCCompiler * cs, const char * stmt) {
     unsigned char saved_inpbuf[STRINGSIZE];
@@ -4243,7 +4243,7 @@ static size_t source_stmt_len_before_comment(const char * stmt) {
 
 // Phase 13: DIM arg contains `(` sized array but no `AS <struct>` and no
 // `LENGTH`.  Used with fe->uses_struct_extract_insert to bridge these DIMs
-// so their storage is contiguous g_vartbl memory, matching what cmd_struct
+// so their storage is the interpreter's contiguous memory, matching what cmd_struct
 // EXTRACT/INSERT assumes when it memcpys into/out of the destination array.
 static int source_peek_dim_has_sized_array(const char * p) {
     /* Skip leading whitespace */
@@ -4266,7 +4266,7 @@ static int source_peek_dim_has_sized_array(const char * p) {
 /* True if this DIM-arg (one of the comma-separated args after `DIM`)
  * declares a sized string array, i.e. `name$(...)` or `name(...) AS STRING`
  * (when forced_type is T_STR).  Used to force string-array DIMs through
- * the bridge so bridged commands see the array in g_vartbl. */
+ * the bridge so bridged commands see the array in the interpreter's variables. */
 static int source_peek_dim_arg_is_string_array(const char * p, uint8_t forced_type) {
     /* Skip the name */
     while (isnamechar((unsigned char)*p) || *p == '.') p++;
@@ -4418,7 +4418,7 @@ static void source_compile_dim(BCSourceFrontend * fe, BCCompiler * cs, const cha
         }
         /* Phase 13: if the program uses STRUCT EXTRACT or STRUCT INSERT, any
          * DIM that allocates a non-struct sized array goes through the bridge
-         * so the storage lives in g_vartbl's contiguous layout. */
+         * so the storage lives in the interpreter's contiguous layout. */
         if (!needs_bridge && fe && fe->uses_struct_extract_insert) {
             const char * peek_arr = p;
             while (*peek_arr && *peek_arr != '\n') {
@@ -4433,8 +4433,8 @@ static void source_compile_dim(BCSourceFrontend * fe, BCCompiler * cs, const cha
 
         /* All sized-array DIMs go through the bridge so that bridged
          * commands (GUI BITMAP, Play tone, etc. that re-resolve names
-         * via findvar) see the array in g_vartbl.  After the bridge,
-         * sync_mmbasic_to_vm adopts the g_vartbl pointer into
+         * via findvar) see the array in the interpreter's variables.  After the bridge,
+         * sync_mmbasic_to_vm adopts the interpreter's pointer into
          * vm->arrays[i].data and OP_LOAD/STORE_ARR_* read/write the
          * shared buffer.  Native (VM-only) sized arrays would be
          * invisible to bridged commands, so this is correctness, not
@@ -10638,7 +10638,7 @@ static void source_predeclare_subfuns(BCCompiler * cs, const char * source) {
         /* If the body uses `#<varname>` for any file op, the
          * statement-level early bridge in source_compile_statement
          * tokenises the line and hands it to the interpreter — but
-         * the interpreter looks variables up in g_vartbl and can't
+         * the interpreter looks variables up by name and can't
          * see VM-frame locals. Bridge the whole sub instead so the
          * interp can run it natively against its own locals. Cheap
          * substring scan; false positives just bridge a sub

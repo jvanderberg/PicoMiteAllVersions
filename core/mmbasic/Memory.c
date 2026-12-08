@@ -506,14 +506,13 @@ void MIPS16 cmd_memory(void) {
     int CFunctSize, CFunctSizeK, CFunctNbr, CFunctPercent, FontSize, FontSizeK, FontNbr, FontPercent, LibrarySizeK, LibraryPercent, LibraryMaxK;
     unsigned int CurrentRAM, *pint;
 
-    CurrentRAM = heap_memory_size + MAXVARS * sizeof(struct s_vartbl);
+    CurrentRAM = heap_memory_size + sizeof(g_slotrec);
     /* PSRAMsize is 0 on targets without PSRAM, so this just adds 0. */
     CurrentRAM += PSRAMsize;
     // calculate the space allocated to variables on the heap
     for (i = VarCnt = vsize = var = 0; var < MAXVARS; var++) {
-        if (VREC(var)->type == T_NOTYPE) continue;
+        if (VREC(var)->type == T_NOTYPE || VREC(var)->type == T_BLOCKED) continue; // a free slot, or one an ERASE left blocked
         VarCnt++;
-        vsize += sizeof(struct s_vartbl);
         if (VREC(var)->val.s == NULL) continue;
         if (VREC(var)->type & T_PTR) continue;
         nbr = VREC(var)->dims[0] + 1 - g_OptionBase;
@@ -526,13 +525,18 @@ void MIPS16 cmd_memory(void) {
                 i += MRoundUp(nbr * sizeof(int64_t));
             else
                 i += MRoundUp(nbr * (VREC(var)->size + 1));
-        } else if (VREC(var)->type & T_STR)
+        } else if ((VREC(var)->type & T_STR) && !VAR_INLINE_STR(VREC(var)))
             i += STRINGSIZE;
     }
+    j = g_varmem.chunks; // the variables' records, in chunks in the heap
+    for (nbr = 0; nbr < (int)(sizeof(g_varmem.lchunk) / sizeof(g_varmem.lchunk[0])); nbr++)
+        if (g_varmem.lchunk[nbr] != NULL) j++;
+    j *= VARCHUNK * sizeof(struct s_vartbl);
+    vsize += j;
     VarSize = (vsize + i + 512) / 1024; // this is the memory allocated to variables
     VarPercent = ((vsize + i) * 100) / CurrentRAM;
     if (VarCnt && VarSize == 0) VarPercent = VarSize = 1; // adjust if it is zero and we have some variables
-    i = UsedHeap() - i;
+    i = UsedHeap() - i - j;
     if (i < 0) i = 0;
     GeneralSize = (i + 512) / 1024;
     GeneralPercent = (i * 100) / CurrentRAM;
@@ -790,12 +794,7 @@ void MIPS16 cmd_memory(void) {
           |    (grows down)    |
           |                    |
           |--------------------|   <<<   MMHeap
-
-
-          |--------------------|
-          |   Variable Table   |
-          |     (grows up)     |
-          |--------------------|   <<<   g_vartbl and DOS_vartbl
+          (the variables' records are in the heap: see MMBasic.h)
 
 
           |--------------------|
@@ -830,8 +829,7 @@ void m_alloc(int type) {
         break;
 
     case M_VAR: // this must be called to initialises the variable memory pointer
-        // everytime the variable table is increased this must be called to verify that enough memory is free
-        memset(g_vartbl, 0, MAXVARS * sizeof(struct s_vartbl));
+        // (the variables' records are in the heap: InitHeap has already let them go)
         break;
     }
 }
@@ -958,6 +956,7 @@ void InitHeap(bool all) {
     memset(mmap, 0, sizeof(mmap));
     HeapHintsReset();
     NameIndexForget(); // the index of names was in the heap
+    VarChunksForget(); // and so were the variables' records
     memset(MMHeap, 0, heap_memory_size + 256);
     /* psmap is a 1-word stub on non-PSRAM ports (see drivers/psram_heap/
      * psram_heap_stub.c) so the memset is cheap everywhere. Size comes
@@ -1125,6 +1124,17 @@ void MIPS64 MMB_HOT_FUNC (*GetMemory)(int size) {
         error("NEM[mem:heap] want=% pg=% used=%/% free=% run=%",
               size, (int)k, (int)used, (int)total, (int)free, (int)longest);
     }
+    return NULL; // keep the compiler happy
+}
+
+/* GetMemory that never falls back to PSRAM, for the variables' records: a
+ * record in PSRAM would slow every access to its variable. */
+void * GetSRAMMemory(int size) {
+    unsigned char * addr = TopDownFind(size);
+    if (addr != NULL) return (void *)addr;
+    TempStringClearStart = 0;
+    ClearTempMemory();
+    error("Not enough Heap memory");
     return NULL; // keep the compiler happy
 }
 

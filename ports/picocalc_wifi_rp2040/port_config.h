@@ -63,7 +63,8 @@
  * equal to the non-USB ones so configuration.h's HAL_PORT_KEYBOARD_USB_HOST-axis macro
  * resolves correctly. CONSOLE_RX_BUF_SIZE = TCP_MSS via lwIP — handled
  * in configuration.h since TCP_MSS lives in lwipopts.h. */
-#define HAL_PORT_HEAP_MEMORY_SIZE (88 * 1024)
+#define HAL_PORT_HEAP_MEMORY_SIZE (108 * 1024) // with the variables' records (see MMBasic.h)
+#define MAX_PROG_SIZE (88 * 1024)              // the flash layout, independent of the heap
 #define HAL_PORT_MAX_CPU 252000
 #define HAL_PORT_MIN_CPU 126000
 #define HAL_PORT_MAX_VARS 480

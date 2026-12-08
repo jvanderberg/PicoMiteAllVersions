@@ -1332,20 +1332,12 @@ void MIPS16 cmd_erase(void) {
                 // Struct members live inline inside val.s (a single GetMemory allocation);
                 // freeing the backing buffer releases all T_STR members too.  See
                 // docs/type-struct-port-plan.md Phase 2 for why no per-member walk is needed.
-                FreeMemorySafe((void **)&VREC(j)->val.s); // free any memory (if allocated)
+                if (!VAR_INLINE_STR(VREC(j))) FreeMemorySafe((void **)&VREC(j)->val.s); // free any memory (if allocated)
                 VREC(j)->val.s = NULL;
             }
             k = j + 1;
             if (k == MAXVARS) k = MAXLOCALVARS;
-            if (VREC(k)->type) {
-                VREC(j)->name[0] = '~';
-                VREC(j)->type = T_BLOCKED;
-            } else {
-                VREC(j)->name[0] = 0;
-                VREC(j)->type = T_NOTYPE;
-            }
-            VREC(j)->dims[0] = 0; // and again
-            VREC(j)->level = 0;
+            VarRecordRelease(j, VREC(k)->type != T_NOTYPE); // blocked if a probe may have passed it
             g_Globalvarcnt--;
             break;
         }
@@ -1737,7 +1729,8 @@ void SaveContext(void) {
         PSRAM_CTX_WRITE_SCALAR(g_doindex);
         PSRAM_CTX_WRITE_BLOCK(g_forstack, sizeof(struct s_forstack) * MAXFORLOOPS);
         PSRAM_CTX_WRITE_BLOCK(g_dostack, sizeof(struct s_dostack) * MAXDOLOOPS);
-        PSRAM_CTX_WRITE_BLOCK(g_vartbl, sizeof(struct s_vartbl) * MAXVARS);
+        PSRAM_CTX_WRITE_ARRAY(g_slotrec); // (the records themselves are in the heap)
+        PSRAM_CTX_WRITE_SCALAR(g_varmem);
         PSRAM_CTX_WRITE_BLOCK(g_hashlist, sizeof(struct s_hash) * MAXLOCALVARS);
         PSRAM_CTX_WRITE_BLOCK(MMHeap, heap_memory_size + 256);
         PSRAM_CTX_WRITE_ARRAY(mmap);
@@ -1753,7 +1746,7 @@ void SaveContext(void) {
         int sizeneeded = sizeof(g_StrTmpIndex) + sizeof(g_TempMemoryIsChanged) + sizeof(g_StrTmp) + sizeof(g_StrTmpLocalIndex) + sizeof(g_Localvarcnt) +
                          sizeof(g_LocalIndex) + sizeof(g_OptionBase) + sizeof(g_DimUsed) + sizeof(g_varcnt) + sizeof(g_Globalvarcnt) +
                          sizeof(g_hashlistpointer) + sizeof(g_forindex) + sizeof(g_doindex) + sizeof(struct s_forstack) * MAXFORLOOPS + sizeof(struct s_dostack) * MAXDOLOOPS +
-                         sizeof(struct s_vartbl) * MAXVARS + sizeof(struct s_hash) * MAXLOCALVARS + heap_memory_size + 256 + sizeof(mmap);
+                         sizeof(g_slotrec) + sizeof(g_varmem) + sizeof(struct s_hash) * MAXLOCALVARS + heap_memory_size + 256 + sizeof(mmap);
         if (sizeneeded >= Option.FlashSize - (Option.modbuff ? 1024 * Option.modbuffsize : 0) - RoundUpK4(TOP_OF_SYSTEM_FLASH) - lfs_fs_size(&lfs) * 4096) error("Not enough free space on A: drive: % needed", sizeneeded);
         lfs_file_open(&lfs, &lfs_file, ".vars", LFS_O_RDWR | LFS_O_CREAT);
         ;
@@ -1775,7 +1768,8 @@ void SaveContext(void) {
         lfs_file_write(&lfs, &lfs_file, &g_doindex, sizeof(g_doindex));
         lfs_file_write(&lfs, &lfs_file, g_forstack, sizeof(struct s_forstack) * MAXFORLOOPS);
         lfs_file_write(&lfs, &lfs_file, g_dostack, sizeof(struct s_dostack) * MAXDOLOOPS);
-        lfs_file_write(&lfs, &lfs_file, g_vartbl, sizeof(struct s_vartbl) * MAXVARS);
+        lfs_file_write(&lfs, &lfs_file, g_slotrec, sizeof(g_slotrec)); // (the records themselves are in the heap)
+        lfs_file_write(&lfs, &lfs_file, &g_varmem, sizeof(g_varmem));
         lfs_file_write(&lfs, &lfs_file, g_hashlist, sizeof(struct s_hash) * MAXLOCALVARS);
         lfs_file_write(&lfs, &lfs_file, MMHeap, heap_memory_size + 256);
         lfs_file_write(&lfs, &lfs_file, mmap, sizeof(mmap));
@@ -1815,7 +1809,8 @@ void RestoreContext(bool keep) {
         PSRAM_CTX_READ_SCALAR(g_doindex);
         PSRAM_CTX_READ_BLOCK(g_forstack, sizeof(struct s_forstack) * MAXFORLOOPS);
         PSRAM_CTX_READ_BLOCK(g_dostack, sizeof(struct s_dostack) * MAXDOLOOPS);
-        PSRAM_CTX_READ_BLOCK(g_vartbl, sizeof(struct s_vartbl) * MAXVARS);
+        PSRAM_CTX_READ_ARRAY(g_slotrec);
+        PSRAM_CTX_READ_SCALAR(g_varmem);
         PSRAM_CTX_READ_BLOCK(g_hashlist, sizeof(struct s_hash) * MAXLOCALVARS);
         PSRAM_CTX_READ_BLOCK(MMHeap, heap_memory_size + 256);
         PSRAM_CTX_READ_ARRAY(mmap);
@@ -1845,7 +1840,8 @@ void RestoreContext(bool keep) {
         lfs_file_read(&lfs, &lfs_file, &g_doindex, sizeof(g_doindex));
         lfs_file_read(&lfs, &lfs_file, g_forstack, sizeof(struct s_forstack) * MAXFORLOOPS);
         lfs_file_read(&lfs, &lfs_file, g_dostack, sizeof(struct s_dostack) * MAXDOLOOPS);
-        lfs_file_read(&lfs, &lfs_file, g_vartbl, sizeof(struct s_vartbl) * MAXVARS);
+        lfs_file_read(&lfs, &lfs_file, g_slotrec, sizeof(g_slotrec));
+        lfs_file_read(&lfs, &lfs_file, &g_varmem, sizeof(g_varmem));
         lfs_file_read(&lfs, &lfs_file, g_hashlist, sizeof(struct s_hash) * MAXLOCALVARS);
         lfs_file_read(&lfs, &lfs_file, MMHeap, heap_memory_size + 256);
         lfs_file_read(&lfs, &lfs_file, mmap, sizeof(mmap));
@@ -3640,8 +3636,8 @@ void MIPS16 cmd_dim(void) {
                 if (tv != NULL) error("$ already declared", argv[i]);
                 tv = findvar(argv[i], typeSave | V_LOCAL | V_FIND | V_DIM_VAR); // create the variable
                 if (VREC(VIndexSave)->dims[0] > 0 || (VREC(VIndexSave)->type & (T_STR | T_STRUCT))) {
-                    FreeMemorySafe((void **)&tv);                      // we don't need the memory allocated to the local
-                    VREC(g_VarIndex)->val.s = VREC(VIndexSave)->val.s; // point to the memory of the global variable
+                    if (!VAR_INLINE_STR(VREC(g_VarIndex))) FreeMemorySafe((void **)&tv); // we don't need the memory allocated to the local
+                    VREC(g_VarIndex)->val.s = VREC(VIndexSave)->val.s;                   // point to the memory of the global variable
                 } else
                     VREC(g_VarIndex)->val.ia = &(VREC(VIndexSave)->val.i);                          // point to the data of the variable
                 VREC(g_VarIndex)->type = VREC(VIndexSave)->type | T_PTR;                            // set the type to a pointer
@@ -3679,7 +3675,7 @@ void cmd_const(void) {
             if (type & T_INT) VREC(g_VarIndex)->val.i = *(int64_t *)v;
             if (type & T_STR) {
                 if ((unsigned char)*(unsigned char *)v < (MAXDIM - 1) * sizeof(VREC(g_VarIndex)->dims[1])) {
-                    FreeMemorySafe((void **)&VREC(g_VarIndex)->val.s);
+                    if (!VAR_INLINE_STR(VREC(g_VarIndex))) FreeMemorySafe((void **)&VREC(g_VarIndex)->val.s);
                     VREC(g_VarIndex)->val.s = (void *)&VREC(g_VarIndex)->dims[1];
                 }
                 Mstrcpy((unsigned char *)VREC(g_VarIndex)->val.s, (unsigned char *)v);
@@ -4625,22 +4621,14 @@ static void * redim_erase_var(char * p, bool nofree) {
         if (!(len == 0 && (*x == 0 || strlen(p) == MAXVARLEN))) continue;
 
         if (((VREC(j)->type & T_STR) || VREC(j)->dims[0] != 0) && !(VREC(j)->type & T_PTR)) {
-            addr = VREC(j)->val.s;
-            if (!nofree) FreeMemorySafe((void **)&VREC(j)->val.s);
+            addr = VAR_INLINE_STR(VREC(j)) ? NULL : VREC(j)->val.s; // (a short string goes with its record)
+            if (!nofree && addr != NULL) FreeMemorySafe((void **)&VREC(j)->val.s);
             VREC(j)->val.s = NULL;
         }
 
         int k = j + 1;
         if (k == MAXVARS) k = MAXLOCALVARS;
-        if (VREC(k)->type) {
-            VREC(j)->name[0] = '~';
-            VREC(j)->type = T_BLOCKED;
-        } else {
-            VREC(j)->name[0] = 0;
-            VREC(j)->type = T_NOTYPE;
-        }
-        VREC(j)->dims[0] = 0;
-        VREC(j)->level = 0;
+        VarRecordRelease(j, VREC(k)->type != T_NOTYPE); // blocked if a probe may have passed it
         g_Globalvarcnt--;
         return addr;
     }
@@ -4677,7 +4665,7 @@ void cmd_redim(void) {
                 if (oldsize == 0 && oldmemory != NULL) {
                     /* MemSize returns 0 for pointers outside MMHeap — happens on
                      * host when the old buffer came from the VM's separate
-                     * bc_alloc arena (the bridge aliased it into g_vartbl before
+                     * bc_alloc arena (the bridge aliased it into the interpreter's variables before
                      * calling us).  Fall back to computing the byte count from
                      * the stored dims + element type so REDIM PRESERVE copies the
                      * right amount of data.  On device MMHeap is shared, MemSize

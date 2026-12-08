@@ -20,7 +20,7 @@
 /* ------------------------------------------------------------------ */
 
 /*
- * Cached mapping from VM slot index -> g_vartbl index.
+ * Cached mapping from VM slot index -> variable number.
  * Built lazily on first bridge call and reused for the program's lifetime.
  * -1 means "not yet resolved".
  */
@@ -47,7 +47,7 @@ void bc_bridge_reset_sync(void) {
  * Creates MMBasic variables if they don't exist yet.
  */
 /* Build the findvar action flags that register a VM-side slot in
- * g_vartbl with the correct type. Pass T_IMPLIED so findvar marks the
+ * the interpreter's variables with the correct type. Pass T_IMPLIED so findvar marks the
  * entry as "declared-without-suffix" — a later bare-name lookup from
  * inside a bridged command handler (e.g. getint(p="W") in cmd_save)
  * passes its type check against DefaultType | T_IMPLIED instead of
@@ -189,15 +189,15 @@ static void sync_vm_to_mmbasic(BCVMState * vm) {
     /* Sync struct variables — resolve by name once, alias val.s into
      * vm->arrays[i].data so OP_LOAD/STORE_STRUCT_FIELD_* and the array-
      * element variants can reach the backing buffer.  For struct arrays we
-     * also copy g_vartbl's dims[] into vm->arrays[i].dims so the element
-     * opcodes can compute multi-dim linear indices without re-reading g_vartbl. */
+     * also copy the interpreter's dims[] into vm->arrays[i].dims so the element
+     * opcodes can compute multi-dim linear indices without re-reading the interpreter's variables. */
     for (uint16_t i = 0; i < cs->slot_count; i++) {
         BCSlot * slot = &cs->slots[i];
         int nlen = slot_name_len_checked(slot->name, 0);
         if (nlen < 0) continue;
         if (slot->type != T_STRUCT) continue;
 
-        /* Direct scan over g_vartbl by name — findvar requires a matching
+        /* Direct scan over the interpreter's variables by name — findvar requires a matching
          * subscript for arrays, which we don't have at this call site. */
         int vi = -1;
         for (int gv = 0; gv < MAXVARS; gv++) {
@@ -302,11 +302,11 @@ static void sync_mmbasic_to_vm(BCVMState * vm) {
      * a non-struct sized array via the bridge (forced by
      * fe->uses_struct_extract_insert or, for string arrays, by the
      * always-bridge rule), vm->arrays[i].data starts NULL.  Walk
-     * g_vartbl directly, look up by suffix-stripped name, and adopt
+     * the interpreter's variables directly, look up by suffix-stripped name, and adopt
      * the pointer so subsequent OP_LOAD/STORE_ARR_* opcodes see the
-     * contiguous g_vartbl buffer.
+     * contiguous buffer the interpreter owns.
      *
-     * Since VM string arrays now use g_vartbl's contiguous layout
+     * Since VM string arrays now use the interpreter's contiguous layout
      * (STRINGSIZE per element), T_STR is included in this pass. */
     for (uint16_t i = 0; i < cs->slot_count; i++) {
         BCSlot * slot = &cs->slots[i];
@@ -316,7 +316,7 @@ static void sync_mmbasic_to_vm(BCVMState * vm) {
         if (vm->arrays[i].data) continue;
         if (slot->type == T_STRUCT) continue;
 
-        /* Strip trailing type suffix — g_vartbl stores names without it. */
+        /* Strip trailing type suffix — the interpreter stores names without it. */
         int vi = -1;
         for (int gv = 0; gv < MAXVARS; gv++) {
             if (VREC(gv)->name[0] == 0) continue;
@@ -361,12 +361,12 @@ static void sync_mmbasic_to_vm(BCVMState * vm) {
      * to vm->arrays[i].data, which works for every bridged command that
      * mutates array contents in place.  REDIM (and any future command that
      * reallocates an array's backing buffer) breaks that contract: the
-     * interpreter frees the old buffer, allocates a new one in g_vartbl,
+     * interpreter frees the old buffer, allocates a new one in the interpreter's variables,
      * and may shuffle the variable's slot index (redim_erase_var clears
      * the original slot).  After the bridge returns we re-resolve the
      * vartbl entry by name, detect a changed pointer, and adopt it into
      * vm->arrays[i] so subsequent OP_LOAD_ARR_* / OP_STORE_ARR_* opcodes
-     * read the fresh buffer.  The adopted buffer is owned by g_vartbl, so
+     * read the fresh buffer.  The adopted buffer is owned by the interpreter's variables, so
      * we flag it data_external = 1 to prevent bc_array_release from
      * bc_free-ing interpreter-owned memory at program teardown. */
     for (uint16_t i = 0; i < cs->slot_count; i++) {
@@ -596,7 +596,7 @@ static int sync_vm_locals_to_mmbasic(BCVMState * vm, int * local_map) {
             struct s_vartbl * v = VREC(g_VarIndex);
             struct s_vartbl * gv = VREC(gi);
             if (meta->is_array || meta->type == T_STR) {
-                if (!meta->is_array) FreeMemorySafe((void **)&v->val.s);
+                if (!meta->is_array && !VAR_INLINE_STR(v)) FreeMemorySafe((void **)&v->val.s);
                 v->val.s = gv->val.s;
             } else {
                 v->val.ia = &gv->val.i;
@@ -652,7 +652,7 @@ static int sync_vm_locals_to_mmbasic(BCVMState * vm, int * local_map) {
                 slot_vartbl_entry_matches(slot_to_vartbl[g], &cs->slots[g], 0))
                 vi = slot_to_vartbl[g];
             if (meta->type == T_STR) {
-                if (v->val.s && !(v->type & T_PTR)) FreeMemorySafe((void **)&v->val.s);
+                if (v->val.s && !(v->type & T_PTR) && !VAR_INLINE_STR(v)) FreeMemorySafe((void **)&v->val.s);
                 if (vi >= 0) {
                     v->val.s = VREC(vi)->val.s;
                 } else {

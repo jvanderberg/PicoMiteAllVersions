@@ -114,10 +114,7 @@ void cmd_poke(void) {
 
         if (argc != 5) error("Argument count");
 
-        if (checkstring(argv[0], (unsigned char *)"VARTBL")) {
-            *((char *)g_vartbl + (unsigned int)getinteger(argv[2])) = getinteger(argv[4]);
-            return;
-        }
+        if (checkstring(argv[0], (unsigned char *)"VARTBL")) error("VARTBL has been removed: use PEEK(VARHEADER var) and POKE VAR"); // (there is no one table)
         if ((p = checkstring(argv[0], (unsigned char *)"VAR"))) {
             pp = findvar(p, V_FIND | V_EMPTY_OK | V_NOFIND_ERR);
             if (VREC(g_VarIndex)->type & T_CONST) error("Cannot change a constant");
@@ -266,11 +263,7 @@ void fun_peek(void) {
         return;
     }
 
-    if ((checkstring(argv[0], (unsigned char *)"VARTBL"))) {
-        iret = *((char *)g_vartbl + (int)getinteger(argv[2]));
-        targ = T_INT;
-        return;
-    }
+    if ((checkstring(argv[0], (unsigned char *)"VARTBL"))) error("VARTBL has been removed: use PEEK(VARHEADER var)"); // (there is no one table)
 
     // default action is the old syntax of  b = PEEK(hiaddr, loaddr)
     iret = *(char *)(uintptr_t)(((int)getinteger(argv[0]) << 16) + (int)getinteger(argv[2]));

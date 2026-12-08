@@ -64,7 +64,8 @@
  * scratch, the BASIC heap fits at ~120 KB on RP2350's 520 KB SRAM
  * (about 80 KB lower than HDMI-only's 184 KB). The intent is that
  * BASIC programs use PSRAM for big allocations via cmd_psram. */
-#define HAL_PORT_HEAP_MEMORY_SIZE (120 * 1024)
+#define HAL_PORT_HEAP_MEMORY_SIZE (152 * 1024) // with the variables' records (see MMBasic.h)
+#define MAX_PROG_SIZE (120 * 1024)             // the flash layout, independent of the heap
 #define HAL_PORT_MAX_CPU 378000
 #define HAL_PORT_MIN_CPU 250000
 #define HAL_PORT_MAX_VARS 768

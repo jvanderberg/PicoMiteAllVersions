@@ -58,6 +58,7 @@ typedef enum _M_Req { M_PROG,
 
 extern void m_alloc(int type);
 extern void * GetMemory(int msize);
+extern void * GetSRAMMemory(int msize); // never from PSRAM (the variables' records)
 extern void * GetSystemMemory(int msize);
 extern void * GetTempMemory(int NbrBytes);
 extern void * GetTempStrMemory(void);

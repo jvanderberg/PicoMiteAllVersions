@@ -266,7 +266,7 @@ static void vm_output_mstr(BCVMState * vm, uint8_t * s) {
 static void bc_array_release(BCArray * arr) {
     if (!arr || !arr->data) return;
     if (arr->data_external) {
-        /* Buffer is aliased into g_vartbl — the interpreter owns the
+        /* Buffer is aliased into the interpreter's variables — the interpreter owns the
          * memory via cmd_redim / cmd_erase.  We only zero our handle. */
         memset(arr, 0, sizeof(*arr));
         return;
@@ -3730,7 +3730,7 @@ op_dim_arr_s: {
     arr->total_elements = total;
     /* Contiguous layout — `total * stride` bytes in one block, STRINGSIZE
      * per element or LENGTH + 1 for a STATIC s$(n) LENGTH m. Matches the
-     * interpreter's g_vartbl string-array layout so the bridge adoption
+     * interpreter's string-array layout so the bridge adoption
      * path (sync_mmbasic_to_vm) and bridged commands (Draw.c, etc.) can
      * share the buffer with the VM. */
     if (vm->global_str_max[slot]) arr->str_stride = (uint16_t)(vm->global_str_max[slot] + 1);
@@ -3893,7 +3893,7 @@ op_store_struct_field_s: {
      *
      * Pops ndim indices off the stack, uses vm->arrays[slot].dims[] to
      * compute a linear offset (same convention as MMBasic: OPTION BASE is
-     * applied by the interpreter when dims[] are copied from g_vartbl, so
+     * applied by the interpreter when dims[] are copied from the interpreter's variables, so
      * incoming indices are already base-adjusted — we just multiply).
      * Then reads/writes at base + linear * elem_size + offset.
      *

@@ -94,13 +94,16 @@ extern void port_clear_runtime_display_reset(void);
  * targets with a real panel; VGA + host no-op. */
 extern void port_error_restore_console_surface(void);
 extern void port_error_show_lcd_banner(int line_num, const char * source_line, const char * err_msg);
-struct s_vartbl __attribute__((aligned(64))) g_vartbl[MAXVARS] = {0}; // this table stores all variables
-int g_varcnt = 0;                                                     // number of variables
-int g_VarIndex;                                                       // Global set by findvar after a variable has been created or found
-int g_Localvarcnt;                                                    // number of LOCAL variables
-int g_Globalvarcnt;                                                   // number of GLOBAL variables
-int g_LocalIndex;                                                     // used to track the level of local variables
-unsigned char OptionExplicit, OptionEscape, OptionConsole;            // used to force the declaration of variables before their use
+struct s_vartbl * g_slotrec[MAXVARS];                                   // the record of each variable number (VREC)
+struct s_varmem g_varmem;                                               // the records' chunks (MMBasic.h)
+static struct s_vartbl g_emptyrec;                                      // every free slot's record
+static struct s_vartbl g_blockedrec = {.name = "~", .type = T_BLOCKED}; // every blocked one's (see erase)
+int g_varcnt = 0;                                                       // number of variables
+int g_VarIndex;                                                         // Global set by findvar after a variable has been created or found
+int g_Localvarcnt;                                                      // number of LOCAL variables
+int g_Globalvarcnt;                                                     // number of GLOBAL variables
+int g_LocalIndex;                                                       // used to track the level of local variables
+unsigned char OptionExplicit, OptionEscape, OptionConsole;              // used to force the declaration of variables before their use
 bool OptionNoCheck = false;
 unsigned char DefaultType; // the default type if a variable is not specifically typed
 int emptyarray = 0;
@@ -120,7 +123,7 @@ unsigned char PromptString[MAXPROMPTLEN]; // the prompt for input, an empty stri
 int ProgramChanged;                       // true if the program in memory has been changed and not saved
 struct s_hash g_hashlist[MAXLOCALVARS] = {0};
 int g_hashlistpointer = 0;
-/* The locals' region of g_vartbl is a stack. Each local is made in the next
+/* The locals' variable numbers is a stack. Each local is made in the next
    slot up, and g_hashlist lists the live ones in the order they were made,
    each with its level: a level's locals are the topmost entries of that
    level. g_localtop is the next slot to use. */
@@ -565,12 +568,109 @@ void * ResolveStructMember(unsigned char * struct_ptr, int struct_idx,
  Includes the routines to initialise MMBasic, start running the interpreter, and to run a program in memory
 *********************************************************************************************************************************************/
 
+// every variable number's record with no global made: a local slot's in its
+// chunk if the stack has reached it, else (and every global slot) free; at
+// boot, and whenever the globals go
+void InitVarSlots(void) {
+    for (int i = 0; i < MAXVARS; i++) {
+        struct s_vartbl * c = i < MAXLOCALVARS ? g_varmem.lchunk[i / VARCHUNK] : NULL;
+        g_slotrec[i] = c != NULL ? &c[i % VARCHUNK] : &g_emptyrec;
+    }
+}
+
+// a record of its own, not one of the placeholders shared by free and blocked slots
+static inline bool VarRecordReal(struct s_vartbl * r) {
+    return r != &g_emptyrec && r != &g_blockedrec;
+}
+
+// the local stack has reached chunk c of the local slots: its records, kept
+// for the run (they are cleared as their locals go)
+static void VarLocalChunk(int c) {
+    struct s_vartbl * r = (struct s_vartbl *)GetSRAMMemory(VARCHUNK * sizeof(struct s_vartbl));
+    g_varmem.lchunk[c] = r;
+    for (int k = 0; k < VARCHUNK && c * VARCHUNK + k < MAXLOCALVARS; k++)
+        g_slotrec[c * VARCHUNK + k] = &r[k];
+}
+
+// the heap has been wiped: the chunks went with it, and so did every variable
+void VarChunksForget(void) {
+    memset(&g_varmem, 0, sizeof(g_varmem));
+    InitVarSlots();
+}
+
+// the globals have gone (CLEAR, RUN...; their data already freed): every
+// global slot free, and the chunks' records handed out again from the first.
+// The chunks stay until the heap is wiped: IR, KEYPAD, PLAY STREAM and TCP
+// STREAM can still be writing to a global's value, and CLEAR does not stop
+// them, so that memory must not become something else's.
+static void VarRecordsReset(void) {
+    g_varmem.free = NULL;
+    g_varmem.cur = 0;
+    g_varmem.next = g_varmem.chunks ? g_varmem.chunk[0] : NULL;
+    g_varmem.end = g_varmem.chunks ? g_varmem.chunk[0] + VARCHUNK : NULL;
+    InitVarSlots();
+}
+
+// one chunk of globals' records and one of locals' at RUN, at the top of the
+// empty heap, so a program with up to VARCHUNK of each cannot run out of heap
+// making one
+void VarChunkSeed(void) {
+    if (g_varmem.lchunk[0] == NULL) VarLocalChunk(0);
+    if (g_varmem.chunks == 0) {
+        struct s_vartbl * r = (struct s_vartbl *)GetSRAMMemory(VARCHUNK * sizeof(struct s_vartbl));
+        g_varmem.chunk[g_varmem.chunks++] = r;
+        g_varmem.cur = 0;
+        g_varmem.next = r;
+        g_varmem.end = r + VARCHUNK;
+    }
+}
+
+// a zeroed record for the global about to be made in slot: an erased
+// global's, else the next unused one in the chunks, else one of a new chunk.
+// Called before anything else is allocated for the variable, so "not enough
+// memory" leaves nothing behind; a record already in the slot (a failed
+// DIM's) is used again.
+static void VarRecordTake(int slot) {
+    struct s_vartbl * r = g_slotrec[slot];
+    if (!VarRecordReal(r)) {
+        if ((r = g_varmem.free) != NULL)
+            memcpy(&g_varmem.free, r->name, sizeof(g_varmem.free));
+        else {
+            if (g_varmem.next == g_varmem.end) {
+                if (g_varmem.cur + 1 < g_varmem.chunks)
+                    r = g_varmem.chunk[++g_varmem.cur]; // one a CLEAR left
+                else {
+                    r = (struct s_vartbl *)GetSRAMMemory(VARCHUNK * sizeof(struct s_vartbl));
+                    g_varmem.chunk[g_varmem.chunks] = r;
+                    g_varmem.cur = g_varmem.chunks++;
+                }
+                g_varmem.next = r;
+                g_varmem.end = r + VARCHUNK;
+            }
+            r = g_varmem.next++;
+        }
+        g_slotrec[slot] = r;
+    }
+    memset(r, 0, sizeof(struct s_vartbl));
+}
+
+// ERASE: the global in slot has gone, its data freed; its record goes on the
+// free list and the slot is left free, or blocked when a probe must pass it.
+// The link is kept in the name, which no background writer touches.
+void VarRecordRelease(int slot, bool blocked) {
+    struct s_vartbl * r = g_slotrec[slot];
+    memcpy(r->name, &g_varmem.free, sizeof(g_varmem.free));
+    g_varmem.free = r;
+    g_slotrec[slot] = blocked ? &g_blockedrec : &g_emptyrec;
+}
+
 // Initialise MMBasic
 void MIPS16 InitBasic(void) {
     DefaultType = T_NBR;
     CommandTableSize = (sizeof(commandtbl) / sizeof(struct s_tokentbl));
     TokenTableSize = (sizeof(tokentbl) / sizeof(struct s_tokentbl));
 
+    InitVarSlots(); // before anything reaches a variable
     ClearProgram(true);
     StackInit(); // InitBasic runs on the interpreter's own thread or task
 
@@ -1698,7 +1798,7 @@ void MIPS16 MMB_DISPATCH_FUNC(DefinedSubFun)(int isfun, unsigned char * cmd, int
         if (argtype[i] & T_PTR) {
             // the argument supplied was a variable so we must setup the local variable as a pointer
             if ((VREC(g_VarIndex)->type & T_STR) && VREC(g_VarIndex)->val.s != NULL) {
-                FreeMemorySafe((void **)&VREC(g_VarIndex)->val.s); // free up the local variable's memory if it is a pointer to a string
+                if (!VAR_INLINE_STR(VREC(g_VarIndex))) FreeMemorySafe((void **)&VREC(g_VarIndex)->val.s); // free up the local variable's memory if it is a pointer to a string
             }
             VREC(g_VarIndex)->val.s = argval[i].s;               // point to the data of the variable supplied as an argument
             VREC(g_VarIndex)->type |= T_PTR;                     // set the type to a pointer
@@ -1745,7 +1845,7 @@ void MIPS16 MMB_DISPATCH_FUNC(DefinedSubFun)(int isfun, unsigned char * cmd, int
     FunType = VREC(g_VarIndex)->type;
     int FunStructType = -1; // struct-type idx iff FunType & T_STRUCT
     if (FunType & T_STR) {
-        FreeMemorySafe((void **)&VREC(g_VarIndex)->val.s); // free the memory if it is a string
+        if (!VAR_INLINE_STR(VREC(g_VarIndex))) FreeMemorySafe((void **)&VREC(g_VarIndex)->val.s); // free the memory if it is a string
         VREC(g_VarIndex)->type |= T_PTR;
         g_LocalIndex--;                                           // allocate the memory at the previous level
         VREC(g_VarIndex)->val.s = tp = GetTempMemory(STRINGSIZE); // and use our own memory
@@ -3373,7 +3473,7 @@ void MIPS16 MMB_HOT_FUNC (*findvar)(unsigned char * p, int action) {
 
     // if it is an array we must be dimensioning it
     // if it is a string array we skip over the dimension values and look for the LENGTH keyword
-    // and if found find the string size and change the g_vartbl entry
+    // and if found find the string size and change the variable's record
     if (action & V_DIM_VAR) {
         if (vtype & T_STR) {
             i = 0;
@@ -3395,6 +3495,12 @@ void MIPS16 MMB_HOT_FUNC (*findvar)(unsigned char * p, int action) {
 
     // at this point we need to create the variable
     // as a result of the previous search ifree is the index to the entry that we should use
+
+    // its record, before anything else is allocated for it
+    if (ifree >= MAXLOCALVARS)
+        VarRecordTake(ifree);
+    else if (g_slotrec[ifree] == &g_emptyrec)
+        VarLocalChunk(ifree / VARCHUNK); // the local stack's first time this high
 
     // if we are adding to the top, increment the number of vars
     if (ifree >= MAXLOCALVARS) {
@@ -4119,7 +4225,7 @@ void MIPS16 MMB_HOT_FUNC(ClearVars)(int level, bool all) {
         for (i = g_hashlistpointer - 1; i >= 0; i--) {
             if (g_hashlist[i].level >= level) {
                 hashcurrent = g_hashlist[i].hash;
-                if (((VREC(hashcurrent)->type & (T_STR | T_STRUCT)) || VREC(hashcurrent)->dims[0] != 0) && !(VREC(hashcurrent)->type & T_PTR) && ((unsigned char *)VREC(hashcurrent)->val.s < MMHeap + heap_memory_size) && ((unsigned char *)VREC(hashcurrent)->val.s >= MMHeap)) {
+                if (((VREC(hashcurrent)->type & (T_STR | T_STRUCT)) || VREC(hashcurrent)->dims[0] != 0) && !(VREC(hashcurrent)->type & T_PTR) && !VAR_INLINE_STR(VREC(hashcurrent)) && ((unsigned char *)VREC(hashcurrent)->val.s < MMHeap + heap_memory_size) && ((unsigned char *)VREC(hashcurrent)->val.s >= MMHeap)) {
                     FreeMemorySafe((void **)&VREC(hashcurrent)->val.s);
                     // free any memory (if allocated) — T_STRUCT included so struct locals
                     // get their GetMemory-allocated backing buffer released on scope exit
@@ -4139,7 +4245,8 @@ void MIPS16 MMB_HOT_FUNC(ClearVars)(int level, bool all) {
         g_localtop = top ? g_hashlist[top - 1].hash + 1 : 0;
     } else {
         for (i = 0; i < MAXVARS; i++) {
-            if (((VREC(i)->type & (T_STR | T_STRUCT)) || VREC(i)->dims[0] != 0) && !(VREC(i)->type & T_PTR)) {
+            if (!VarRecordReal(VREC(i))) continue; // a free or blocked slot: a placeholder, nothing of its own
+            if (((VREC(i)->type & (T_STR | T_STRUCT)) || VREC(i)->dims[0] != 0) && !(VREC(i)->type & T_PTR) && !VAR_INLINE_STR(VREC(i))) {
                 if ((unsigned char *)VREC(i)->val.s >= MMHeap && (unsigned char *)VREC(i)->val.s < MMHeap + heap_memory_size) {
                     FreeMemorySafe((void **)&VREC(i)->val.s); // free any memory (if allocated)
                 }
@@ -4148,14 +4255,15 @@ void MIPS16 MMB_HOT_FUNC(ClearVars)(int level, bool all) {
              * and PSRAMbase==0 (configuration.h), so the comparison
              * is always false and this branch is a no-op. */
             if (all) {
-                if (((VREC(i)->type & (T_STR | T_STRUCT)) || VREC(i)->dims[0] != 0) && !(VREC(i)->type & T_PTR)) {
+                if (((VREC(i)->type & (T_STR | T_STRUCT)) || VREC(i)->dims[0] != 0) && !(VREC(i)->type & T_PTR) && !VAR_INLINE_STR(VREC(i))) {
                     if (PSRAMsize && (uintptr_t)VREC(i)->val.s >= PSRAMbase && (uintptr_t)VREC(i)->val.s < PSRAMbase + PSRAMsize) {
                         FreeMemorySafe((void **)&VREC(i)->val.s); // free any memory (if allocated)
                     }
                 }
             }
-            memset(VREC(i), 0, sizeof(struct s_vartbl));
+            if (i < MAXLOCALVARS) memset(VREC(i), 0, sizeof(struct s_vartbl)); // (a global's record goes back to its chunk)
         }
+        VarRecordsReset(); // every global slot free again, the records to be used again
     }
     // then step through the for...next table and remove any loops at the level or greater
     for (i = 0; i < g_forindex; i++) {
@@ -4234,6 +4342,7 @@ void MIPS16 ClearRuntime(bool all) {
     InitHeap(true);
     m_alloc(all ? M_VAR : M_LIMITED);
     ClearVars(0, true);
+    VarChunkSeed(); // the first chunks of variables' records (see MMBasic.h)
     memset(cmdlinebuff, 0, sizeof(cmdlinebuff));
     memset(datastore, 0, sizeof(struct sa_data) * MAXRESTORE);
     restorepointer = 0;

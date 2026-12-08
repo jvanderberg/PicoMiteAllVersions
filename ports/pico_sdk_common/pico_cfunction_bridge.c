@@ -93,7 +93,7 @@ const void * const CallTable[] __attribute__((section(".text"))) = {
     (void *)SoftReset,          //0x54
     (void *)error,              //0x58
     (void *)&ProgMemory,        //0x5c
-    (void *)&g_vartbl,          //0x60
+    (void *)g_slotrec,          //0x60 the record of each variable number (PicoCFunctions.h)
     (void *)&g_varcnt,          //0x64
     (void *)&DrawBuffer,        //0x68
     (void *)&ReadBuffer,        //0x6c

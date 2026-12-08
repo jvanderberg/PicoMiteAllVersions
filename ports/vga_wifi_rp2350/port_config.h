@@ -61,7 +61,8 @@
  * BASIC heap. The QVGA scanout framebuffer trailer dominates if
  * sized like vga_rp2350 (153 KB). Reduce heap + use the smaller
  * rp2040-style scanout trailer (38 KB) so the overall image fits. */
-#define HAL_PORT_HEAP_MEMORY_SIZE (80 * 1024)
+#define HAL_PORT_HEAP_MEMORY_SIZE (112 * 1024) // with the variables' records (see MMBasic.h)
+#define MAX_PROG_SIZE (80 * 1024)              // the flash layout, independent of the heap
 #define HAL_PORT_MAX_CPU 378000
 #define HAL_PORT_MIN_CPU 252000
 #define HAL_PORT_MAX_VARS 768

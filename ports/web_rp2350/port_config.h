@@ -62,7 +62,8 @@
 
 /* Stage-D per-port memory + clock + MMBasic-table values (decascade plan
  * D1). WEBRP2350 has no USB-keyboard variant. */
-#define HAL_PORT_HEAP_MEMORY_SIZE (208 * 1024)
+#define HAL_PORT_HEAP_MEMORY_SIZE (240 * 1024) // with the variables' records (see MMBasic.h)
+#define MAX_PROG_SIZE (208 * 1024)             // the flash layout, independent of the heap
 /* PicoCalc WEBRP2350 leaves extra SRAM headroom for WiFi, GUI controls,
  * and the keypad/display stack. Keep this 4 KiB-sector aligned because
  * MAX_PROG_SIZE also drives flash erase lengths. */

@@ -58,7 +58,8 @@
 /* Stage-D per-port memory + clock + MMBasic-table values (decascade plan
  * D1). PICOMITEVGA on rp2350 has the same heap/flash layout for both
  * USB and PS/2 keyboard variants. */
-#define HAL_PORT_HEAP_MEMORY_SIZE (184 * 1024)
+#define HAL_PORT_HEAP_MEMORY_SIZE (216 * 1024) // with the variables' records (see MMBasic.h)
+#define MAX_PROG_SIZE (184 * 1024)             // the flash layout, independent of the heap
 #define HAL_PORT_MAX_CPU 378000
 #define HAL_PORT_MIN_CPU 252000
 #define HAL_PORT_MAX_VARS 768

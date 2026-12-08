@@ -125,7 +125,7 @@ typedef struct s_vartbl {                     // structure of the variable table
 } vartbl_val;
 
 typedef struct s_hash {
-    short hash;         // a local's slot in g_vartbl
+    short hash;         // a local's slot (variable number)
     short level;        // its level, -1 once freed
     unsigned short key; // its name's hash, as findvar makes it
 } hash_val;
@@ -171,9 +171,33 @@ void * ResolveStructMember(unsigned char * struct_ptr, int struct_idx, unsigned 
             error("Struct member array not yet supported");                   \
     } while (0)
 
-extern struct s_vartbl g_vartbl[];
-// the record of variable number i
-#define VREC(i) (&g_vartbl[(i)])
+/* A variable's record is reached through its number: VREC(i). Every record
+   is in the SRAM heap, in a chunk of VARCHUNK records, and stays where it is
+   while the variable exists. A global's record comes from a chunk when the
+   global is made; a chunk of local slots (VARCHUNK numbers on the local
+   stack) gets its records the first time the stack reaches it and keeps them
+   for the run. A slot with no record of its own (a free or blocked global,
+   or a local slot the stack has not reached) points at a shared placeholder,
+   so a probe or a walk reads every slot the same way. */
+extern struct s_vartbl * g_slotrec[MAXVARS];
+#define VREC(i) (g_slotrec[(i)]) // the record of variable number i
+#define VARCHUNK 32              // records per chunk
+struct s_varmem {
+    struct s_vartbl * chunk[MAXGLOBALVARS / VARCHUNK + 1]; // the chunks of globals' records
+    struct s_vartbl * lchunk[MAXLOCALVARS / VARCHUNK + 1]; // local slots VARCHUNK*k on: their records, or NULL
+    int chunks;                                            // globals' chunks made
+    int cur;                                               // the chunk globals' records come from
+    struct s_vartbl *next, *end;                           // its records not yet used
+    struct s_vartbl * free;                                // erased globals' records, newest first, linked through the name
+};
+extern struct s_varmem g_varmem; // (SAVE CONTEXT keeps it with g_slotrec)
+void InitVarSlots(void);
+void VarChunksForget(void);
+void VarChunkSeed(void);
+void VarRecordRelease(int slot, bool blocked);
+// a short string kept in its own record (val.s == &dims[1]), not in a heap
+// block of its own: never free it
+#define VAR_INLINE_STR(r) ((void *)(r)->val.s == (void *)&(r)->dims[1])
 
 extern int g_varcnt; // number of variables defined (eg, largest index into the variable table)
 //extern int g_Localvarcnt;                              // number of LOCAL variables defined (eg, largest index into the variable table)

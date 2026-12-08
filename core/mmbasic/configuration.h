@@ -57,8 +57,8 @@ extern "C" {
 
 #define MAX_CPU HAL_PORT_MAX_CPU
 #define MIN_CPU HAL_PORT_MIN_CPU
-/* g_vartbl: the locals' stack (slots 0 to MAXLOCALVARS - 1: the most locals
- * alive at once), then the globals' hash table. */
+/* Variable numbers: the locals' stack (0 to MAXLOCALVARS - 1: the most
+ * locals alive at once), then the globals' hash table. */
 #define MAXGLOBALVARS (HAL_PORT_MAX_VARS / 2)
 #define MAXLOCALVARS (HAL_PORT_MAX_VARS / 2 < 192 ? HAL_PORT_MAX_VARS / 2 : 192)
 #define MAXVARS (MAXLOCALVARS + MAXGLOBALVARS)

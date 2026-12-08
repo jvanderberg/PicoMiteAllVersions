@@ -60,7 +60,8 @@
 
 /* Stage-D per-port memory + clock + MMBasic-table values (decascade plan
  * D1). PicoCalc Pico 2 W has no USB-keyboard variant. */
-#define HAL_PORT_HEAP_MEMORY_SIZE (200 * 1024)
+#define HAL_PORT_HEAP_MEMORY_SIZE (232 * 1024) // with the variables' records (see MMBasic.h)
+#define MAX_PROG_SIZE (200 * 1024)             // the flash layout, independent of the heap
 /* PicoCalc Pico 2 W leaves extra SRAM headroom for WiFi, GUI controls,
  * and the keypad/display stack. Keep this 4 KiB-sector aligned because
  * MAX_PROG_SIZE also drives flash erase lengths. */
