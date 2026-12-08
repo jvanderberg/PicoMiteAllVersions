@@ -1,5 +1,5 @@
 ' GAP: V11 the VM's PRINT #n counts TAB() and POS from the console's column
-' STATUS: open
+' STATUS: fixed
 ' FIX: compiler-update-plan.md Phase 3
 ' The interpreter gives each file its own column (PRINT #n sets POS to the
 ' file's column while its items are evaluated); the VM evaluates TAB() with

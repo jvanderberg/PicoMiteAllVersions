@@ -833,7 +833,7 @@ void cmd_frun(void) {
  * Load and execute a BASIC program from file (RUN syscall).
  * Resets the VM heap, loads source, compiles, executes, then longjmps
  * back to the caller's mark — the outer VM is abandoned. Reads through
- * vm_sys_file_* since the outer VM owns the file table here.
+ * the interpreter's file table, on a free file number.
  */
 void bc_run_file(const char * filename) {
     char fname_buf[STRINGSIZE];
@@ -842,26 +842,26 @@ void bc_run_file(const char * filename) {
     fname_buf[STRINGSIZE - 5] = '\0';
     if (!strchr(fname_buf, '.')) strcat(fname_buf, ".bas");
 
-    int fnbr = 1;
-    vm_sys_file_open(fname_buf, fnbr, VM_FILE_MODE_INPUT);
-    int fsize = vm_sys_file_lof(fnbr);
-    char * source = (char *)BC_ALLOC((size_t)fsize + 1);
+    int fnbr = FindFreeFileNbr();
+    if (!BasicFileOpen(fname_buf, fnbr, FA_READ)) longjmp(mark, 1);
+    off_t fsize = hal_fs_size(hal_fds[fnbr]);
+    char * source = fsize < 0 ? NULL : (char *)BC_ALLOC((size_t)fsize + 1);
     if (!source) {
-        vm_sys_file_close(fnbr);
+        FileClose(fnbr);
         error("Not enough memory");
     }
 
     char * p = source;
-    while (vm_sys_file_eof(fnbr) == 0) {
+    while (!FileEOF(fnbr)) {
         if ((p - source) >= fsize) break;
-        int c = vm_sys_file_getc(fnbr) & 0x7f;
+        int c = FileGetChar(fnbr) & 0x7f;
         if (isprint(c) || c == '\r' || c == '\n' || c == '\t') {
             if (c == '\t') c = ' ';
             *p++ = (char)c;
         }
     }
     *p = '\0';
-    vm_sys_file_close(fnbr);
+    FileClose(fnbr);
 
     bc_run_source_string(source, fname_buf);
 

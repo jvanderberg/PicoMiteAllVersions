@@ -300,7 +300,6 @@ typedef enum {
     OP_SETPIN = 0xE9,         /* mode:16 option:16 — pop pin, SETPIN pin, mode[, option] */
     OP_PIN_READ = 0xEA,       /* pop pin, push int PIN(pin) */
     OP_PIN_WRITE = 0xEB,      /* pop value, pop pin, PIN(pin)=value */
-    OP_FILE = 0xEC,           /* subop:8 — native file syscalls */
     OP_PIXEL_READ = 0xED,     /* pop y, pop x, push int PIXEL(x,y) */
     OP_MATH_MULSHR = 0xEE,    /* pop bits, pop b, pop a, push int trunc((a*b)/2^bits) */
     OP_RBOX = 0xEF,           /* — native RBOX */
@@ -437,23 +436,6 @@ typedef enum {
 #define PRINT_TAB_AFTER 0x02
 #define PRINT_SEMICOLON 0x04
 
-/* Native file syscall sub-operations for OP_FILE */
-#define BC_FILE_OPEN 1          /* mode:8 fn:16, pop filename$ */
-#define BC_FILE_CLOSE 2         /* fn:16 */
-#define BC_FILE_PRINT_INT 3     /* fn:16, pop integer */
-#define BC_FILE_PRINT_FLT 4     /* fn:16, pop float */
-#define BC_FILE_PRINT_STR 5     /* fn:16, pop string */
-#define BC_FILE_PRINT_NEWLINE 6 /* fn:16 */
-#define BC_FILE_LINE_INPUT 7    /* is_local:8 slot:16 fn:16 */
-#define BC_FILE_DRIVE 9         /* pop drive$ */
-#define BC_FILE_SEEK 10         /* fn:16, pop position */
-#define BC_FILE_MKDIR 11        /* pop path$ */
-#define BC_FILE_CHDIR 12        /* pop path$ */
-#define BC_FILE_RMDIR 13        /* pop path$ */
-#define BC_FILE_KILL 14         /* pop path$ */
-#define BC_FILE_RENAME 15       /* pop new$, pop old$ */
-#define BC_FILE_COPY 16         /* mode:8, pop to$, pop from$ */
-
 /* Native PWM sub-operations for OP_PWM */
 #define BC_PWM_CONFIG 1 /* present:8, pop defer/phase/dutyB/dutyA/freq/slice */
 #define BC_PWM_SYNC 2   /* present:16, pop optional counts[0..11] */
@@ -524,21 +506,13 @@ typedef enum {
     BC_SYS_PWM_SYNC,
     BC_SYS_PWM_OFF,
     BC_SYS_SERVO,
-    BC_SYS_FILE_OPEN,
-    BC_SYS_FILE_CLOSE,
+    BC_SYS_FILE_PRINT_BEGIN,
+    BC_SYS_FILE_PRINT_END,
     BC_SYS_FILE_PRINT_INT,
     BC_SYS_FILE_PRINT_FLT,
     BC_SYS_FILE_PRINT_STR,
     BC_SYS_FILE_PRINT_NEWLINE,
     BC_SYS_FILE_LINE_INPUT,
-    BC_SYS_FILE_DRIVE,
-    BC_SYS_FILE_SEEK,
-    BC_SYS_FILE_MKDIR,
-    BC_SYS_FILE_CHDIR,
-    BC_SYS_FILE_RMDIR,
-    BC_SYS_FILE_KILL,
-    BC_SYS_FILE_RENAME,
-    BC_SYS_FILE_COPY,
     BC_SYS_RUN,
 } BCSyscallId;
 

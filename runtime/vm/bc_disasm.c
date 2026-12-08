@@ -479,8 +479,6 @@ static const char * opcode_name(uint8_t op) {
         return "MM_VRES";
     case OP_STR_FIELD3:
         return "STR_FIELD3";
-    case OP_FILE:
-        return "FILE";
     case OP_PIXEL_READ:
         return "PIXEL_READ";
     case OP_BRIDGE_CMD:
@@ -931,32 +929,6 @@ void bc_disassemble(BCCompiler * cs) {
                 pc += 2;
             }
             dbg_print("\r\n");
-            break;
-        }
-
-        /* FILE: subop:8, then the subop's operands */
-        case OP_FILE: {
-            uint8_t subop = code[pc++];
-            switch (subop) {
-            case BC_FILE_OPEN:
-            case BC_FILE_COPY:
-                pc += (subop == BC_FILE_OPEN) ? 3 : 1;
-                break;
-            case BC_FILE_CLOSE:
-            case BC_FILE_PRINT_INT:
-            case BC_FILE_PRINT_FLT:
-            case BC_FILE_PRINT_STR:
-            case BC_FILE_PRINT_NEWLINE:
-            case BC_FILE_SEEK:
-                pc += 2;
-                break;
-            case BC_FILE_LINE_INPUT:
-                pc += 5;
-                break;
-            default:
-                break;
-            }
-            dbg_print("  %04X: %-16s subop=%u\r\n", start, name, (unsigned)subop);
             break;
         }
 

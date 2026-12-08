@@ -88,7 +88,6 @@ try_compile_yes "compile_empty"          ''
 
 # Invalid / non-BASIC input (should fail to compile)
 try_compile_no  "nocompile_for_missing_to_expr" 'FOR i = 1 TO'
-try_compile_no  "nocompile_open_missing_file"   'OPEN FOR OUTPUT'
 try_compile_no  "nocompile_if_missing_condition" 'IF THEN'
 try_compile_no  "nocompile_bad_syntax"   'PRINT +'
 
@@ -209,6 +208,8 @@ immediate_expect_error "exec_div_zero"   'PRINT 1/0'
 # RUN as syscall (create file on virtual FAT, then RUN it)
 try_compile_yes "compile_run"            'RUN "/t.bas"'
 immediate_expect "exec_run_file"         'OPEN "/t.bas" FOR OUTPUT AS #1 : PRINT #1, "PRINT 99" : CLOSE #1 : RUN "/t.bas"' ' 99'
+# OPEN runs in the interpreter, which raises its syntax error at run time
+immediate_expect_error "exec_open_missing_file" 'OPEN FOR OUTPUT'
 
 echo ""
 printf "Results: %d passed, %d failed\n" "$PASS" "$FAIL"

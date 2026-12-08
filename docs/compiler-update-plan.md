@@ -207,15 +207,18 @@ Independent of fallback and of Phase 4, and shippable on its own. The two
 items that touch code Phase 4 rewrites (bridged locals, interrupts) are
 Phase 5.
 
-- [ ] **Error state:**
+- [x] **Error state:**
   - Compile `MM.*` names to their MM.INFO codes, as the tokeniser does (C7). This fixes V1.
   - `ON ERROR SKIP` counts down once per statement and resumes at the next statement with the operand stack reset, exactly as the interpreter does (C5). **Decided:** no compatibility constraint from existing FRUN behaviour.
   - Guard bridged functions with `setjmp(ErrNext)`, check stack underflow, and restore registers and sync on the error path (C6). This fixes V2.
+  - Done. A bridged local or by-reference parameter is the VM's own cell while the bridged statement runs (C2, C3, listed under Phase 5, are fixed with it).
 - [x] **Typed bridged functions** (C8): a bridged function that chooses its result type at run time is typed from its sub-function keyword (`MATH`, `STR2BIN`, `SPRITE`, `GPS`), the called function (`CALL("name")`) or the assignment target (`EVAL`, `CALL`); the bridge converts an integer or float result to the compiled type. `CHOICE` compiles natively and evaluates only the selected value. Tests `t272_runtime_typed_functions`, fidelity `c08`.
-- [ ] **Bridged MM.INFO and STR$:** all `MM.INFO(` forms by bridging (V7) and `STR$(x, m, n)` (V8).
-- [ ] **TRACE** prints line numbers in the VM (C9).
+- [x] **Bridged MM.INFO and STR$:** all `MM.INFO(` forms by bridging (V7) and `STR$(x, m, n)` (V8). Each MM.INFO key is typed (string, float or integer); `MM.INFO(LINE)` compiles to the current line. Tests `t322`, `t323`.
+- [x] **TRACE** prints line numbers in the VM (C9), and `TRACE LIST` lists the last lines run. The disassembler is host-only. Test `t321`.
 - [ ] **Runtime errors as the interpreter raises them:** the interpreter's wording (C17), its argument range checks (C18), READ / `STEP 0` behaviour (C19), and file paths and file errors through the interpreter's path code (C20), with one table of open files that bridged file functions see (C22). LENGTH on string scalars (C15) and `LOCAL … LENGTH` (C16).
-- [ ] **Remaining VM rows from the true-up survey:** whole-array copy (V3), integer `^` with a variable exponent (V10: the interpreter's result type follows the exponent's sign at run time), and `PRINT #n` counting `TAB()` and `POS` from the file's own column (V11).
+  - Done: C17–C20, C22. A program run from a file reports errors against the file's own lines (the loader keeps blank lines). The VM's PRINT # and LINE INPUT # use the interpreter's file table; OPEN, CLOSE, SEEK, DRIVE, KILL, MKDIR, CHDIR, RMDIR, RENAME and COPY are bridged. Tests `t320`, `t326`.
+  - Open: C15, C16.
+- [x] **Remaining VM rows from the true-up survey:** whole-array copy (V3), integer `^` with a variable exponent (V10: the interpreter's result type follows the exponent's sign at run time), and `PRINT #n` counting `TAB()` and `POS` from the file's own column (V11). For V10 the compiler types `integer ^ integer` as a number decided at run time; arithmetic, comparison, PRINT, STR$ and assignment keep it. A float result of +infinity is "Overflow" for `+`, `*`, `/` and `^`, as in the interpreter. Tests `t324`, `t325`, `t326`.
 - [x] VM halves of W5, W7, W8 and W13: bracketed assignment commands (`MID$(`, `BYTE(`, `BIT(`, `PIN(` …) bridge instead of compiling as array assignments; `END` and the end of the program call a compiled `SUB MM.END`; `CHOICE` truthiness; `INT`, `FIX` and `CINT` return range-checked integers. Also: `MIN`/`MAX` take one or more values, integer `^` with a non-negative constant exponent is an integer, a float `^` that overflows is "Overflow". Tests `t284`, `t288`, `t289`, `t272`, `t294`–`t296`.
 - [ ] **Audit and test the rest:** CHAIN (today it would act on the bridge's copy of the program), RUN inside a program, `CONTINUE` after Ctrl-C, `MM.STARTUP`, `END` inside nested calls.
 

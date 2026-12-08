@@ -2275,7 +2275,7 @@ void getfullfilename(char * fname, char * q) {
         fname[1] == ':' && (fname[2] == '/' || fname[2] == '\0')) {
         t = drivecheck(fname, &waste);
         fname += waste;
-    } else if (*cmdline) {
+    } else if (cmdline && *cmdline) {
         t = drivecheck(fname, &waste);
         fname += waste;
     }

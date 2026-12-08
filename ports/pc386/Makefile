@@ -204,15 +204,13 @@ RUNTIME_SRCS = runtime_boot.c runtime_program.c runtime_console_putchar.c runtim
 # BC (bytecode) compiler + VM. ff/ffunicode/ffsystem are already in
 # FATFS_SRCS so don't re-list them here.
 BC_SRCS = runtime/vm/bc_alloc.c runtime/vm/bc_bridge.c \
-          runtime/vm/vm_sys_input.c runtime/vm/vm_sys_graphics.c runtime/vm/vm_sys_time.c runtime/vm/vm_sys_pwm.c \
+          runtime/vm/vm_sys_input.c runtime/vm/vm_sys_graphics.c runtime/vm/vm_sys_time.c runtime/vm/vm_sys_pwm.c runtime/vm/vm_sys_file.c \
           runtime/vm/bc_source.c runtime/vm/bc_compiler_core.c runtime/vm/bc_vm.c runtime/vm/bc_runtime.c runtime/vm/bc_debug.c
 # runtime/vm/vm_host_fat.c (in-RAM FAT for sim B: drive) is omitted: pc386 has
 # real FatFs over ATA-PIO from Stage 2 and provides its own
 # get_fattime() in drivers/fatfs/ff_glue.c.
 
-# vm_sys_file_sim.c lives in ports/vm_sys_sim/ rather than the repo root.
 # Pc386 has real LPT-backed pins, so vm_sys_pin is port-local.
-SIM_VM_SRCS = vm_sys_file_sim.c
 
 # Stubs inherited from host_native — same set mmbasic_stdio links.
 ifeq ($(PC386_NO_FPU),1)
@@ -239,7 +237,6 @@ CORE_DRV_SRCS = audio_mp3/audio_mp3_real.c third_party/hxcmod/hxcmod.c \
 
 CORE_C_OBJS    := $(addprefix $(BUILD_DIR)/core/,$(CORE_SRCS:.c=.o))
 BC_C_OBJS      := $(addprefix $(BUILD_DIR)/bc/,$(BC_SRCS:.c=.o))
-SIMVM_C_OBJS   := $(addprefix $(BUILD_DIR)/simvm/,$(SIM_VM_SRCS:.c=.o))
 STATE_C_OBJS   := $(addprefix $(BUILD_DIR)/state/,$(CORE_STATE_SRCS:.c=.o))
 RUNTIME_C_OBJS := $(addprefix $(BUILD_DIR)/runtime/,$(RUNTIME_SRCS:.c=.o))
 COREDRV_C_OBJS := $(addprefix $(BUILD_DIR)/coredrv/,$(CORE_DRV_SRCS:.c=.o))
@@ -275,9 +272,9 @@ DRV_C_OBJS  := $(addprefix $(BUILD_DIR)/drivers/,$(DRIVER_SRCS:.c=.o))
 ROOT_C_OBJS := $(addprefix $(BUILD_DIR)/root/,$(FATFS_SRCS:.c=.o))
 HAL_C_OBJS  := $(addprefix $(BUILD_DIR)/hal/generic/,$(HAL_GENERIC_SRCS:.c=.o))
 OBJS        := $(ASM_OBJS) $(PORT_C_OBJS) $(DRV_C_OBJS) $(ROOT_C_OBJS) $(HAL_C_OBJS) \
-               $(CORE_C_OBJS) $(BC_C_OBJS) $(SIMVM_C_OBJS) $(STATE_C_OBJS) $(RUNTIME_C_OBJS) $(COREDRV_C_OBJS)
+               $(CORE_C_OBJS) $(BC_C_OBJS) $(STATE_C_OBJS) $(RUNTIME_C_OBJS) $(COREDRV_C_OBJS)
 DEPS        := $(PORT_C_OBJS:.o=.d) $(DRV_C_OBJS:.o=.d) $(ROOT_C_OBJS:.o=.d) $(HAL_C_OBJS:.o=.d) \
-               $(CORE_C_OBJS:.o=.d) $(BC_C_OBJS:.o=.d) $(SIMVM_C_OBJS:.o=.d) \
+               $(CORE_C_OBJS:.o=.d) $(BC_C_OBJS:.o=.d) \
                $(STATE_C_OBJS:.o=.d) $(RUNTIME_C_OBJS:.o=.d) $(COREDRV_C_OBJS:.o=.d)
 
 KERNEL          := $(BUILD_DIR)/mmbasic.elf
@@ -415,10 +412,6 @@ $(BUILD_DIR)/core/third_party/regex/regex.o: CFLAGS += -Os
 # The WAV/FLAC/MP3 stream decoders: this port's OPL3 audio plays no streamed
 # PCM, so their speed does not matter here.
 $(BUILD_DIR)/core/shared/audio/audio_stream.o: CFLAGS += -Os
-
-$(BUILD_DIR)/simvm/%.o: $(REPO_ROOT)/ports/vm_sys_sim/%.c
-	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -c -o $@ $<
 
 $(BUILD_DIR):
 	@mkdir -p $@

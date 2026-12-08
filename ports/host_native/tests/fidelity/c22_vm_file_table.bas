@@ -1,5 +1,5 @@
 ' GAP: C22 file functions the VM bridges cannot see files the VM opened
-' STATUS: open
+' STATUS: fixed
 ' FIX: compiler-update-plan.md Phase 3
 ' The VM keeps its own table of open files; INPUT$(n, #f) runs in the
 ' interpreter, which finds file #f closed.

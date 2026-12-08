@@ -50,14 +50,6 @@ typedef struct {
      * and cleared on the matching END SUB / END FUNCTION. */
     int in_struct_fn;
 
-    /* Phase 11: set during prescan if the program uses STRUCT SAVE or
-     * STRUCT LOAD.  Those commands bridge to the interpreter, which has
-     * its own FileTable[] — disjoint from the VM's vm_files[].  To keep
-     * the file state coherent, OPEN / CLOSE / SEEK also route through the
-     * bridge when this flag is set, so a single table owns all I/O for
-     * the program. */
-    int uses_struct_file_io;
-
     /* Phase 13: set during prescan if the program uses STRUCT EXTRACT or
      * STRUCT INSERT.  Those commands memcpy into/from a flat array
      * assuming the interpreter's contiguous `(len+1) * N` string layout,
@@ -3706,6 +3698,10 @@ static void source_compile_file_print(BCSourceFrontend * fe, BCCompiler * cs, co
     }
     source_skip_space(&p);
     if (*p == ',' || *p == ';') p++;
+    {
+        uint8_t aux[2] = {(uint8_t)(fnbr & 0xFF), (uint8_t)(fnbr >> 8)};
+        source_emit_syscall(cs, BC_SYS_FILE_PRINT_BEGIN, 0, aux, 2);
+    }
 
     while (*p && *p != '\'') {
         source_skip_space(&p);
@@ -3743,6 +3739,7 @@ static void source_compile_file_print(BCSourceFrontend * fe, BCCompiler * cs, co
         uint8_t aux[2] = {(uint8_t)(fnbr & 0xFF), (uint8_t)(fnbr >> 8)};
         source_emit_syscall(cs, BC_SYS_FILE_PRINT_NEWLINE, 0, aux, 2);
     }
+    source_emit_syscall_noaux(cs, BC_SYS_FILE_PRINT_END, 0);
     *pp = p;
 }
 
@@ -8063,84 +8060,6 @@ static void source_compile_setpin(BCSourceFrontend * fe, BCCompiler * cs, const 
     *pp = p;
 }
 
-static void source_compile_open(BCSourceFrontend * fe, BCCompiler * cs, const char ** pp) {
-    const char * p = *pp;
-    int fnbr = 0;
-    int mode = 0;
-    uint8_t type;
-
-    type = source_parse_expression(fe, cs, &p);
-    if (cs->has_error) {
-        *pp = p;
-        return;
-    }
-    if (type != T_STR) {
-        bc_set_error(cs, "OPEN requires string filename");
-        *pp = p;
-        return;
-    }
-
-    source_skip_space(&p);
-    if (!source_keyword(&p, "FOR")) {
-        bc_set_error(cs, "Expected FOR in OPEN");
-        *pp = p;
-        return;
-    }
-    source_skip_space(&p);
-    if (source_keyword(&p, "INPUT")) {
-        mode = VM_FILE_MODE_INPUT;
-    } else if (source_keyword(&p, "OUTPUT")) {
-        mode = VM_FILE_MODE_OUTPUT;
-    } else if (source_keyword(&p, "APPEND")) {
-        mode = VM_FILE_MODE_APPEND;
-    } else if (source_keyword(&p, "RANDOM")) {
-        mode = VM_FILE_MODE_RANDOM;
-    } else {
-        bc_set_error(cs, "Unsupported OPEN mode");
-        *pp = p;
-        return;
-    }
-
-    source_skip_space(&p);
-    if (!source_keyword(&p, "AS")) {
-        bc_set_error(cs, "Expected AS in OPEN");
-        *pp = p;
-        return;
-    }
-    if (!source_parse_file_number(cs, &p, &fnbr)) {
-        *pp = p;
-        return;
-    }
-
-    {
-        uint8_t aux[3] = {(uint8_t)mode, (uint8_t)(fnbr & 0xFF), (uint8_t)(fnbr >> 8)};
-        source_emit_syscall(cs, BC_SYS_FILE_OPEN, 1, aux, 3);
-    }
-    *pp = p;
-}
-
-static void source_compile_close(BCCompiler * cs, const char ** pp) {
-    const char * p = *pp;
-
-    while (!cs->has_error) {
-        int fnbr = 0;
-        if (!source_parse_file_number(cs, &p, &fnbr)) {
-            *pp = p;
-            return;
-        }
-        {
-            uint8_t aux[2] = {(uint8_t)(fnbr & 0xFF), (uint8_t)(fnbr >> 8)};
-            source_emit_syscall(cs, BC_SYS_FILE_CLOSE, 0, aux, 2);
-        }
-
-        source_skip_space(&p);
-        if (*p != ',') break;
-        p++;
-    }
-
-    *pp = p;
-}
-
 static int source_parse_string_expression(BCSourceFrontend * fe, BCCompiler * cs, const char ** pp,
                                           const char * msg) {
     uint8_t type = source_parse_expression(fe, cs, pp);
@@ -8150,101 +8069,6 @@ static int source_parse_string_expression(BCSourceFrontend * fe, BCCompiler * cs
         return 0;
     }
     return 1;
-}
-
-static void source_compile_drive(BCSourceFrontend * fe, BCCompiler * cs, const char ** pp) {
-    const char * p = *pp;
-    if (!source_parse_string_expression(fe, cs, &p, "DRIVE requires string argument")) {
-        *pp = p;
-        return;
-    }
-    source_emit_syscall_noaux(cs, BC_SYS_FILE_DRIVE, 1);
-    *pp = p;
-}
-
-static void source_compile_seek(BCSourceFrontend * fe, BCCompiler * cs, const char ** pp) {
-    const char * p = *pp;
-    int fnbr = 0;
-    uint8_t type;
-
-    if (!source_parse_file_number(cs, &p, &fnbr)) {
-        *pp = p;
-        return;
-    }
-    if (!source_expect_char(cs, &p, ',', "Expected ',' in SEEK")) {
-        *pp = p;
-        return;
-    }
-    type = source_parse_expression(fe, cs, &p);
-    source_emit_int_conversion(cs, type);
-    {
-        uint8_t aux[2] = {(uint8_t)(fnbr & 0xFF), (uint8_t)(fnbr >> 8)};
-        source_emit_syscall(cs, BC_SYS_FILE_SEEK, 1, aux, 2);
-    }
-    *pp = p;
-}
-
-static void source_compile_file_path_command(BCSourceFrontend * fe, BCCompiler * cs, const char ** pp,
-                                             uint16_t sysid, const char * msg) {
-    const char * p = *pp;
-    if (!source_parse_string_expression(fe, cs, &p, msg)) {
-        *pp = p;
-        return;
-    }
-    source_emit_syscall_noaux(cs, sysid, 1);
-    *pp = p;
-}
-
-static void source_compile_rename(BCSourceFrontend * fe, BCCompiler * cs, const char ** pp) {
-    const char * p = *pp;
-    if (!source_parse_string_expression(fe, cs, &p, "RENAME requires string source")) {
-        *pp = p;
-        return;
-    }
-    source_skip_space(&p);
-    if (!source_keyword(&p, "AS")) {
-        bc_set_error(cs, "Expected AS in RENAME");
-        *pp = p;
-        return;
-    }
-    if (!source_parse_string_expression(fe, cs, &p, "RENAME requires string destination")) {
-        *pp = p;
-        return;
-    }
-    source_emit_syscall_noaux(cs, BC_SYS_FILE_RENAME, 2);
-    *pp = p;
-}
-
-static void source_compile_copy(BCSourceFrontend * fe, BCCompiler * cs, const char ** pp) {
-    const char * p = *pp;
-    uint8_t mode = 0;
-
-    source_skip_space(&p);
-    if (source_keyword(&p, "A2A"))
-        mode = 1;
-    else if (source_keyword(&p, "A2B"))
-        mode = 2;
-    else if (source_keyword(&p, "B2A"))
-        mode = 3;
-    else if (source_keyword(&p, "B2B"))
-        mode = 4;
-
-    if (!source_parse_string_expression(fe, cs, &p, "COPY requires string source")) {
-        *pp = p;
-        return;
-    }
-    source_skip_space(&p);
-    if (!source_keyword(&p, "TO")) {
-        bc_set_error(cs, "Expected TO in COPY");
-        *pp = p;
-        return;
-    }
-    if (!source_parse_string_expression(fe, cs, &p, "COPY requires string destination")) {
-        *pp = p;
-        return;
-    }
-    source_emit_syscall(cs, BC_SYS_FILE_COPY, 2, &mode, 1);
-    *pp = p;
 }
 
 /* FILES intentionally has no native compile path. It falls through to
@@ -9296,36 +9120,15 @@ static void source_compile_statement(BCSourceFrontend * fe, BCCompiler * cs, con
             return;
         }
 
-        /* Phase 11: if the program uses STRUCT SAVE / STRUCT LOAD (which
-         * bridge to the interpreter's FileTable[]), keep all file state in
-         * the same table by bridging OPEN / CLOSE / SEEK too.  The VM's
-         * vm_files[] would otherwise be invisible to the bridged struct
-         * commands.  Scoped to the few file statements — PRINT # / INPUT #
-         * still compile natively but won't see interpreter-opened files,
-         * which is documented as the tradeoff. */
-        if (fe->uses_struct_file_io &&
-            ((strncasecmp(probe, "OPEN", 4) == 0 && !isnamechar((unsigned char)probe[4])) ||
-             (strncasecmp(probe, "CLOSE", 5) == 0 && !isnamechar((unsigned char)probe[5])) ||
-             (strncasecmp(probe, "SEEK", 4) == 0 && !isnamechar((unsigned char)probe[4])))) {
-            const char * line_end = stmt;
-            while (*line_end && *line_end != ':' && *line_end != '\'') line_end++;
-            size_t len = (size_t)(line_end - stmt);
-            if (len >= STRINGSIZE) len = STRINGSIZE - 1;
-            char tmp[STRINGSIZE];
-            memcpy(tmp, stmt, len);
-            tmp[len] = 0;
-            source_emit_bridge_for_stmt(cs, tmp);
-            return;
-        }
-
-        /* Variable file numbers: source_parse_file_number() and the
-         * native PRINT/OPEN/CLOSE/SEEK syscalls all bake the file
-         * number into a compile-time aux byte. The interpreter accepts
-         * `#fnbr` where fnbr is a runtime variable, so any file
-         * statement we see with `#<non-digit>` gets bridged whole.
-         * Cheap to detect: scan the statement for an unquoted '#' and
-         * peek the next non-space char. Skip over string literals to
-         * avoid matching '#' inside text. */
+        /* File numbers: source_parse_file_number() and the native
+         * PRINT # / LINE INPUT # syscalls bake the file number into a
+         * compile-time aux byte. The interpreter accepts `#fnbr` where
+         * fnbr is a runtime variable, and #0 (the console), and raises
+         * "File number" at run time for one out of range, so a file
+         * statement with `#<non-digit>` or a literal outside
+         * 1..MAXOPENFILES is bridged whole. Scan the statement for an
+         * unquoted '#' and peek the next non-space char, skipping
+         * string literals to avoid matching '#' inside text. */
         {
             int has_var_fnbr = 0;
             const char * scan = stmt;
@@ -9343,6 +9146,13 @@ static void source_compile_statement(BCSourceFrontend * fe, BCCompiler * cs, con
                     if (*q && !isdigit((unsigned char)*q)) {
                         has_var_fnbr = 1;
                         break;
+                    }
+                    if (*q) {
+                        long n = strtol(q, NULL, 10);
+                        if (n < 1 || n > MAXOPENFILES) {
+                            has_var_fnbr = 1;
+                            break;
+                        }
                     }
                 }
                 scan++;
@@ -9573,68 +9383,10 @@ static void source_compile_statement(BCSourceFrontend * fe, BCCompiler * cs, con
         return;
     }
 
-    if (source_keyword(&p, "OPEN")) {
-        source_compile_open(fe, cs, &p);
-        source_statement_end(cs, p);
-        return;
-    }
-
-    if (source_keyword(&p, "DRIVE")) {
-        source_compile_drive(fe, cs, &p);
-        source_statement_end(cs, p);
-        return;
-    }
-
-    if (source_keyword(&p, "CLOSE")) {
-        source_compile_close(cs, &p);
-        source_statement_end(cs, p);
-        return;
-    }
-
-    /* FILES: dropped through to OP_BRIDGE_CMD fallback (see comment above
-     * source_compile_files). Interpreter and VM share FileIO.c's cmd_files. */
-
-    if (source_keyword(&p, "SEEK")) {
-        source_compile_seek(fe, cs, &p);
-        source_statement_end(cs, p);
-        return;
-    }
-
-    if (source_keyword(&p, "MKDIR")) {
-        source_compile_file_path_command(fe, cs, &p, BC_SYS_FILE_MKDIR, "MKDIR requires string path");
-        source_statement_end(cs, p);
-        return;
-    }
-
-    if (source_keyword(&p, "CHDIR")) {
-        source_compile_file_path_command(fe, cs, &p, BC_SYS_FILE_CHDIR, "CHDIR requires string path");
-        source_statement_end(cs, p);
-        return;
-    }
-
-    if (source_keyword(&p, "RMDIR")) {
-        source_compile_file_path_command(fe, cs, &p, BC_SYS_FILE_RMDIR, "RMDIR requires string path");
-        source_statement_end(cs, p);
-        return;
-    }
-
-    if (source_keyword(&p, "KILL")) {
-        source_compile_file_path_command(fe, cs, &p, BC_SYS_FILE_KILL, "KILL requires string path");
-        source_statement_end(cs, p);
-        return;
-    }
-
-    if (source_keyword(&p, "RENAME")) {
-        source_compile_rename(fe, cs, &p);
-        source_statement_end(cs, p);
-        return;
-    }
-
-    if (source_keyword(&p, "COPY")) {
-        source_compile_copy(fe, cs, &p);
-        source_statement_end(cs, p);
-        return;
-    }
+    /* OPEN, CLOSE, DRIVE, SEEK, MKDIR, CHDIR, RMDIR, KILL, RENAME, COPY
+     * and FILES fall through to the OP_BRIDGE_CMD fallback: the
+     * interpreter's commands resolve paths, report errors and keep the
+     * table of open files that the VM's PRINT # and LINE INPUT # use. */
 
     if (source_keyword(&p, "RUN")) {
         source_skip_space(&p);
@@ -10739,11 +10491,6 @@ static int source_program_uses_struct_subcmd(const char * source, const char * c
     return 0;
 }
 
-static int source_program_uses_struct_file_io(const char * source) {
-    static const char * const wanted[] = {"SAVE", "LOAD", NULL};
-    return source_program_uses_struct_subcmd(source, wanted);
-}
-
 static int source_program_uses_struct_extract_insert(const char * source) {
     static const char * const wanted[] = {"EXTRACT", "INSERT", NULL};
     return source_program_uses_struct_subcmd(source, wanted);
@@ -10762,7 +10509,6 @@ static int bc_compile_source_body(BCCompiler * cs, const char * source, const ch
     source_prescan_types(cs, source);
     source_predeclare_subfuns(cs, source);
     cs->stmt_markers = (uint8_t)source_program_needs_line_markers(source);
-    fe.uses_struct_file_io = source_program_uses_struct_file_io(source);
     fe.uses_struct_extract_insert = source_program_uses_struct_extract_insert(source);
     if (cs->has_error) {
         source_asm_buf_free(&fe);

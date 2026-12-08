@@ -983,20 +983,12 @@ static void bc_vm_execute_syscall(BCVMState * vm, uint16_t sysid, uint8_t argc,
         vm_sys_servo_configure(slice, has_pos1, pos1, has_pos2, pos2);
         return;
     }
-    case BC_SYS_FILE_OPEN: {
-        int mode = *p++;
-        int fnbr = (int)bc_vm_read_u16_at(&p);
-        uint8_t * name = bc_vm_pop_string_value(vm);
-        char filename[STRINGSIZE + 1];
-        bc_vm_mstr_to_c_checked(vm, name, filename, 1, "File name");
-        vm_sys_file_open(filename, fnbr, mode);
+    case BC_SYS_FILE_PRINT_BEGIN:
+        vm_sys_file_print_begin((int)bc_vm_read_u16_at(&p));
         return;
-    }
-    case BC_SYS_FILE_CLOSE: {
-        int fnbr = (int)bc_vm_read_u16_at(&p);
-        vm_sys_file_close(fnbr);
+    case BC_SYS_FILE_PRINT_END:
+        vm_sys_file_print_end();
         return;
-    }
     case BC_SYS_FILE_PRINT_INT: {
         int fnbr = (int)bc_vm_read_u16_at(&p);
         int64_t val = bc_vm_pop_numeric_i_value(vm);
@@ -1045,57 +1037,6 @@ static void bc_vm_execute_syscall(BCVMState * vm, uint16_t sysid, uint8_t argc,
         int fnbr = (int)bc_vm_read_u16_at(&p);
         uint8_t * dest = bc_vm_string_lvalue(vm, is_local, slot);
         vm_sys_file_line_input(fnbr, dest);
-        return;
-    }
-    case BC_SYS_FILE_DRIVE: {
-        uint8_t * s = bc_vm_pop_string_value(vm);
-        char drive[STRINGSIZE + 1];
-        bc_vm_mstr_to_c_checked(vm, s, drive, 1, "Invalid disk");
-        vm_sys_file_drive(drive);
-        return;
-    }
-    case BC_SYS_FILE_SEEK: {
-        int fnbr = (int)bc_vm_read_u16_at(&p);
-        int position = (int)bc_vm_pop_numeric_i_value(vm);
-        vm_sys_file_seek(fnbr, position);
-        return;
-    }
-    case BC_SYS_FILE_MKDIR:
-    case BC_SYS_FILE_CHDIR:
-    case BC_SYS_FILE_RMDIR:
-    case BC_SYS_FILE_KILL: {
-        uint8_t * s = bc_vm_pop_string_value(vm);
-        char path[STRINGSIZE + 1];
-        bc_vm_mstr_to_c_checked(vm, s, path, 1, "File name");
-        if (sysid == BC_SYS_FILE_MKDIR)
-            vm_sys_file_mkdir(path);
-        else if (sysid == BC_SYS_FILE_CHDIR)
-            vm_sys_file_chdir(path);
-        else if (sysid == BC_SYS_FILE_RMDIR)
-            vm_sys_file_rmdir(path);
-        else
-            vm_sys_file_kill(path);
-        return;
-    }
-    case BC_SYS_FILE_RENAME: {
-        uint8_t * new_s = bc_vm_pop_string_value(vm);
-        uint8_t * old_s = bc_vm_pop_string_value(vm);
-        char old_name[STRINGSIZE + 1];
-        char new_name[STRINGSIZE + 1];
-        bc_vm_mstr_to_c_checked(vm, old_s, old_name, 1, "File name");
-        bc_vm_mstr_to_c_checked(vm, new_s, new_name, 1, "File name");
-        vm_sys_file_rename(old_name, new_name);
-        return;
-    }
-    case BC_SYS_FILE_COPY: {
-        int mode = *p++;
-        uint8_t * to_s = bc_vm_pop_string_value(vm);
-        uint8_t * from_s = bc_vm_pop_string_value(vm);
-        char from_name[STRINGSIZE + 1];
-        char to_name[STRINGSIZE + 1];
-        bc_vm_mstr_to_c_checked(vm, from_s, from_name, 1, "File name");
-        bc_vm_mstr_to_c_checked(vm, to_s, to_name, 1, "File name");
-        vm_sys_file_copy(from_name, to_name, mode);
         return;
     }
     case BC_SYS_GFX_CLS: {
@@ -2019,7 +1960,6 @@ void bc_vm_execute(BCVMState * vm) {
         [OP_PIN_WRITE] = &&op_pin_write,
         [OP_PWM] = &&op_pwm,
         [OP_SERVO] = &&op_servo,
-        [OP_FILE] = &&op_file,
         [OP_PIXEL_READ] = &&op_pixel_read,
         [OP_MATH_MULSHR] = &&op_math_mulshr,
         [OP_MATH_MULDIV] = &&op_math_muldiv,
@@ -4937,150 +4877,6 @@ op_servo: {
     if (has_pos1) pos1 = POP_NUMERIC_F();
     slice = (int)POP_NUMERIC_I();
     vm_sys_servo_configure(slice, has_pos1, pos1, has_pos2, pos2);
-    DISPATCH();
-}
-
-op_file: {
-    uint8_t subop = *vm->pc++;
-    switch (subop) {
-    case BC_FILE_OPEN: {
-        int mode = *vm->pc++;
-        int fnbr = (int)READ_U16();
-        uint8_t * name = POP_S();
-        int len = name ? name[0] : 0;
-        char filename[STRINGSIZE + 1];
-        if (len <= 0 || len > STRINGSIZE) bc_vm_error(vm, "File name");
-        memcpy(filename, name + 1, len);
-        filename[len] = '\0';
-        vm_sys_file_open(filename, fnbr, mode);
-        break;
-    }
-    case BC_FILE_CLOSE: {
-        int fnbr = (int)READ_U16();
-        vm_sys_file_close(fnbr);
-        break;
-    }
-    case BC_FILE_PRINT_INT: {
-        int fnbr = (int)READ_U16();
-        int64_t val = POP_NUMERIC_I();
-        char num[64];
-        char out[80];
-        int pos = 0;
-        IntToStr(num, val, 10);
-        if (val >= 0) out[pos++] = ' ';
-        int len = (int)strlen(num);
-        memcpy(out + pos, num, len);
-        pos += len;
-        vm_sys_file_print_buf(fnbr, out, pos);
-        break;
-    }
-    case BC_FILE_PRINT_FLT: {
-        int fnbr = (int)READ_U16();
-        MMFLOAT val = (vm->stack_types[vm->sp] == T_INT) ? (MMFLOAT)POP_I() : POP_F();
-        char num[64];
-        char out[80];
-        int pos = 0;
-        FloatToStr(num, val, 0, STR_AUTO_PRECISION, ' ');
-        if (val >= 0.0) out[pos++] = ' ';
-        int len = (int)strlen(num);
-        int start = 0;
-        while (start < len && num[start] == ' ') start++;
-        memcpy(out + pos, num + start, len - start);
-        pos += len - start;
-        vm_sys_file_print_buf(fnbr, out, pos);
-        break;
-    }
-    case BC_FILE_PRINT_STR: {
-        int fnbr = (int)READ_U16();
-        uint8_t * val = POP_S();
-        vm_sys_file_print_str(fnbr, val);
-        break;
-    }
-    case BC_FILE_PRINT_NEWLINE: {
-        int fnbr = (int)READ_U16();
-        vm_sys_file_print_newline(fnbr);
-        break;
-    }
-    case BC_FILE_LINE_INPUT: {
-        uint8_t is_local = *vm->pc++;
-        uint16_t slot = READ_U16();
-        int fnbr = (int)READ_U16();
-        uint8_t * dest = bc_vm_string_lvalue(vm, is_local, slot);
-        vm_sys_file_line_input(fnbr, dest);
-        break;
-    }
-    case BC_FILE_DRIVE: {
-        uint8_t * s = POP_S();
-        int len = s ? s[0] : 0;
-        char drive[STRINGSIZE + 1];
-        if (len <= 0 || len > STRINGSIZE) bc_vm_error(vm, "Invalid disk");
-        memcpy(drive, s + 1, len);
-        drive[len] = '\0';
-        vm_sys_file_drive(drive);
-        break;
-    }
-    case BC_FILE_SEEK: {
-        int fnbr = (int)READ_U16();
-        int position = (int)POP_NUMERIC_I();
-        vm_sys_file_seek(fnbr, position);
-        break;
-    }
-    case BC_FILE_MKDIR:
-    case BC_FILE_CHDIR:
-    case BC_FILE_RMDIR:
-    case BC_FILE_KILL: {
-        uint8_t * s = POP_S();
-        int len = s ? s[0] : 0;
-        char path[STRINGSIZE + 1];
-        if (len <= 0 || len > STRINGSIZE) bc_vm_error(vm, "File name");
-        memcpy(path, s + 1, len);
-        path[len] = '\0';
-        if (subop == BC_FILE_MKDIR)
-            vm_sys_file_mkdir(path);
-        else if (subop == BC_FILE_CHDIR)
-            vm_sys_file_chdir(path);
-        else if (subop == BC_FILE_RMDIR)
-            vm_sys_file_rmdir(path);
-        else
-            vm_sys_file_kill(path);
-        break;
-    }
-    case BC_FILE_RENAME: {
-        uint8_t * new_s = POP_S();
-        uint8_t * old_s = POP_S();
-        int old_len = old_s ? old_s[0] : 0;
-        int new_len = new_s ? new_s[0] : 0;
-        char old_name[STRINGSIZE + 1];
-        char new_name[STRINGSIZE + 1];
-        if (old_len <= 0 || old_len > STRINGSIZE || new_len <= 0 || new_len > STRINGSIZE)
-            bc_vm_error(vm, "File name");
-        memcpy(old_name, old_s + 1, old_len);
-        old_name[old_len] = '\0';
-        memcpy(new_name, new_s + 1, new_len);
-        new_name[new_len] = '\0';
-        vm_sys_file_rename(old_name, new_name);
-        break;
-    }
-    case BC_FILE_COPY: {
-        int mode = *vm->pc++;
-        uint8_t * to_s = POP_S();
-        uint8_t * from_s = POP_S();
-        int from_len = from_s ? from_s[0] : 0;
-        int to_len = to_s ? to_s[0] : 0;
-        char from_name[STRINGSIZE + 1];
-        char to_name[STRINGSIZE + 1];
-        if (from_len <= 0 || from_len > STRINGSIZE || to_len <= 0 || to_len > STRINGSIZE)
-            bc_vm_error(vm, "File name");
-        memcpy(from_name, from_s + 1, from_len);
-        from_name[from_len] = '\0';
-        memcpy(to_name, to_s + 1, to_len);
-        to_name[to_len] = '\0';
-        vm_sys_file_copy(from_name, to_name, mode);
-        break;
-    }
-    default:
-        bc_vm_error(vm, "Invalid file syscall");
-    }
     DISPATCH();
 }
 
