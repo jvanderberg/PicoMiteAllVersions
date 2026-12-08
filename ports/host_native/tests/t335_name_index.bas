@@ -2,7 +2,8 @@
 ' and ON name are found through one index. Names that share a first letter
 ' and hash buckets, a label written in another case, a FUNCTION with a
 ' suffix, numbered lines reached by literal numbers, ON
-' lists mixing numbers and labels, and RESTORE to a label.
+' lists mixing numbers and labels, a GOSUB to a line worked out at run time,
+' and RESTORE to a line and to a label.
 Dim s%
 For i% = 1 To 3
   aa : ab : ac : ba : bb
@@ -12,15 +13,16 @@ Print fa(2) + fb(3); fc$(1); fd%(4)
 GoSub Sub.One
 GoSub sub.two
 GoSub 1000
+GoSub 1000 + 10
 k% = 2
 On k% GoSub 1000, Sub.Two, 1010
 k% = 3
 On k% GoSub 1000, Sub.Two, 1010
 If k% = 3 Then GoSub 1010 Else GoSub 1000
 If k% = 4 Then GoSub 1010 Else GoSub 1000
-Restore
-Read a$ : Print a$
 Restore Data.Two
+Read a$ : Print a$
+Restore 2000
 Read a$ : Print a$
 GoTo Skip.Over
 Print "not skipped"

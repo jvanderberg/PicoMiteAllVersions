@@ -3885,24 +3885,42 @@ static void source_compile_print(BCSourceFrontend * fe, BCCompiler * cs, const c
     *pp = p;
 }
 
-/* Helper for GOTO / GOSUB: parse either a numeric line number or a
- * BASIC label name. Emits the jump opcode + a 4-byte absolute offset
+/* Does a GOTO, GOSUB or ON target end at p (the end of the statement, the
+ * next target of a list, or an ELSE)? */
+static int source_target_ends(const char * p) {
+    source_skip_space(&p);
+    return *p == '\0' || *p == ':' || *p == '\'' || *p == ',' || source_keyword(&p, "ELSE");
+}
+
+/* An integer expression for a line, and OP_TARGET to use it as `how`. */
+static void source_emit_run_target(BCSourceFrontend * fe, BCCompiler * cs, const char ** pp,
+                                   uint8_t how) {
+    uint8_t type = source_parse_expression(fe, cs, pp);
+    if (cs->has_error) return;
+    source_emit_int_conversion(cs, type);
+    bc_emit_byte(cs, OP_TARGET);
+    bc_emit_byte(cs, how);
+    cs->run_targets = 1;
+}
+
+/* Helper for GOTO / GOSUB / ON: a label name, as in the interpreter, if the
+ * target starts like a name, and otherwise a line number. A label or a
+ * line written as a number emits the jump opcode + a 4-byte absolute offset
  * patched in place if the target is already known, otherwise queues a
- * fixup resolved at end-of-compile. */
-static int source_emit_jump_to_target(BCCompiler * cs, const char ** pp,
+ * fixup resolved at end-of-compile. A line given by an expression is
+ * looked up when the statement runs. */
+static int source_emit_jump_to_target(BCSourceFrontend * fe, BCCompiler * cs, const char ** pp,
                                       uint8_t opcode, const char * what) {
     const char * p = *pp;
     source_skip_space(&p);
     if (isdigit((unsigned char)*p)) {
-        int lineno = source_parse_line_number(&p);
-        if (lineno < 0) {
-            bc_set_error(cs, "Expected line number after %s", what);
-            *pp = p;
-            return 0;
+        const char * q = p;
+        int lineno = source_parse_line_number(&q);
+        if (lineno >= 0 && lineno <= 0xFFFF && source_target_ends(q)) {
+            source_emit_abs_jump(cs, opcode, lineno);
+            *pp = q;
+            return 1;
         }
-        source_emit_abs_jump(cs, opcode, lineno);
-        *pp = p;
-        return 1;
     }
     if (isalpha((unsigned char)*p) || *p == '_') {
         char name[BC_MAX_LABEL_NAME + 1];
@@ -3928,19 +3946,22 @@ static int source_emit_jump_to_target(BCCompiler * cs, const char ** pp,
         *pp = p;
         return 1;
     }
-    bc_set_error(cs, "Expected line number or label after %s", what);
+    if (*p == '\0' || *p == '\'' || *p == ':') {
+        bc_set_error(cs, "Expected line number or label after %s", what);
+        *pp = p;
+        return 0;
+    }
+    source_emit_run_target(fe, cs, &p, opcode == OP_GOSUB ? BC_TARGET_GOSUB : BC_TARGET_GOTO);
     *pp = p;
-    return 0;
+    return !cs->has_error;
 }
 
 static void source_compile_goto(BCSourceFrontend * fe, BCCompiler * cs, const char ** pp) {
-    (void)fe;
-    source_emit_jump_to_target(cs, pp, OP_JMP_ABS, "GOTO");
+    source_emit_jump_to_target(fe, cs, pp, OP_JMP_ABS, "GOTO");
 }
 
 static void source_compile_gosub(BCSourceFrontend * fe, BCCompiler * cs, const char ** pp) {
-    (void)fe;
-    source_emit_jump_to_target(cs, pp, OP_GOSUB, "GOSUB");
+    source_emit_jump_to_target(fe, cs, pp, OP_GOSUB, "GOSUB");
 }
 
 /* `ON expr GOTO|GOSUB t1, t2, ...` — evaluate expr (1-based); branch to the
@@ -4025,7 +4046,7 @@ static void source_compile_on(BCSourceFrontend * fe, BCCompiler * cs, const char
         bc_emit_byte(cs, OP_EQ_I);
         uint32_t skip = source_emit_jmp_placeholder(cs, OP_JZ);
 
-        source_emit_jump_to_target(cs, &p, is_gosub ? OP_GOSUB : OP_JMP_ABS, "ON");
+        source_emit_jump_to_target(fe, cs, &p, is_gosub ? OP_GOSUB : OP_JMP_ABS, "ON");
         if (is_gosub && end_count < 64)
             end_fixups[end_count++] = source_emit_jmp_placeholder(cs, OP_JMP);
         source_patch_jmp_here(cs, skip);
@@ -7562,7 +7583,7 @@ static void source_assemble_block(BCSourceFrontend * fe, BCCompiler * cs) {
     /* --- Emit OP_FAST_LOOP --- */
     cs->current_line = fe->asm_start_line;
     source_link_stmt(cs);
-    bc_add_linemap_entry(cs, (uint16_t)fe->asm_start_line, cs->code_len);
+    bc_add_linemap_entry(cs, (uint16_t)fe->asm_start_line, cs->code_len, 0);
     source_emit_line_marker(cs, fe->asm_start_line);
 
     uint32_t array_map_size = ctx->narrays * 3;
@@ -9428,6 +9449,40 @@ static void source_compile_statement(BCSourceFrontend * fe, BCCompiler * cs, con
             source_statement_end(cs, p);
             return;
         }
+        /* As the interpreter: a string names a label, a number (or a
+         * numeric variable) is a line, and any other name is a label. A
+         * line or a string is looked up when the statement runs. */
+        int run_how = -1;
+        if (*p == '"' || *p == '+' || *p == '-' || *p == '.' || isdigit((unsigned char)*p)) {
+            run_how = (*p == '"') ? BC_TARGET_RESTORE_LABEL : BC_TARGET_RESTORE;
+        } else if (isalpha((unsigned char)*p) || *p == '_') {
+            int n = 0;
+            while (isnamechar((unsigned char)p[n])) n++;
+            if (p[n] == '$' || p[n] == '%' || p[n] == '!') n++;
+            uint16_t vslot;
+            int vlocal, varray;
+            uint8_t vtype;
+            if (source_lookup_known_var(cs, p, n, &vslot, &vlocal, &vtype, &varray) ||
+                bc_find_slot(cs, p, n) != 0xFFFF)
+                run_how = BC_TARGET_RESTORE; /* (its type decides, below) */
+        }
+        if (run_how >= 0) {
+            const char * e = p;
+            uint8_t type = source_parse_expression(fe, cs, &e);
+            if (cs->has_error) return;
+            if (type == T_STR)
+                run_how = BC_TARGET_RESTORE_LABEL;
+            else if (run_how == BC_TARGET_RESTORE_LABEL) {
+                bc_set_error(cs, "Expected a string");
+                return;
+            } else
+                source_emit_int_conversion(cs, type);
+            bc_emit_byte(cs, OP_TARGET);
+            bc_emit_byte(cs, (uint8_t)run_how);
+            cs->run_targets = 1;
+            source_statement_end(cs, e);
+            return;
+        }
         /* RESTORE <label>: seek data pointer to the data_index recorded
          * when <label> was defined.  Forward refs go through the
          * is_data_index fixup. */
@@ -10092,7 +10147,7 @@ static void source_compile_line(BCSourceFrontend * fe, BCCompiler * cs, const ch
     cs->current_line = line_no;
     source_link_stmt(cs);
     bc_crash_checkpoint(BC_CK_LINE_LINEMAP, "line: add_linemap");
-    bc_add_linemap_entry(cs, (uint16_t)line_no, cs->code_len);
+    bc_add_linemap_entry(cs, (uint16_t)line_no, cs->code_len, explicit_line > 0);
 
     /* `name:` label definition at the start of the line. It points at the
      * line's marker, so a jump to it counts the statement as the

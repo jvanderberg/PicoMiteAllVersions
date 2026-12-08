@@ -94,6 +94,8 @@ void bc_compiler_free(BCCompiler * cs) {
             BC_FREE(cs->fixups);
     }
     if (cs->line_starts) BC_FREE(cs->line_starts);
+    if (cs->line_targets) BC_FREE(cs->line_targets);
+    if (cs->run_labels) BC_FREE(cs->run_labels);
     if (cs->linemap) {
         if (bc_compile_owns(cs->linemap))
             BC_COMPILER_FREE(cs->linemap);
@@ -143,6 +145,39 @@ void bc_compiler_free(BCCompiler * cs) {
  */
 _Static_assert(BC_MAX_CODE <= 65536, "line_starts holds code offsets in 16 bits");
 
+/* The numbered lines (in order of number; of two lines with one number, the
+ * first) and the labels, for the OP_TARGETs of a program to look up at run
+ * time. */
+static int bc_keep_run_targets(BCCompiler * cs) {
+    uint16_t n = 0, i, j;
+    for (i = 0; i < cs->linemap_count; i++)
+        if (cs->linemap[i].numbered) n++;
+    if (n > 0) {
+        BCLineTarget * t = (BCLineTarget *)BC_ALLOC((size_t)n * sizeof(BCLineTarget));
+        if (!t) return -1;
+        for (i = j = 0; i < cs->linemap_count; i++) {
+            if (!cs->linemap[i].numbered) continue;
+            BCLineTarget e = {cs->linemap[i].lineno, cs->linemap[i].data_index, cs->linemap[i].offset};
+            uint16_t k = j++;
+            for (; k > 0 && t[k - 1].lineno > e.lineno; k--) t[k] = t[k - 1];
+            t[k] = e;
+        }
+        cs->line_targets = t;
+        cs->line_target_count = n;
+    }
+    for (i = n = 0; i < cs->labelmap_count; i++)
+        if (cs->labelmap[i].offset != 0xFFFFFFFF) n++;
+    if (n > 0) {
+        BCLabelMap * l = (BCLabelMap *)BC_ALLOC((size_t)n * sizeof(BCLabelMap));
+        if (!l) return -1;
+        for (i = j = 0; i < cs->labelmap_count; i++)
+            if (cs->labelmap[i].offset != 0xFFFFFFFF) l[j++] = cs->labelmap[i];
+        cs->run_labels = l;
+        cs->run_label_count = n;
+    }
+    return 0;
+}
+
 int bc_compiler_compact(BCCompiler * cs) {
     int ok = 1;
     /* 1. Free arrays only needed during compilation */
@@ -150,6 +185,7 @@ int bc_compiler_compact(BCCompiler * cs) {
         BC_COMPILER_FREE(cs->fixups);
         cs->fixups = NULL;
     }
+    if (cs->run_targets && bc_keep_run_targets(cs) != 0) ok = 0;
     if (cs->linemap) {
         if (!cs->stmt_markers && cs->linemap_count > 0) {
             cs->line_starts = (uint16_t *)BC_ALLOC((size_t)cs->linemap_count * sizeof(uint16_t));
@@ -236,6 +272,7 @@ void bc_compiler_init(BCCompiler * cs) {
     cs->lines_end = 0;
     cs->stmt_link = BC_NO_STMT_LINK;
     cs->stmt_markers = 0;
+    cs->run_targets = 0;
     cs->labelmap_count = 0;
     cs->nest_depth = 0;
     cs->current_subfun = -1;
@@ -482,22 +519,26 @@ int bc_find_subfun(BCCompiler * cs, const char * name, int name_len) {
 /*  Line map                                                          */
 /* ------------------------------------------------------------------ */
 
-int bc_add_linemap_entry(BCCompiler * cs, uint16_t lineno, uint32_t offset) {
+int bc_add_linemap_entry(BCCompiler * cs, uint16_t lineno, uint32_t offset, int numbered) {
     if (cs->linemap_count >= BC_MAX_LINEMAP) {
         bc_set_error(cs, "Too many line map entries (max %d)", BC_MAX_LINEMAP);
         return -1;
     }
-    cs->linemap[cs->linemap_count].lineno = lineno;
-    cs->linemap[cs->linemap_count].offset = offset;
-    cs->linemap_count++;
+    BCLineMap * m = &cs->linemap[cs->linemap_count++];
+    m->lineno = lineno;
+    m->data_index = cs->data_count;
+    m->numbered = (uint8_t)(numbered != 0);
+    m->offset = offset;
     return 0;
 }
 
+/* The code of the line numbered lineno (the first, if two have the number),
+ * or 0xFFFFFFFF. A line without a number is not a target. */
 uint32_t bc_linemap_lookup(BCCompiler * cs, uint16_t lineno) {
     /* Linear search — linemap is in program order, not sorted by line number
      * (user-provided line numbers can appear in any order). */
     for (int i = 0; i < (int)cs->linemap_count; i++) {
-        if (cs->linemap[i].lineno == lineno) {
+        if (cs->linemap[i].numbered && cs->linemap[i].lineno == lineno) {
             return cs->linemap[i].offset;
         }
     }
@@ -658,6 +699,30 @@ void bc_add_fixup_label_data_index(BCCompiler * cs, uint32_t patch_addr, const c
     f->is_data_index = 1;
 }
 
+/* A jump to a line or label the program does not have is the interpreter's
+ * error when it runs: the jump (a GOSUB too, so it pushes nothing) goes to
+ * code after the program's end that raises it. Returns that code's offset,
+ * or 0xFFFFFFFF if the jump is not one it can redirect. */
+static uint32_t bc_missing_target(BCCompiler * cs, BCFixup * f) {
+    if (f->size != 4 || f->is_relative || f->patch_addr == 0) return 0xFFFFFFFF;
+    uint8_t * op = &cs->code[f->patch_addr - 1];
+    if (*op != OP_JMP_ABS && *op != OP_GOSUB) return 0xFFFFFFFF;
+    *op = OP_JMP_ABS;
+    uint32_t at = cs->code_len;
+    if (f->target_line >= 0) {
+        bc_emit_byte(cs, OP_PUSH_INT);
+        bc_emit_i64(cs, f->target_line);
+        bc_emit_byte(cs, OP_TARGET);
+        bc_emit_byte(cs, BC_TARGET_GOTO);
+    } else {
+        static const char msg[] = "Cannot find label";
+        bc_emit_byte(cs, OP_PUSH_STR);
+        bc_emit_u16(cs, bc_add_constant_string(cs, (const uint8_t *)msg, (int)sizeof(msg) - 1));
+        bc_emit_byte(cs, OP_ERROR_S);
+    }
+    return at;
+}
+
 void bc_resolve_fixups(BCCompiler * cs) {
     for (uint16_t i = 0; i < cs->fixup_count; i++) {
         BCFixup * f = &cs->fixups[i];
@@ -667,25 +732,23 @@ void bc_resolve_fixups(BCCompiler * cs) {
                 bc_set_error(cs, "Bad fixup");
                 return;
             }
-            uint16_t di = cs->labelmap[f->target_label].data_index;
-            if (di == 0xFFFF) {
-                bc_set_error(cs, "Undefined label '%s' in RESTORE",
-                             cs->labelmap[f->target_label].name);
-                return;
-            }
-            bc_patch_u16(cs, f->patch_addr, di);
+            /* (0xFFFF for a label the program does not have:
+             * OP_RESTORE_DATA raises the error) */
+            bc_patch_u16(cs, f->patch_addr, cs->labelmap[f->target_label].data_index);
             continue;
         }
 
         uint32_t target;
         if (f->target_line >= 0) {
             target = bc_linemap_lookup(cs, (uint16_t)f->target_line);
+            if (target == 0xFFFFFFFF) target = bc_missing_target(cs, f);
             if (target == 0xFFFFFFFF) {
                 bc_set_error(cs, "Undefined line number %d", f->target_line);
                 return;
             }
         } else if (f->target_label >= 0 && f->target_label < cs->labelmap_count) {
             target = cs->labelmap[f->target_label].offset;
+            if (target == 0xFFFFFFFF) target = bc_missing_target(cs, f);
             if (target == 0xFFFFFFFF) {
                 bc_set_error(cs, "Undefined label '%s'",
                              cs->labelmap[f->target_label].name);

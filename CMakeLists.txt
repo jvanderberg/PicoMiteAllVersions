@@ -357,6 +357,9 @@ set_source_files_properties(third_party/hxcmod/hxcmod.c PROPERTIES COMPILE_FLAGS
 set_source_files_properties(core/mmbasic/MATHS.c PROPERTIES COMPILE_FLAGS -Os)
 set_source_files_properties(core/mmbasic/Editor.c PROPERTIES COMPILE_FLAGS -Os)
 set_source_files_properties(third_party/aes/aes.c PROPERTIES COMPILE_FLAGS -Os)
+# The VM's compiler runs once per program, so it is built for size.
+set_source_files_properties(runtime/vm/bc_source.c PROPERTIES COMPILE_FLAGS -Os)
+set_source_files_properties(runtime/vm/bc_compiler_core.c PROPERTIES COMPILE_FLAGS -Os)
 pico_generate_pio_header(PicoMite ${CMAKE_CURRENT_LIST_DIR}/drivers/pio/PicoMiteI2S.pio)
 
 pico_enable_stdio_uart(PicoMite 0)

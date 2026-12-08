@@ -259,6 +259,7 @@ typedef enum {
     OP_READ_S = 0xC3,       /* — push next data item as string */
     OP_RESTORE = 0xC4,      /* — reset data pointer to 0 */
     OP_RESTORE_DATA = 0x87, /* data_index:u16 — set data pointer to absolute index */
+    OP_TARGET = 0x3C,       /* how:u8 — a line or label named at run time (BC_TARGET_*) */
 
     /* Additional string functions */
     OP_STR_SPACE = 0xC5,  /* pop int n, push str SPACE$(n) */
@@ -643,8 +644,25 @@ typedef struct {
  */
 typedef struct {
     uint16_t lineno;
+    uint16_t data_index; /* cs->data_count at the line: RESTORE to the line seeks here */
+    uint8_t numbered;    /* the line has a number in the program (else lineno is its place) */
     uint32_t offset;
 } BCLineMap;
+
+/* A numbered line, for a GOTO, GOSUB or RESTORE whose line is worked out at
+ * run time. */
+typedef struct {
+    uint16_t lineno;
+    uint16_t data_index;
+    uint32_t offset;
+} BCLineTarget;
+
+/* OP_TARGET's operand: what to do with the line number (or, for
+ * BC_TARGET_RESTORE_LABEL, the label's name) on the stack. */
+#define BC_TARGET_GOTO 0
+#define BC_TARGET_GOSUB 1
+#define BC_TARGET_RESTORE 2
+#define BC_TARGET_RESTORE_LABEL 3
 
 /*
  * Label name → bytecode offset mapping.  GOTO/GOSUB <name> resolve to
@@ -787,6 +805,13 @@ typedef struct {
      * (NULL when there was no room for it). */
     uint16_t * line_starts;
     uint16_t line_start_count;
+    /* After compact, in a program with an OP_TARGET: its numbered lines in
+     * order of number (the first of a number first), and its labels. */
+    uint8_t run_targets;
+    BCLineTarget * line_targets;
+    uint16_t line_target_count;
+    BCLabelMap * run_labels;
+    uint16_t run_label_count;
 
     /* Label map (allocated: BC_MAX_LABELS entries) */
     BCLabelMap * labelmap;
@@ -1084,7 +1109,7 @@ int bc_static_slot_name(const char * sub, const char * var, char * out);
 uint16_t bc_add_slot(BCCompiler * cs, const char * name, int name_len, uint8_t type, int is_array);
 int bc_find_subfun(BCCompiler * cs, const char * name, int name_len);
 uint16_t bc_add_constant_string(BCCompiler * cs, const uint8_t * data, int len);
-int bc_add_linemap_entry(BCCompiler * cs, uint16_t lineno, uint32_t offset);
+int bc_add_linemap_entry(BCCompiler * cs, uint16_t lineno, uint32_t offset, int numbered);
 int bc_commit_locals(BCCompiler * cs, int sf_idx);
 uint32_t bc_linemap_lookup(BCCompiler * cs, uint16_t lineno);
 

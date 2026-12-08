@@ -282,7 +282,7 @@ Progress:
   - Test `t335`.
   - Host interpreter, best of 3, interleaved A/B, in a program of 100 SUBs, 100 FUNCTIONs and 100 labels: GOSUB to a label at the end 2672–2898 → 219–224 ms, GOSUB to a line at the end 3019–3050 → 210–212 ms, a FUNCTION call 884–891 → 358–361 ms, a SUB call 892–908 → 309–317 ms (200,000 calls each).
   - Flash: +2.3 KB on the RP2040 WEB build. The build-only functions are `-Os` (`MIPS16`), and the target list goes into the index as pending slots rather than through `qsort`.
-  - VM gaps this turned up, fixed next: `RESTORE <line>` and a GOTO or GOSUB to a computed line do not compile, and a GOTO to a number that no line has went to the source line of that number.
+  - The VM now finds targets as the interpreter does. A GOTO, GOSUB or ON target that starts like a name is a label; a number is a numbered line (a line without a number is not one, where a GOTO used to reach the source line of that number); and any other expression is a line looked up when the statement runs (`OP_TARGET`, binary search of the numbered lines kept after compile). RESTORE takes a line (a number, an expression or a numeric variable), a label, or a string naming a label. A line or label the program does not have is "Line number" or "Cannot find label" when the statement runs, not a compile error, so ON ERROR SKIP can skip it. Tests `t336`, `t337`.
 
 ## Phase 5 — VM bridge state and interrupts
 

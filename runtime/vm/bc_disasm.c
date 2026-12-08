@@ -346,6 +346,8 @@ static const char * opcode_name(uint8_t op) {
         return "RESTORE";
     case OP_RESTORE_DATA:
         return "RESTORE_DATA";
+    case OP_TARGET:
+        return "TARGET";
     case OP_RND:
         return "RND";
 
@@ -1281,6 +1283,13 @@ void bc_disassemble(BCCompiler * cs) {
             uint16_t di = rd16(code + pc);
             pc += 2;
             dbg_print("  %04X: %-16s data_index=%u\r\n", start, name, di);
+            break;
+        }
+
+        case OP_TARGET: {
+            static const char * const how[] = {"goto", "gosub", "restore", "restore label"};
+            uint8_t h = code[pc++];
+            dbg_print("  %04X: %-16s %s\r\n", start, name, h < 4 ? how[h] : "?");
             break;
         }
 

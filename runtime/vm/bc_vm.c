@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 #include <stdarg.h>
 #include <math.h>
 #include <setjmp.h>
@@ -836,6 +837,37 @@ static inline uint8_t * bc_vm_str_arg(uint8_t * s) {
 static inline int64_t bc_vm_int_arg(BCVMState * vm, int64_t v, int lo, int hi) {
     if (v < lo || v > hi) bc_vm_error(vm, "%lld is invalid (valid is %d to %d)", (long long)v, lo, hi);
     return v;
+}
+
+/* The numbered line nbr, for an OP_TARGET: the first of the number, as the
+ * interpreter's findline finds it. */
+static const BCLineTarget * bc_vm_line_target(BCVMState * vm, int64_t nbr) {
+    const BCCompiler * cs = vm->compiler;
+    int lo = 0, hi = cs->line_target_count;
+    while (lo < hi) {
+        int mid = (lo + hi) >> 1;
+        if (cs->line_targets[mid].lineno < nbr)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    if (lo >= cs->line_target_count || cs->line_targets[lo].lineno != nbr) bc_vm_error(vm, "Line number");
+    return &cs->line_targets[lo];
+}
+
+/* The label named by the MMBasic string s, for RESTORE: its first character
+ * and the name characters after it, as the interpreter's findlabel reads it. */
+static const BCLabelMap * bc_vm_label_target(BCVMState * vm, const uint8_t * s) {
+    const BCCompiler * cs = vm->compiler;
+    int len = s[0], n = 1;
+    const char * nm = (const char *)s + 1;
+    while (n < len && (isalnum((unsigned char)nm[n]) || nm[n] == '_' || nm[n] == '.')) n++;
+    if (n > BC_MAX_LABEL_NAME) bc_vm_error(vm, "Label too long");
+    for (uint16_t i = 0; i < cs->run_label_count; i++)
+        if (len > 0 && strncasecmp(cs->run_labels[i].name, nm, n) == 0 && cs->run_labels[i].name[n] == 0)
+            return &cs->run_labels[i];
+    bc_vm_error(vm, "Cannot find label");
+    return NULL;
 }
 
 static int64_t bc_vm_pop_numeric_i_value(BCVMState * vm) {
@@ -1984,6 +2016,7 @@ void bc_vm_execute(BCVMState * vm) {
         [OP_READ_S] = &&op_read_s,
         [OP_RESTORE] = &&op_restore,
         [OP_RESTORE_DATA] = &&op_restore_data,
+        [OP_TARGET] = &&op_target,
 
         /* Additional string functions */
         [OP_STR_SPACE] = &&op_str_space,
@@ -4511,7 +4544,31 @@ op_restore: {
 
 op_restore_data: {
     uint16_t idx = READ_U16();
+    if (idx == 0xFFFF) bc_vm_error(vm, "Cannot find label");
     vm->data_ptr = idx;
+    DISPATCH();
+}
+
+op_target: {
+    /* GOTO, GOSUB or RESTORE to a line (or a label, for RESTORE) worked out
+     * at run time */
+    uint8_t how = READ_U8();
+    if (how == BC_TARGET_RESTORE_LABEL) {
+        vm->data_ptr = bc_vm_label_target(vm, POP_S())->data_index;
+        DISPATCH();
+    }
+    const BCLineTarget * t = bc_vm_line_target(vm, POP_I());
+    if (how == BC_TARGET_RESTORE) {
+        vm->data_ptr = t->data_index;
+        DISPATCH();
+    }
+    if (how == BC_TARGET_GOSUB) {
+        if (vm->gsp >= VM_MAX_GOSUB)
+            bc_vm_error(vm, "GOSUB stack overflow");
+        vm->gosub_stack[vm->gsp].return_pc = vm->pc;
+        vm->gsp++;
+    }
+    vm->pc = vm->bytecode + t->offset;
     DISPATCH();
 }
 
