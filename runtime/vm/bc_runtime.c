@@ -240,25 +240,59 @@ static volatile int g_run_errored = 0;
  * bc_vm_error_line_ptr. */
 static BCVMState * g_program_vm;
 
+/* Steps p to the next line start (T_NEWLINE) in ProgMemory, or returns NULL
+ * at the end of the program. The walk CountLines makes: line n starts at the
+ * n-th T_NEWLINE, which is also the n-th line of the listing the VM compiled. */
+static unsigned char * bc_next_program_line(unsigned char * p) {
+    while (!(*p == 0xff || (p[0] == 0 && p[1] == 0))) {
+        if (*p == T_NEWLINE) return p;
+        if (*p == T_LINENBR)
+            p += 3;
+        else if (*p == T_LABEL)
+            p += p[1] + 2;
+        else
+            p++;
+    }
+    return NULL;
+}
+
 unsigned char * bc_vm_error_line_ptr(void) {
     if (!g_program_vm || g_program_vm->current_line == 0) return NULL;
     unsigned int want = g_program_vm->current_line, line = 0;
-    unsigned char * p = ProgMemory;
-    /* The walk CountLines makes: line n starts at the n-th T_NEWLINE, which
-     * is also the n-th line of the listing the VM compiled. */
-    while (!(*p == 0xff || (p[0] == 0 && p[1] == 0))) {
-        if (*p == T_NEWLINE) {
-            if (++line == want) return p;
-            p++;
-        } else if (*p == T_LINENBR) {
-            p += 3;
-        } else if (*p == T_LABEL) {
-            p += p[1] + 2;
-        } else {
-            p++;
-        }
-    }
+    for (unsigned char * p = bc_next_program_line(ProgMemory); p; p = bc_next_program_line(p + 1))
+        if (++line == want) return p;
     return NULL;
+}
+
+extern unsigned char * TraceBuff[TRACE_BUFF_SIZE];
+extern int TraceBuffIndex;
+_Static_assert(BC_TRACE_RING == TRACE_BUFF_SIZE, "the VM trace ring mirrors TraceBuff");
+
+void bc_vm_trace_publish(void) {
+    BCVMState * vm = g_program_vm;
+    if (!vm) return;
+    /* Oldest first, as the interpreter fills TraceBuff. */
+    uint16_t lines[BC_TRACE_RING];
+    int n = 0;
+    for (int k = 0; k < BC_TRACE_RING; k++) {
+        uint16_t line = vm->trace_ring[(vm->trace_idx + k) & (BC_TRACE_RING - 1)];
+        if (line) lines[n++] = line;
+    }
+    for (int k = 0; k < TRACE_BUFF_SIZE; k++) TraceBuff[k] = NULL;
+    unsigned int line = 0;
+    for (unsigned char * p = bc_next_program_line(ProgMemory); p; p = bc_next_program_line(p + 1)) {
+        line++;
+        for (int k = 0; k < n; k++)
+            if (lines[k] == line) TraceBuff[k] = p;
+    }
+    TraceBuffIndex = n % TRACE_BUFF_SIZE;
+}
+
+void bc_vm_trace_print(unsigned line) {
+    char buf[16];
+    snprintf(buf, sizeof(buf), "[%u]", line);
+    MMPrintString(buf);
+    uSec(1000);
 }
 
 /* Compiles `source` and runs it on the VM. Returns -1 when the program
@@ -385,10 +419,9 @@ static int bc_run_core(const char * source, const char * source_name, int flags,
     VMRUN_DBGF("VM: compile ok code=%u const=%u slots=%u subs=%u data=%u meta=%u\r\n",
                (unsigned)cs->code_len, (unsigned)cs->const_count, (unsigned)cs->slot_count,
                (unsigned)cs->subfun_count, (unsigned)cs->data_count, (unsigned)cs->local_meta_count);
-    /* bc_debug_enabled defaults to 0 on device (no way to turn it on
-     * from BASIC); host's --dump-vm-disasm flag sets it to 1. */
-    if (bc_debug_enabled)
-        bc_disassemble(cs);
+    /* host's --vm-disasm sets bc_debug_enabled and the hook */
+    if (bc_debug_enabled && bc_debug_disasm_hook)
+        bc_debug_disasm_hook(cs);
     bc_run_diag_note_vm_stage(BC_RUN_VM_COMPILE_OK,
                               (unsigned)bc_alloc_bytes_used_peek(),
                               (unsigned)bc_alloc_bytes_high_water_peek(),
@@ -523,6 +556,13 @@ static int bc_run_core(const char * source, const char * source_name, int flags,
     } else {
         error_in_recovery = 0;
         g_run_errored = 1;
+    }
+    if (g_program_vm && !from_program) {
+        /* FRUN of a file: its lines go with the bridge's copy of it. */
+        for (int k = 0; k < TRACE_BUFF_SIZE; k++) TraceBuff[k] = NULL;
+        TraceBuffIndex = 0;
+    } else {
+        bc_vm_trace_publish();
     }
     g_program_vm = saved_program_vm;
     bc_crash_checkpoint(BC_CK_VM_CLEANUP, "vm_execute returned");

@@ -25,4 +25,10 @@ int bc_compile_mminfo(unsigned char * ep);
  * interpreter would. NULL otherwise. */
 unsigned char * bc_vm_error_line_ptr(void);
 
+/* Hands the lines the VM ran last to the interpreter's TRACE LIST buffer. */
+void bc_vm_trace_publish(void);
+
+/* TRACE ON under the VM: prints the line number as the interpreter does. */
+void bc_vm_trace_print(unsigned line);
+
 #endif

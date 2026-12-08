@@ -13,6 +13,7 @@
 #include "Memory.h"
 #include "bytecode.h"
 #include "bc_alloc.h"
+#include "bc_compile_option.h"
 
 /* Subfun-hash port hooks. rp2350 maintains a funtbl[] hash alongside
  * subfun[] so FindSubFun can resolve bridged SUB / FUNCTION names in
@@ -39,6 +40,7 @@ static int slot_map_initialized = 0;
  * The interpreter's error() reads this to report the BAS line that
  * caused the crash; CurrentLinePtr is otherwise meaningless inside a
  * bridge because ProgMemory points at a single tokenised buffer. */
+extern void cmd_trace(void);
 int bc_bridge_last_vm_line = 0;
 /* First 80 chars of the de-tokenised bridge statement, for error diag. */
 char bc_bridge_last_stmt[80] = {0};
@@ -718,6 +720,7 @@ void bc_bridge_call_cmd(BCVMState * vm, const uint8_t * tok, uint16_t len) {
             cmdtoken = cmd_idx;
             cmdline = buf + 2;
             nextstmt = buf + len;
+            if (commandtbl[cmd_idx].fptr == cmd_trace) bc_vm_trace_publish(); // TRACE LIST reads it
             commandtbl[cmd_idx].fptr();
         } else {
             /* User-defined SUB call — e.g. `MovePoint p, 5, 10` where MovePoint

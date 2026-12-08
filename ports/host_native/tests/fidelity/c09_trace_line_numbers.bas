@@ -1,5 +1,5 @@
 ' GAP: C9 TRACE prints no line numbers under the VM
-' STATUS: open
+' STATUS: fixed
 ' FIX: compiler-update-plan.md Phase 3
 ' Compare mode checks that both engines print the same trace.
 Trace On

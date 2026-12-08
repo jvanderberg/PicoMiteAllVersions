@@ -570,6 +570,8 @@ int main(int argc, char ** argv) {
     int dump_vm_disasm = 0;
     int opt_level = 1;
     const char * immediate_line = NULL;
+    bc_debug_disasm_hook = bc_disassemble;
+    bc_debug_state_hook = bc_dump_vm_state;
     PixelAssert pixel_asserts[MAX_PIXEL_ASSERTS];
     int pixel_assert_count = 0;
     int compare_framebuffer = 0;

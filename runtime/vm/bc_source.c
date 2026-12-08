@@ -8643,9 +8643,10 @@ static void source_emit_line_marker(BCCompiler * cs, int line_no) {
     bc_emit_u16(cs, BC_STMT_NO_NEXT);
 }
 
-/* Can the program set ON ERROR SKIP or IGNORE? It can if it says so, or if
- * it runs EXECUTE (whose text may). Words in strings and comments don't count. */
-static int source_program_can_skip_errors(const char * src) {
+/* Does the program need the OP_LINE_N / OP_STMT markers? It does if it can
+ * set ON ERROR SKIP or IGNORE or turn TRACE on: if it says so, or if it runs
+ * EXECUTE (whose text may). Words in strings and comments don't count. */
+static int source_program_needs_line_markers(const char * src) {
     char prev2[8] = "", prev[8] = "";
     const char * p = src;
     while (*p) {
@@ -8674,7 +8675,7 @@ static int source_program_can_skip_errors(const char * src) {
                 while (*p && *p != '\n') p++;
                 continue;
             }
-            if (strcmp(word, "EXECUTE") == 0) return 1;
+            if (strcmp(word, "EXECUTE") == 0 || strcmp(word, "TRACE") == 0) return 1;
             if (strcmp(prev2, "ON") == 0 && strcmp(prev, "ERROR") == 0 &&
                 (strcmp(word, "SKIP") == 0 || strcmp(word, "IGNORE") == 0))
                 return 1;
@@ -10621,7 +10622,7 @@ static int bc_compile_source_body(BCCompiler * cs, const char * source, const ch
      * pass reaches either the TYPE block or the SUB body. */
     source_prescan_types(cs, source);
     source_predeclare_subfuns(cs, source);
-    cs->stmt_markers = (uint8_t)source_program_can_skip_errors(source);
+    cs->stmt_markers = (uint8_t)source_program_needs_line_markers(source);
     fe.uses_struct_file_io = source_program_uses_struct_file_io(source);
     fe.uses_struct_extract_insert = source_program_uses_struct_extract_insert(source);
     if (cs->has_error) {

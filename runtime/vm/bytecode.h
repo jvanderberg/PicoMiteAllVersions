@@ -855,6 +855,7 @@ typedef union {
  * VM call stack frame
  */
 #define BC_NO_STMT_LINK 0xFFFFFFFFu
+#define BC_TRACE_RING 128 /* TRACE_BUFF_SIZE; a power of two */
 #define BC_STMT_NO_NEXT 0xFFFFu
 
 typedef struct {
@@ -1003,6 +1004,11 @@ typedef struct {
     uint16_t current_line;
     uint8_t * stmt_next; /* where the next statement starts (ON ERROR SKIP) */
 
+    /* The last lines run, for TRACE LIST: ring[(idx - 1) & mask] is the newest,
+     * 0 an unused entry. bc_vm_trace_publish() hands them to the interpreter. */
+    uint16_t trace_ring[BC_TRACE_RING];
+    uint8_t trace_idx;
+
     /* String temp storage (inline — small, fixed) */
     uint8_t str_temp[4][STRINGSIZE];
     int str_temp_idx;
@@ -1085,8 +1091,11 @@ void bc_patch_i16(BCCompiler * cs, uint32_t addr, int16_t v);
 void bc_patch_u32(BCCompiler * cs, uint32_t addr, uint32_t v);
 
 /* Debug / diagnostic tools */
-extern int bc_debug_enabled; /* set to 1 to dump stats+disassembly on VM run */
-extern int bc_opt_level;     /* host/device frontend optimization level (default 1) */
+extern int bc_debug_enabled; /* set to 1 to dump the disassembly on VM run */
+/* Host debugging aids (bc_disasm.c); NULL where the port doesn't link them. */
+extern void (*bc_debug_disasm_hook)(BCCompiler * cs);
+extern void (*bc_debug_state_hook)(BCVMState * vm);
+extern int bc_opt_level; /* host/device frontend optimization level (default 1) */
 void bc_disassemble(BCCompiler * cs);
 
 /* Native FASTGFX helpers implemented by the platform runtime. */

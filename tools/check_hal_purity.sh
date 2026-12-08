@@ -307,6 +307,7 @@ INFO_FILES=(
   runtime/vm/bc_bridge.c
   runtime/vm/bc_compiler_core.c
   runtime/vm/bc_debug.c
+  runtime/vm/bc_disasm.c
   runtime/vm/vm_sys_graphics.c
   runtime/vm/vm_sys_file.c
   runtime/vm/vm_sys_pin.c

@@ -37,6 +37,7 @@
 extern jmp_buf ErrNext;
 extern int OptionErrorSkip;
 extern int ExecDepth, ErrorSkipDepth;
+extern int TraceOn;
 
 /* Zero-length MMBasic string for uninitialized string variables */
 static uint8_t vm_empty_string[1] = {0};
@@ -386,6 +387,8 @@ void bc_vm_init(BCVMState * vm, BCCompiler * cs) {
     vm->compiler = cs;
     vm->pc = vm->bytecode;
     vm->stmt_next = NULL;
+    memset(vm->trace_ring, 0, sizeof(vm->trace_ring));
+    vm->trace_idx = 0;
     vm->sp = -1;
     vm->csp = 0;
     vm->gsp = 0;
@@ -428,19 +431,10 @@ void bc_vm_error(BCVMState * vm, const char * msg, ...) {
     vsnprintf(buf, sizeof(buf), msg, ap);
     va_end(ap);
 
-    /* Running the program in ProgMemory: error() reports the line the
-     * way the interpreter does. */
-    if (bc_vm_error_line_ptr()) error("$", buf);
-
-    /* Under ON ERROR SKIP/IGNORE the error is not shown: MM.ErrMsg$ holds the
-     * message alone, as the interpreter's does. */
-    if (OptionErrorSkip) error("$", buf);
-    bc_dump_vm_state(vm);
-
-    /* Format with line number and call MMBasic's error() which longjmps */
-    char errbuf[320];
-    snprintf(errbuf, sizeof(errbuf), "[VM line %d] %s", (int)vm->current_line, buf);
-    error("$", errbuf);
+    /* error() reports the program line the way the interpreter does. A
+     * line run at the prompt has none: the host may dump the VM state. */
+    if (!OptionErrorSkip && !bc_vm_error_line_ptr() && bc_debug_state_hook) bc_debug_state_hook(vm);
+    error("$", buf);
 }
 
 /* READ of a string into a number: the interpreter reports it on the DATA line. */
@@ -5405,13 +5399,18 @@ fast_loop_done:
 op_line: {
     uint16_t lineno = READ_U16();
     vm->current_line = lineno;
+    vm->trace_ring[vm->trace_idx++ & (BC_TRACE_RING - 1)] = lineno;
     DISPATCH();
 }
 
 op_line_n: {
+    /* Only a program with OP_LINE_N markers can turn TRACE on: TRACE and
+     * EXECUTE both select them. */
     uint16_t lineno = READ_U16();
     uint16_t next = READ_U16();
     vm->current_line = lineno;
+    vm->trace_ring[vm->trace_idx++ & (BC_TRACE_RING - 1)] = lineno;
+    if (TraceOn) bc_vm_trace_print(lineno);
     vm->stmt_next = next == BC_STMT_NO_NEXT ? NULL : vm->pc + next;
     BC_COUNT_SKIP_STATEMENT();
     DISPATCH();
