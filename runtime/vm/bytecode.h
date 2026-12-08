@@ -72,13 +72,16 @@ typedef enum {
      * kinds:8 gives each operand's type: bits 0-1 the left, bits 2-3 the
      * right; BC_KIND_INT, BC_KIND_FLT, or BC_KIND_TAG for the stack slot's
      * own type.  An operation on two integers gives an integer. */
-    OP_POW_N = 0x1E,     /* kinds:8 */
-    OP_ARITH_N = 0x1F,   /* op:8 ('+', '-', '*'), kinds:8 */
-    OP_CMP_N = 0x2F,     /* rel:8 ('=', 'n', '<', '>', 'l', 'g'), kinds:8 */
-    OP_NEG_N = 0x31,     /* negate TOS of either type */
-    OP_TO_I = 0x32,      /* TOS of either type -> integer */
-    OP_TO_F = 0x33,      /* TOS of either type -> float */
-    OP_PRINT_NUM = 0x34, /* flags:8 — print TOS as its run-time type */
+    OP_POW_N = 0x1E,         /* kinds:8 */
+    OP_ARITH_N = 0x1F,       /* op:8 ('+', '-', '*'), kinds:8 */
+    OP_CMP_N = 0x2F,         /* rel:8 ('=', 'n', '<', '>', 'l', 'g'), kinds:8 */
+    OP_NEG_N = 0x31,         /* negate TOS of either type */
+    OP_TO_I = 0x32,          /* TOS of either type -> integer */
+    OP_TO_F = 0x33,          /* TOS of either type -> float */
+    OP_PRINT_NUM = 0x34,     /* flags:8 — print TOS as its run-time type */
+    OP_LOCAL_LENGTH = 0x35,  /* offset:16 — pop n, LENGTH n for that string local */
+    OP_GLOBAL_LENGTH = 0x36, /* slot:16 — pop n, LENGTH n for that string global */
+    OP_ARR_INIT = 0x37,      /* flags:8 slot:16 k:16 — pop a value into element k (BC_ARR_INIT_*) */
 
     /* String Operations */
     OP_ADD_S = 0x30, /* concatenate (pop 2, push 1) */
@@ -721,22 +724,24 @@ typedef struct {
 typedef struct {
     char name[MAXVARLEN + 1];
     uint8_t type;
-    uint8_t is_array;
+    uint8_t is_array : 1;
+    uint8_t is_static : 1; /* names the global SUBNAME.VAR slot (bc_static_slot_name) */
 } BCLocalMeta;
 
 /*
  * Local variable record (used during compilation)
  *
- * is_static/static_slot are compile-only: a STATIC variable is a name in local
- * scope that actually resolves to a persistent global slot. bc_commit_locals
- * copies only the BCLocalMeta prefix to the runtime, so these stay compile-side.
+ * A STATIC variable is a name in local scope that resolves to a persistent
+ * global slot. bc_commit_locals copies only the BCLocalMeta prefix to the
+ * runtime, so static_slot stays compile-side; the runtime finds the slot by
+ * its name.
  */
 typedef struct {
     char name[MAXVARLEN + 1];
     uint8_t type;
-    uint8_t is_array;
-    uint8_t is_static;    /* 1 if this name aliases a persistent global slot */
-    uint16_t static_slot; /* the global slot to use when is_static */
+    uint8_t is_array : 1;
+    uint8_t is_static : 1; /* 1 if this name aliases a persistent global slot */
+    uint16_t static_slot;  /* the global slot to use when is_static */
 } BCLocalVar;
 
 /*
@@ -846,6 +851,10 @@ typedef union {
 #define BC_KIND_FLT 1
 #define BC_KIND_TAG 2
 
+/* OP_ARR_INIT flags: slot is a local offset; END checks k is the array's size */
+#define BC_ARR_INIT_LOCAL 0x01
+#define BC_ARR_INIT_END 0x02
+
 #define BC_TRACE_RING 128 /* TRACE_BUFF_SIZE; a power of two */
 #define BC_STMT_NO_NEXT 0xFFFFu
 
@@ -945,8 +954,9 @@ typedef struct {
 
     /* Global variable storage (allocated: BC_MAX_SLOTS entries) */
     BCValue * globals;
-    uint8_t * global_types; /* tracks what's stored */
-    uint8_t * global_valid; /* slot has runtime state to sync */
+    uint8_t * global_types;   /* tracks what's stored */
+    uint8_t * global_valid;   /* slot has runtime state to sync */
+    uint8_t * global_str_max; /* a string's LENGTH; 0 = MAXSTRLEN */
 
     /* Array storage for globals (allocated: BC_MAX_SLOTS entries) */
     BCArray * arrays; /* parallel to globals[], used if is_array */
@@ -978,6 +988,9 @@ typedef struct {
      * (or a harmless scratch cell for array elements). */
     BCValue * local_ref_val[VM_MAX_LOCALS];
     uint8_t * local_ref_typ[VM_MAX_LOCALS];
+    /* A string local's LENGTH (0 = MAXSTRLEN); a by-reference parameter
+     * takes its argument's. For a sized string array, the element length. */
+    uint8_t local_str_max[VM_MAX_LOCALS];
 
     /* FOR loop stack (inline — small, fixed) */
     BCForEntry for_stack[VM_MAX_FOR];
@@ -1056,6 +1069,7 @@ unsigned char * bc_bridge_get_prog_buf(void);
 
 /* Helpers */
 uint16_t bc_find_slot(BCCompiler * cs, const char * name, int name_len);
+int bc_static_slot_name(const char * sub, const char * var, char * out);
 uint16_t bc_add_slot(BCCompiler * cs, const char * name, int name_len, uint8_t type, int is_array);
 int bc_find_subfun(BCCompiler * cs, const char * name, int name_len);
 uint16_t bc_add_constant_string(BCCompiler * cs, const uint8_t * data, int len);

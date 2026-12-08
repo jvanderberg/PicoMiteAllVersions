@@ -3084,9 +3084,13 @@ search_again:
             CurrentLinePtr = lineptr;
             if (vtype[vidx] & T_STR) {
                 char *p1, *p2;
+                /* the item is built here and checked against the variable's
+                 * LENGTH before it is copied in, so a long one cannot run
+                 * past the variable's buffer (a DATA item is at most a line) */
+                char item[STRINGSIZE + 1];
                 if (*argv[NextData] == '"') { // if quoted string
                     int toggle = 0;
-                    for (len = 0, p1 = vtbl[vidx], p2 = (char *)argv[NextData] + 1; *p2 && *p2 != '"'; len++) {
+                    for (len = 0, p1 = item, p2 = (char *)argv[NextData] + 1; *p2 && *p2 != '"'; len++) {
                         if (*p2 == '\\' && p2[1] != '"' && OptionEscape) toggle ^= 1;
                         if (toggle) {
                             if (*p2 == '\\' && isdigit((unsigned char)p2[1]) && isdigit((unsigned char)p2[2]) && isdigit((unsigned char)p2[3])) {
@@ -3146,7 +3150,7 @@ search_again:
                                     if (isxdigit((unsigned char)*p2) && isxdigit((unsigned char)p2[1])) {
                                         i = 0;
                                         i = (i << 4) | ((mytoupper(*p2) >= 'A') ? mytoupper(*p2) - 'A' + 10 : *p2 - '0');
-                                        p++;
+                                        p2++;
                                         i = (i << 4) | ((mytoupper(*p2) >= 'A') ? mytoupper(*p2) - 'A' + 10 : *p2 - '0');
                                         if (i == 0) error("Null character \\&00 in escape sequence - use CHR$(0)", "$");
                                         p2++;
@@ -3163,14 +3167,14 @@ search_again:
                             *p1++ = *p2++;
                     }
                 } else { // else if not quoted
-                    for (len = 0, p1 = vtbl[vidx], p2 = (char *)argv[NextData]; *p2 && *p2 != '\''; len++, p1++, p2++) {
+                    for (len = 0, p1 = item, p2 = (char *)argv[NextData]; *p2 && *p2 != '\''; len++, p1++, p2++) {
                         if (*p2 < 0x20 || *p2 >= 0x7f) error("Invalid character");
                         *p1 = *p2; // copy up to the comma
                     }
                 }
                 if (len > vsize[vidx]) error("String too long");
-                *p1 = 0;                           // terminate the string
-                CtoM((unsigned char *)vtbl[vidx]); // convert to a MMBasic string
+                *vtbl[vidx] = (char)len; // as a MMBasic string
+                memcpy(vtbl[vidx] + 1, item, len);
             } else if (vtype[vidx] & T_INT)
                 *((int64_t *)vtbl[vidx]) = getinteger(argv[NextData]); // much easier if integer variable
             else
@@ -3588,6 +3592,7 @@ void MIPS16 cmd_dim(void) {
 
             // if it is a STATIC var create a local var pointing to the global var
             if (StaticVar) {
+                *chPosit = 0;                                              // the local takes the name and any LENGTH, not the initialiser
                 tv = findvar(argv[i], typeSave | V_LOCAL | V_NOFIND_NULL); // check if the local variable exists
                 if (tv != NULL) error("$ already declared", argv[i]);
                 tv = findvar(argv[i], typeSave | V_LOCAL | V_FIND | V_DIM_VAR); // create the variable

@@ -188,10 +188,10 @@ static void sync_vm_to_mmbasic(BCVMState * vm) {
         } else if (slot->type == T_NBR) {
             if (!slot->is_const) v->val.f = vm->globals[i].f;
         } else if (slot->type == T_STR) {
-            if (vm->globals[i].s) {
-                v->val.s = GetTempMemory(STRINGSIZE);
-                Mstrcpy(v->val.s, vm->globals[i].s);
-            }
+            if (vm->global_str_max && vm->global_str_max[i]) v->size = vm->global_str_max[i];
+            /* into the variable's own buffer, which stays valid after the
+             * bridged statement's temporary memory is cleared */
+            if (vm->globals[i].s && v->val.s) Mstrcpy(v->val.s, vm->globals[i].s);
         }
     }
 
@@ -260,6 +260,7 @@ static void sync_vm_to_mmbasic(BCVMState * vm) {
             v->val.fa = (MMFLOAT *)arr->data;
         } else if (slot->type == T_STR) {
             v->val.s = (unsigned char *)arr->data;
+            v->size = (unsigned char)(bc_array_str_stride(arr) - 1);
         }
     }
 
@@ -292,6 +293,8 @@ static void sync_mmbasic_to_vm(BCVMState * vm) {
             vm->globals[i].f = v->val.f;
             if (vm->global_valid) vm->global_valid[i] = 1;
         } else if (slot->type == T_STR) {
+            /* DIM s$ LENGTH n runs here, so the VM takes the length from it */
+            if (vm->global_str_max) vm->global_str_max[i] = (v->size < MAXSTRLEN) ? (uint8_t)v->size : 0;
             if (v->val.s) {
                 if (!vm->globals[i].s) {
                     vm->globals[i].s = BC_ALLOC(STRINGSIZE);
@@ -481,6 +484,30 @@ static BCValue * bridge_local_cell(BCVMState * vm, int slot, uint8_t ** type_out
     return &vm->locals[slot];
 }
 
+/* The interpreter's variable for a STATIC's SUBNAME.VAR global slot, created
+ * when the VM has not given it a value yet; -1 for an array not yet
+ * dimensioned. */
+static int bridge_static_global(BCVMState * vm, BCSubFun * sf, BCLocalMeta * meta) {
+    BCCompiler * cs = vm->compiler;
+    char sname[MAXVARLEN + 1];
+    int slen = bc_static_slot_name(sf->name, meta->name, sname);
+    uint16_t g = bc_find_slot(cs, sname, slen);
+    if (g == 0xFFFF) return -1;
+    BCSlot * slot = &cs->slots[g];
+    int nlen = slot_name_len_checked(slot->name, 0);
+    if (nlen < 0) return -1;
+    unsigned char namebuf[MAXVARLEN + 4];
+    memcpy(namebuf, slot->name, nlen);
+    namebuf[nlen] = 0;
+    if (slot->is_array) {
+        if (!vm->arrays[g].data) return -1;
+        return sync_resolve_array_slot(g, slot, namebuf, nlen);
+    }
+    int vi = sync_resolve_scalar_slot(g, slot, namebuf);
+    if (slot->type == T_STR && vm->global_str_max[g]) g_vartbl[vi].size = vm->global_str_max[g];
+    return vi;
+}
+
 /*
  * Sync VM locals -> MMBasic local variables (pre-bridge-call).
  * Returns the local scope level (for ClearVars cleanup).
@@ -516,6 +543,31 @@ static int sync_vm_locals_to_mmbasic(BCVMState * vm, int * local_map) {
             action |= V_FUNCT;
         }
 
+        if (meta->is_static) {
+            /* a pointer to the SUBNAME.VAR global, as the interpreter's
+             * STATIC binds it */
+            int gi = bridge_static_global(vm, sf, meta);
+            if (gi < 0) continue;
+            if (meta->is_array) {
+                namebuf[nlen] = '(';
+                namebuf[nlen + 1] = ')';
+                namebuf[nlen + 2] = 0;
+            }
+            findvar(namebuf, action);
+            struct s_vartbl * v = &g_vartbl[g_VarIndex];
+            struct s_vartbl * gv = &g_vartbl[gi];
+            if (meta->is_array || meta->type == T_STR) {
+                if (!meta->is_array) FreeMemorySafe((void **)&v->val.s);
+                v->val.s = gv->val.s;
+            } else {
+                v->val.ia = &gv->val.i;
+            }
+            v->type = gv->type | T_PTR;
+            v->size = gv->size;
+            for (int d = 0; d < MAXDIM; d++) v->dims[d] = gv->dims[d];
+            continue;
+        }
+
         if (meta->is_array) {
             BCArray * arr = &vm->local_arrays[slot];
             namebuf[nlen] = '(';
@@ -523,6 +575,7 @@ static int sync_vm_locals_to_mmbasic(BCVMState * vm, int * local_map) {
             namebuf[nlen + 2] = 0;
             findvar(namebuf, action);
             local_map[slot] = g_VarIndex;
+            if (meta->type == T_STR && vm->local_str_max[slot]) g_vartbl[g_VarIndex].size = vm->local_str_max[slot];
 
             if (arr->data) {
                 struct s_vartbl * v = &g_vartbl[g_VarIndex];
@@ -535,6 +588,10 @@ static int sync_vm_locals_to_mmbasic(BCVMState * vm, int * local_map) {
                     v->val.fa = (MMFLOAT *)arr->data;
                 else if (meta->type == T_STR)
                     v->val.s = (unsigned char *)arr->data;
+                /* the VM frame owns the data: a pointer variable, as the
+                 * interpreter binds an array argument, so clearing the
+                 * bridge locals leaves it alone */
+                v->type |= T_PTR;
             }
             continue;
         }
@@ -542,6 +599,7 @@ static int sync_vm_locals_to_mmbasic(BCVMState * vm, int * local_map) {
         findvar(namebuf, action);
         local_map[slot] = g_VarIndex;
         struct s_vartbl * v = &g_vartbl[g_VarIndex];
+        if (meta->type == T_STR && vm->local_str_max[slot]) v->size = vm->local_str_max[slot];
         BCValue * cell = bridge_local_cell(vm, slot, NULL);
         if (vm->local_ref_val[slot]) {
             /* A by-reference parameter becomes a pointer variable, as the
@@ -581,8 +639,9 @@ static int sync_vm_locals_to_mmbasic(BCVMState * vm, int * local_map) {
             v->val.i = cell->i;
         } else if (meta->type == T_NBR) {
             v->val.f = cell->f;
-        } else if (meta->type == T_STR && cell->s) {
-            v->val.s = GetTempMemory(STRINGSIZE);
+        } else if (meta->type == T_STR && cell->s && v->val.s) {
+            /* into the variable's own buffer, which clearing the bridge
+             * locals frees */
             Mstrcpy(v->val.s, cell->s);
         }
     }

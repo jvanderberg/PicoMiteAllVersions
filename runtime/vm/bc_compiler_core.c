@@ -364,6 +364,13 @@ uint16_t bc_add_slot(BCCompiler * cs, const char * name, int name_len, uint8_t t
     return idx;
 }
 
+/* The global slot behind a STATIC: the interpreter's SUBNAME.VAR name, keeping
+ * the type suffix when it fits. out holds MAXVARLEN + 1; returns the length. */
+int bc_static_slot_name(const char * sub, const char * var, char * out) {
+    int n = snprintf(out, MAXVARLEN + 1, "%s.%s", sub, var);
+    return n > MAXVARLEN ? MAXVARLEN : n;
+}
+
 /* ------------------------------------------------------------------ */
 /*  Local variable management (per SUB/FUNCTION scope)                */
 /* ------------------------------------------------------------------ */

@@ -4277,6 +4277,61 @@ static int source_peek_dim_arg_is_string_array(const char * p, uint8_t forced_ty
     return forced_type == T_STR;
 }
 
+static void source_emit_arr_init(BCCompiler * cs, uint8_t flags, uint16_t slot, int k) {
+    bc_emit_byte(cs, OP_ARR_INIT);
+    bc_emit_byte(cs, flags);
+    bc_emit_u16(cs, slot);
+    bc_emit_u16(cs, (uint16_t)k);
+}
+
+/* An array's initialiser in DIM, LOCAL or STATIC, *pp at the '='. As in the
+ * interpreter, `= (v0, v1, ...)` fills every element in storage order and
+ * must give exactly one value each; `= v` sets the first element only.
+ * Returns 0 after a compile error. */
+static int source_compile_array_init(BCSourceFrontend * fe, BCCompiler * cs, const char ** pp,
+                                     uint16_t slot, int is_local, uint8_t vtype) {
+    const char * p = *pp;
+    uint8_t flags = is_local ? BC_ARR_INIT_LOCAL : 0;
+    p++;
+    source_skip_space(&p);
+    int list = (*p == '(');
+    if (list) p++;
+    int k = 0;
+    while (!cs->has_error) {
+        uint8_t etype = source_parse_expression(fe, cs, &p);
+        if ((vtype & T_STR) && !(etype & T_STR)) {
+            bc_set_error(cs, "Type mismatch in DIM initializer (expected string)");
+            *pp = p;
+            return 0;
+        }
+        if (!(vtype & T_STR) && (etype & T_STR)) {
+            bc_set_error(cs, "Type mismatch in DIM initializer (expected numeric)");
+            *pp = p;
+            return 0;
+        }
+        if (vtype == T_INT)
+            source_emit_int_conversion(cs, etype);
+        else if (vtype == T_NBR)
+            source_emit_float_conversion(cs, etype);
+        source_emit_arr_init(cs, flags, slot, k++);
+        if (!list) break;
+        source_skip_space(&p);
+        if (*p != ',') break;
+        p++;
+    }
+    if (list) {
+        if (*p != ')') {
+            bc_set_error(cs, "Number of initialising values");
+            *pp = p;
+            return 0;
+        }
+        p++;
+        source_emit_arr_init(cs, flags | BC_ARR_INIT_END, slot, k);
+    }
+    *pp = p;
+    return !cs->has_error;
+}
+
 static void source_compile_dim(BCSourceFrontend * fe, BCCompiler * cs, const char ** pp) {
     const char * p = *pp;
     uint8_t forced_type = 0;
@@ -4495,59 +4550,10 @@ static void source_compile_dim(BCSourceFrontend * fe, BCCompiler * cs, const cha
             bc_emit_u16(cs, slot);
             bc_emit_byte(cs, (uint8_t)ndim);
 
-            /* Optional literal-list initializer: `Dim arr(n) = (v0, v1, ...)`.
-             * Sugar for `arr(0)=v0 : arr(1)=v1 : ...`.  1D only — multi-dim
-             * linearisation order isn't worth committing to without a test. */
             source_skip_space(&p);
-            if (*p == '=') {
-                p++;
-                source_skip_space(&p);
-                if (*p != '(') {
-                    bc_set_error(cs, "Expected '(' after '=' in DIM initializer");
-                    *pp = p;
-                    return;
-                }
-                if (ndim != 1) {
-                    bc_set_error(cs, "Array literal initializer requires 1D array");
-                    *pp = p;
-                    return;
-                }
-                p++;
-                int idx = 0;
-                while (!cs->has_error) {
-                    source_skip_space(&p);
-                    if (*p == ')') {
-                        p++;
-                        break;
-                    }
-                    if (idx > 0) {
-                        if (*p != ',') {
-                            bc_set_error(cs, "Expected ',' or ')' in DIM initializer");
-                            *pp = p;
-                            return;
-                        }
-                        p++;
-                    }
-                    bc_emit_byte(cs, OP_PUSH_INT);
-                    bc_emit_i64(cs, (int64_t)idx);
-                    uint8_t etype = source_parse_expression(fe, cs, &p);
-                    if ((vtype & T_STR) && !(etype & T_STR)) {
-                        bc_set_error(cs, "Type mismatch in DIM initializer (expected string)");
-                        *pp = p;
-                        return;
-                    }
-                    if (!(vtype & T_STR) && (etype & T_STR)) {
-                        bc_set_error(cs, "Type mismatch in DIM initializer (expected numeric)");
-                        *pp = p;
-                        return;
-                    }
-                    if (vtype == T_INT)
-                        source_emit_int_conversion(cs, etype);
-                    else if (vtype == T_NBR)
-                        source_emit_float_conversion(cs, etype);
-                    source_emit_store_array(cs, slot, vtype, 0, 1);
-                    idx++;
-                }
+            if (*p == '=' && !source_compile_array_init(fe, cs, &p, slot, 0, vtype)) {
+                *pp = p;
+                return;
             }
         } else {
             uint8_t as_type = source_parse_as_type_clause(&p);
@@ -4582,7 +4588,7 @@ static void source_compile_dim(BCSourceFrontend * fe, BCCompiler * cs, const cha
     *pp = p;
 }
 
-static void source_compile_data(BCCompiler * cs, const char ** pp) {
+static void source_compile_data(BCSourceFrontend * fe, BCCompiler * cs, const char ** pp) {
     const char * p = *pp;
 
     while (!cs->has_error) {
@@ -4599,7 +4605,15 @@ static void source_compile_data(BCCompiler * cs, const char ** pp) {
             p++;
             const char * start = p;
             while (*p && *p != '"') p++;
-            uint16_t cidx = bc_add_constant_string(cs, (const uint8_t *)start, (int)(p - start));
+            uint16_t cidx;
+            if (fe->escape_active) { /* as cmd_read decodes a quoted item */
+                char buf[STRINGSIZE + 1];
+                int n = source_decode_escapes(cs, start, p, buf, sizeof(buf));
+                if (cs->has_error) break;
+                cidx = bc_add_constant_string(cs, (const uint8_t *)buf, n);
+            } else {
+                cidx = bc_add_constant_string(cs, (const uint8_t *)start, (int)(p - start));
+            }
             if (*p == '"') p++;
             item->value.i = cidx;
             item->type = T_STR;
@@ -4702,9 +4716,27 @@ static void source_compile_inc(BCSourceFrontend * fe, BCCompiler * cs, const cha
     }
     if (vtype == 0) vtype = source_default_var_type(cs, name, name_len);
     if (vtype == T_STR) {
-        bc_set_error(cs, "Unsupported source command: INC string");
-        *pp = p;
-        return;
+        /* INC s$, t$ appends; without the string to append the interpreter
+         * raises its error when the statement runs */
+        const char * q = p;
+        int depth = 0, in_str = 0;
+        while (*q && (in_str || depth || (*q != ',' && *q != ':' && *q != '\''))) {
+            if (*q == '"') in_str = !in_str;
+            if (!in_str && *q == '(') depth++;
+            if (!in_str && *q == ')') depth--;
+            q++;
+        }
+        if (*q != ',') {
+            char tmp[STRINGSIZE];
+            size_t len = (size_t)(q - *pp);
+            if (len > STRINGSIZE - 5) len = STRINGSIZE - 5;
+            memcpy(tmp, "INC ", 4);
+            memcpy(tmp + 4, *pp, len);
+            tmp[4 + len] = 0;
+            source_emit_bridge_for_stmt(cs, tmp);
+            *pp = q;
+            return;
+        }
     }
 
     int is_local = 0;
@@ -5142,6 +5174,18 @@ static int source_compile_call_args(BCSourceFrontend * fe, BCCompiler * cs, cons
     return nargs;
 }
 
+/* An optional `LENGTH n` in a LOCAL: emits n as an integer, returns 1 if found. */
+static int source_compile_local_length(BCSourceFrontend * fe, BCCompiler * cs, const char ** pp) {
+    const char * q = *pp;
+    source_skip_space(&q);
+    if (!source_keyword(&q, "LENGTH")) return 0;
+    /* below comparisons, so `LENGTH 2 = "xy"` leaves the initialiser */
+    uint8_t type = source_parse_shift_expr(fe, cs, &q);
+    source_emit_int_conversion(cs, type);
+    *pp = q;
+    return 1;
+}
+
 static void source_compile_local(BCSourceFrontend * fe, BCCompiler * cs, const char ** pp) {
     const char * p = *pp;
     if (cs->current_subfun < 0) {
@@ -5204,10 +5248,24 @@ static void source_compile_local(BCSourceFrontend * fe, BCCompiler * cs, const c
             }
         }
 
+        /* LENGTH n, before or after the AS clause: the length is pushed
+         * above any dimensions and OP_LOCAL_LENGTH takes it before the
+         * array is allocated. */
+        int has_length = source_compile_local_length(fe, cs, &p);
         uint8_t as_type = source_parse_as_type_clause(&p);
+        if (!has_length) has_length = source_compile_local_length(fe, cs, &p);
         if (as_type != 0) vtype = as_type;
         if (vtype == 0) vtype = forced_type ? forced_type : T_NBR;
+        if (has_length && vtype != T_STR) {
+            bc_set_error(cs, "Unexpected text: LENGTH");
+            *pp = p;
+            return;
+        }
         int local_idx = bc_add_local(cs, name, name_len, vtype, is_array);
+        if (has_length && local_idx >= 0) {
+            bc_emit_byte(cs, OP_LOCAL_LENGTH);
+            bc_emit_u16(cs, (uint16_t)local_idx);
+        }
 
         if (is_array && arr_ndim > 0 && local_idx >= 0) {
             uint8_t dim_op = (vtype == T_INT)   ? OP_DIM_LOCAL_ARR_I
@@ -5221,10 +5279,14 @@ static void source_compile_local(BCSourceFrontend * fe, BCCompiler * cs, const c
         /* Optional `= expr` initialiser. The interpreter accepts
          * `LOCAL INTEGER x = 5` so the VM compiler must too. Mirrors
          * source_compile_dim's `=` handling but stores into the local
-         * slot just allocated, not a global. Arrays don't take an
-         * initialiser here (matches DIM). */
+         * slot just allocated, not a global. */
         source_skip_space(&p);
-        if (!is_array && local_idx >= 0 && *p == '=') {
+        if (is_array && arr_ndim > 0 && local_idx >= 0 && *p == '=') {
+            if (!source_compile_array_init(fe, cs, &p, (uint16_t)local_idx, 1, vtype)) {
+                *pp = p;
+                return;
+            }
+        } else if (!is_array && local_idx >= 0 && *p == '=') {
             p++;
             uint8_t etype = source_parse_expression(fe, cs, &p);
             if ((vtype & T_STR) && !(etype & T_STR)) {
@@ -5248,10 +5310,37 @@ static void source_compile_local(BCSourceFrontend * fe, BCCompiler * cs, const c
     *pp = p;
 }
 
+/* Does a STATIC item, from just after its name, carry a LENGTH or an
+ * initialiser before the comma that ends it? */
+static int source_static_item_has_setup(const char * p) {
+    int depth = 0, in_str = 0;
+    for (; *p && *p != '\n'; p++) {
+        if (*p == '"') {
+            in_str = !in_str;
+            continue;
+        }
+        if (in_str) continue;
+        if (*p == '\'') return 0;
+        if (*p == '(') {
+            depth++;
+        } else if (*p == ')') {
+            depth--;
+        } else if (depth == 0) {
+            if (*p == ',' || *p == ':') return 0;
+            if (*p == '=') return 1;
+            if (strncasecmp(p, "LENGTH", 6) == 0 && !isnamechar((unsigned char)p[-1]) &&
+                !isnamechar((unsigned char)p[6]))
+                return 1;
+        }
+    }
+    return 0;
+}
+
 /* STATIC declares function-scoped variables that persist across calls. Each is
- * backed by a hidden global slot (which survives the call frame) aliased to the
- * plain name for the rest of the function; any initialiser runs only on the
- * first call, guarded by a hidden flag. */
+ * a global slot named SUBNAME.VAR, as the interpreter names it, aliased to the
+ * plain name for the rest of the function. As in the interpreter, an array's
+ * dimensions, a LENGTH and an initialiser are evaluated on the first call only,
+ * guarded by a hidden flag. */
 static void source_compile_static(BCSourceFrontend * fe, BCCompiler * cs, const char ** pp) {
     const char * p = *pp;
     if (cs->current_subfun < 0) {
@@ -5291,35 +5380,87 @@ static void source_compile_static(BCSourceFrontend * fe, BCCompiler * cs, const 
             return;
         }
 
-        int is_array = 0;
         source_skip_space(&p);
-        if (*p == '(') {
-            is_array = 1;
+        int is_array = (*p == '(');
+        uint16_t guard = 0xFFFF;
+        uint32_t skip = 0;
+        if (is_array || source_static_item_has_setup(p)) {
+            guard = source_alloc_hidden_slot(cs, T_INT);
+            bc_emit_load_var(cs, guard, T_INT, 0);
+            skip = source_emit_jmp_placeholder(cs, OP_JNZ);
         }
 
+        int ndim = 0;
+        if (is_array) {
+            p++;
+            source_skip_space(&p);
+            if (*p == ')') {
+                bc_set_error(cs, "Array dimensions");
+                *pp = p;
+                return;
+            }
+            while (!cs->has_error) {
+                uint8_t dtype = source_parse_expression(fe, cs, &p);
+                source_emit_int_conversion(cs, dtype);
+                ndim++;
+                source_skip_space(&p);
+                if (*p != ',') break;
+                p++;
+            }
+            if (*p != ')') {
+                bc_set_error(cs, "Expected ')' in STATIC");
+                *pp = p;
+                return;
+            }
+            p++;
+        }
+
+        /* LENGTH n, before or after the AS clause, as in LOCAL */
+        int has_length = source_compile_local_length(fe, cs, &p);
         uint8_t as_type = source_parse_as_type_clause(&p);
+        if (!has_length) has_length = source_compile_local_length(fe, cs, &p);
         if (as_type != 0) vtype = as_type;
         if (vtype == 0) vtype = forced_type ? forced_type : T_NBR;
-
-        if (is_array) {
-            bc_set_error(cs, "STATIC arrays not supported in FRUN");
+        if (has_length && vtype != T_STR) {
+            bc_set_error(cs, "Unexpected text: LENGTH");
             *pp = p;
             return;
         }
 
-        uint16_t gslot = source_alloc_hidden_slot(cs, vtype);
-        int loc = bc_add_local(cs, name, name_len, vtype, 0);
+        char sname[MAXVARLEN + 1];
+        int slen = bc_static_slot_name(cs->subfuns[cs->current_subfun].name, name, sname);
+        uint16_t gslot = source_resolve_global(cs, sname, slen, vtype, 1);
+        if (gslot == 0xFFFF) {
+            *pp = p;
+            return;
+        }
+        if (is_array) cs->slots[gslot].is_array = 1;
+        if (has_length) {
+            bc_emit_byte(cs, OP_GLOBAL_LENGTH);
+            bc_emit_u16(cs, gslot);
+        }
+        if (is_array) {
+            uint8_t dim_op = (vtype == T_INT) ? OP_DIM_ARR_I : (vtype == T_STR) ? OP_DIM_ARR_S
+                                                                                : OP_DIM_ARR_F;
+            bc_emit_byte(cs, dim_op);
+            bc_emit_u16(cs, gslot);
+            bc_emit_byte(cs, (uint8_t)ndim);
+        }
+
+        int loc = bc_add_local(cs, name, name_len, vtype, is_array);
         if (loc >= 0) {
             cs->locals[loc].is_static = 1;
             cs->locals[loc].static_slot = gslot;
         }
 
         source_skip_space(&p);
-        if (*p == '=') {
+        if (*p == '=' && is_array) {
+            if (!source_compile_array_init(fe, cs, &p, gslot, 0, vtype)) {
+                *pp = p;
+                return;
+            }
+        } else if (*p == '=') {
             p++;
-            uint16_t guard = source_alloc_hidden_slot(cs, T_INT);
-            bc_emit_load_var(cs, guard, T_INT, 0);
-            uint32_t skip = source_emit_jmp_placeholder(cs, OP_JNZ);
             uint8_t etype = source_parse_expression(fe, cs, &p);
             if ((vtype & T_STR) && !(etype & T_STR)) {
                 bc_set_error(cs, "Cannot assign numeric expression to string variable");
@@ -5332,6 +5473,8 @@ static void source_compile_static(BCSourceFrontend * fe, BCCompiler * cs, const 
                 return;
             }
             source_emit_store_converted(cs, gslot, vtype, etype, 0);
+        }
+        if (guard != 0xFFFF) {
             bc_emit_byte(cs, OP_PUSH_ONE);
             bc_emit_store_var(cs, guard, T_INT, 0);
             source_patch_jmp_here(cs, skip);
@@ -9259,7 +9402,7 @@ static void source_compile_statement(BCSourceFrontend * fe, BCCompiler * cs, con
     }
 
     if (source_keyword(&p, "DATA")) {
-        source_compile_data(cs, &p);
+        source_compile_data(fe, cs, &p);
         source_statement_end(cs, p);
         return;
     }

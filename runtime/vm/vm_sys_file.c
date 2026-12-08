@@ -70,12 +70,12 @@ void vm_sys_file_print_newline(int fnbr) {
     vm_sys_file_print_buf(fnbr, "\r\n", 2);
 }
 
-/* LINE INPUT #n, s$ as cmd_lineinput reads it. */
-void vm_sys_file_line_input(int fnbr, uint8_t * dest) {
+/* LINE INPUT #n, s$ as cmd_lineinput reads it; max is s$'s LENGTH. */
+void vm_sys_file_line_input(int fnbr, uint8_t * dest, int max) {
     char line[STRINGSIZE + 1];
     MMgetline(fnbr, line);
     size_t n = strlen(line);
-    if (n > MAXSTRLEN) error("String too long");
+    if (n > (size_t)max) error("String too long");
     memcpy(dest + 1, line, n);
     dest[0] = (uint8_t)n;
 }

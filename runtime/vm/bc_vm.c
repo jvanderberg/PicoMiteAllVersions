@@ -98,17 +98,20 @@ static BCValue * bc_vm_local_cell(BCVMState * vm, int idx, uint8_t ** type_out) 
     return &vm->locals[idx];
 }
 
-static uint8_t * bc_vm_string_lvalue(BCVMState * vm, uint8_t is_local, uint16_t slot) {
+/* The string variable's buffer, and its LENGTH in *max_out (0 = MAXSTRLEN). */
+static uint8_t * bc_vm_string_lvalue(BCVMState * vm, uint8_t is_local, uint16_t slot, uint8_t * max_out) {
     BCValue * value;
     uint8_t * type;
 
     if (is_local) {
         value = bc_vm_local_cell(vm, vm->frame_base + slot, &type);
+        *max_out = vm->local_str_max[vm->frame_base + slot];
     } else {
         if (slot >= BC_MAX_SLOTS)
             bc_vm_error(vm, "Global slot out of range");
         value = &vm->globals[slot];
         type = &vm->global_types[slot];
+        *max_out = vm->global_str_max[slot];
     }
 
     if (!value->s) {
@@ -153,6 +156,7 @@ static void bc_vm_bind_scalar_ref(BCVMState * vm, BCCallFrame * cf, int slot, ui
     int64_t packed = vm->stack[vm->sp].i;
     BCValue * tgt_val;
     uint8_t * tgt_typ;
+    uint8_t str_max = 0;
 
     if (st == BC_STK_SREF_L) {
         int caller_abs = cf->frame_base + (int)(packed & 0xFFFF);
@@ -165,10 +169,12 @@ static void bc_vm_bind_scalar_ref(BCVMState * vm, BCCallFrame * cf, int slot, ui
             tgt_val = &vm->locals[caller_abs];
             tgt_typ = &vm->local_types[caller_abs];
         }
+        str_max = vm->local_str_max[caller_abs];
     } else if (st == BC_STK_SREF_G) {
         int g = (int)(packed & 0xFFFF);
         tgt_val = &vm->globals[g];
         tgt_typ = &vm->global_types[g];
+        str_max = vm->global_str_max[g];
     } else {
         /* BC_STK_SREF_AELEM: the element BCValue* was resolved at the call site
          * and stashed in the stack entry's pointer field. The element type is
@@ -180,6 +186,7 @@ static void bc_vm_bind_scalar_ref(BCVMState * vm, BCCallFrame * cf, int slot, ui
 
     vm->local_ref_val[slot] = tgt_val;
     vm->local_ref_typ[slot] = tgt_typ;
+    vm->local_str_max[slot] = str_max;
     vm->local_types[slot] = param_type;
     vm->local_array_is_alias[slot] = 0;
     memset(&vm->local_arrays[slot], 0, sizeof(BCArray));
@@ -289,11 +296,12 @@ int bc_vm_alloc(BCVMState * vm) {
     vm->globals = (BCValue *)BC_ALLOC(BC_MAX_SLOTS * sizeof(BCValue));
     vm->global_types = (uint8_t *)BC_ALLOC(BC_MAX_SLOTS);
     vm->global_valid = (uint8_t *)BC_ALLOC(BC_MAX_SLOTS);
+    vm->global_str_max = (uint8_t *)BC_ALLOC(BC_MAX_SLOTS);
     vm->arrays = (BCArray *)BC_ALLOC(BC_MAX_SLOTS * sizeof(BCArray));
     vm->locals = (BCValue *)BC_ALLOC(VM_MAX_LOCALS * sizeof(BCValue));
     vm->local_types = (uint8_t *)BC_ALLOC(VM_MAX_LOCALS);
     vm->local_arrays = (BCArray *)BC_ALLOC(VM_MAX_LOCALS * sizeof(BCArray));
-    if (!vm->globals || !vm->global_types || !vm->global_valid || !vm->arrays ||
+    if (!vm->globals || !vm->global_types || !vm->global_valid || !vm->global_str_max || !vm->arrays ||
         !vm->locals || !vm->local_types || !vm->local_arrays) {
         bc_vm_free(vm);
         return -1;
@@ -320,6 +328,9 @@ void bc_vm_free(BCVMState * vm) {
     if (vm->global_valid) {
         BC_FREE(vm->global_valid);
     }
+    if (vm->global_str_max) {
+        BC_FREE(vm->global_str_max);
+    }
     if (vm->arrays) {
         BC_FREE(vm->arrays);
     }
@@ -343,6 +354,7 @@ void bc_vm_free(BCVMState * vm) {
     vm->globals = NULL;
     vm->global_types = NULL;
     vm->global_valid = NULL;
+    vm->global_str_max = NULL;
     vm->arrays = NULL;
     vm->locals = NULL;
     vm->local_types = NULL;
@@ -366,6 +378,7 @@ void bc_vm_init(BCVMState * vm, BCCompiler * cs) {
     /* NULL == inline (slot uses its own locals[] cell, not a reference). */
     memset(vm->local_ref_val, 0, sizeof(vm->local_ref_val));
     memset(vm->local_ref_typ, 0, sizeof(vm->local_ref_typ));
+    memset(vm->local_str_max, 0, sizeof(vm->local_str_max));
 
     /* BC_ALLOC() zeros allocations; keep explicit zeroing for object reuse. */
     if (vm->arrays)
@@ -378,6 +391,8 @@ void bc_vm_init(BCVMState * vm, BCCompiler * cs) {
         memset(vm->global_types, 0, BC_MAX_SLOTS);
     if (vm->global_valid)
         memset(vm->global_valid, 0, BC_MAX_SLOTS);
+    if (vm->global_str_max)
+        memset(vm->global_str_max, 0, BC_MAX_SLOTS);
     if (vm->locals)
         memset(vm->locals, 0, VM_MAX_LOCALS * sizeof(BCValue));
     if (vm->local_types)
@@ -411,6 +426,11 @@ void bc_vm_init(BCVMState * vm, BCCompiler * cs) {
             /* Point to a zeroed temp; will be overwritten on first STORE_S */
         }
     }
+}
+
+/* A string written to a variable declared with LENGTH max (0 = none). */
+static inline void bc_vm_check_str_max(BCVMState * vm, uint8_t max, const uint8_t * s) {
+    if (max && s && s[0] > max) bc_vm_error(vm, "String too long");
 }
 
 /* Stores a string into element `off` of a string array, enforcing the
@@ -1035,8 +1055,9 @@ static void bc_vm_execute_syscall(BCVMState * vm, uint16_t sysid, uint8_t argc,
         uint8_t is_local = *p++;
         uint16_t slot = bc_vm_read_u16_at(&p);
         int fnbr = (int)bc_vm_read_u16_at(&p);
-        uint8_t * dest = bc_vm_string_lvalue(vm, is_local, slot);
-        vm_sys_file_line_input(fnbr, dest);
+        uint8_t max;
+        uint8_t * dest = bc_vm_string_lvalue(vm, is_local, slot, &max);
+        vm_sys_file_line_input(fnbr, dest, max ? max : MAXSTRLEN);
         return;
     }
     case BC_SYS_GFX_CLS: {
@@ -1762,6 +1783,9 @@ void bc_vm_execute(BCVMState * vm) {
         [OP_TO_I] = &&op_to_i,
         [OP_TO_F] = &&op_to_f,
         [OP_PRINT_NUM] = &&op_print_num,
+        [OP_LOCAL_LENGTH] = &&op_local_length,
+        [OP_GLOBAL_LENGTH] = &&op_global_length,
+        [OP_ARR_INIT] = &&op_arr_init,
         [OP_MOD_F] = &&op_mod_f,
 
         /* String Operations */
@@ -2080,6 +2104,7 @@ op_store_s: {
     uint16_t slot = READ_U16();
     uint8_t * src = POP_S();
     /* Allocate persistent storage for this global string if needed */
+    bc_vm_check_str_max(vm, vm->global_str_max[slot], src);
     if (!vm->globals[slot].s) {
         vm->globals[slot].s = BC_ALLOC(STRINGSIZE);
         if (!vm->globals[slot].s) bc_vm_error(vm, "Out of memory for string");
@@ -2792,6 +2817,8 @@ op_mov_var: {
             vm->global_valid[dst_slot] = 1;
         break;
     case BC_MOV_STR:
+        bc_vm_check_str_max(vm, dst_is_local ? vm->local_str_max[vm->frame_base + dst_slot] : vm->global_str_max[dst_slot],
+                            src->s);
         if (!dst->s) {
             dst->s = BC_ALLOC(STRINGSIZE);
             if (!dst->s) bc_vm_error(vm, "Out of memory for string");
@@ -3040,6 +3067,7 @@ op_call_sub: {
             continue;
         }
         vm->local_ref_val[slot] = NULL;
+        vm->local_str_max[slot] = 0;
         if (i < sf->nparams && i < BC_MAX_PARAMS && sf->param_is_array[i]) {
             BCArray * src;
             if (!bc_stack_type_matches_array_param(arg_type, param_type))
@@ -3119,6 +3147,7 @@ op_call_fun: {
             continue;
         }
         vm->local_ref_val[slot] = NULL;
+        vm->local_str_max[slot] = 0;
         if (i < sf->nparams && i < BC_MAX_PARAMS && sf->param_is_array[i]) {
             BCArray * src;
             if (!bc_stack_type_matches_array_param(arg_type, param_type))
@@ -3179,6 +3208,7 @@ op_enter_frame: {
             vm->local_types[idx] = T_INT;
             vm->local_array_is_alias[idx] = 0;
             vm->local_ref_val[idx] = NULL;
+            vm->local_str_max[idx] = 0;
             memset(&vm->local_arrays[idx], 0, sizeof(BCArray));
         }
     }
@@ -3332,6 +3362,7 @@ op_store_local_s: {
     uint8_t * lt;
     BCValue * cell = bc_vm_local_cell(vm, vm->frame_base + offset, &lt);
     uint8_t * src = POP_S();
+    bc_vm_check_str_max(vm, vm->local_str_max[vm->frame_base + offset], src);
     if (!cell->s) {
         cell->s = BC_ALLOC(STRINGSIZE);
         if (!cell->s) bc_vm_error(vm, "Out of memory for string");
@@ -3575,7 +3606,7 @@ op_dim_arr_i: {
     for (int d = ndim - 1; d >= 0; d--)
         dims[d] = POP_NUMERIC_I();
     for (int d = 0; d < ndim; d++) {
-        if (dims[d] <= 0 || dims[d] < g_OptionBase) bc_vm_error(vm, "Dimensions");
+        if (dims[d] <= g_OptionBase) bc_vm_error(vm, "Dimensions"); /* as findvar */
         arr->dims[d] = (int)dims[d];
         total *= (uint32_t)(dims[d] + 1 - g_OptionBase); /* OPTION BASE..N inclusive */
     }
@@ -3598,7 +3629,7 @@ op_dim_arr_f: {
     for (int d = ndim - 1; d >= 0; d--)
         dims[d] = POP_NUMERIC_I();
     for (int d = 0; d < ndim; d++) {
-        if (dims[d] <= 0 || dims[d] < g_OptionBase) bc_vm_error(vm, "Dimensions");
+        if (dims[d] <= g_OptionBase) bc_vm_error(vm, "Dimensions"); /* as findvar */
         arr->dims[d] = (int)dims[d];
         total *= (uint32_t)(dims[d] + 1 - g_OptionBase); /* OPTION BASE..N inclusive */
     }
@@ -3622,18 +3653,55 @@ op_dim_arr_s: {
     for (int d = ndim - 1; d >= 0; d--)
         dims[d] = POP_NUMERIC_I();
     for (int d = 0; d < ndim; d++) {
-        if (dims[d] <= 0 || dims[d] < g_OptionBase) bc_vm_error(vm, "Dimensions");
+        if (dims[d] <= g_OptionBase) bc_vm_error(vm, "Dimensions"); /* as findvar */
         arr->dims[d] = (int)dims[d];
         total *= (uint32_t)(dims[d] + 1 - g_OptionBase); /* OPTION BASE..N inclusive */
     }
     arr->total_elements = total;
-    /* Contiguous layout — `total * STRINGSIZE` bytes in one block.
-     * Matches the interpreter's g_vartbl string-array layout so the
-     * bridge adoption path (sync_mmbasic_to_vm) and bridged commands
-     * (Draw.c, etc.) can share the buffer with the VM. */
-    arr->data = (BCValue *)BC_ALLOC(total * STRINGSIZE);
+    /* Contiguous layout — `total * stride` bytes in one block, STRINGSIZE
+     * per element or LENGTH + 1 for a STATIC s$(n) LENGTH m. Matches the
+     * interpreter's g_vartbl string-array layout so the bridge adoption
+     * path (sync_mmbasic_to_vm) and bridged commands (Draw.c, etc.) can
+     * share the buffer with the VM. */
+    if (vm->global_str_max[slot]) arr->str_stride = (uint16_t)(vm->global_str_max[slot] + 1);
+    size_t esz = bc_array_str_stride(arr);
+    arr->data = (BCValue *)BC_ALLOC(total * esz);
     if (!arr->data) bc_vm_error(vm, "Out of memory for array");
-    memset(arr->data, 0, total * STRINGSIZE); /* length prefix 0 = empty */
+    memset(arr->data, 0, total * esz); /* length prefix 0 = empty */
+    DISPATCH();
+}
+
+op_local_length: {
+    uint16_t offset = READ_U16();
+    vm->local_str_max[vm->frame_base + offset] = (uint8_t)bc_vm_int_arg(vm, POP_NUMERIC_I(), 1, MAXSTRLEN);
+    DISPATCH();
+}
+
+op_global_length: {
+    uint16_t slot = READ_U16();
+    vm->global_str_max[slot] = (uint8_t)bc_vm_int_arg(vm, POP_NUMERIC_I(), 1, MAXSTRLEN);
+    DISPATCH();
+}
+
+op_arr_init: {
+    /* `= (v0, v1, ...)` after DIM, LOCAL or STATIC: element k in storage
+     * order, as the interpreter fills the array; the END form checks the
+     * number of values against the array's size. */
+    uint8_t flags = READ_U8();
+    uint16_t slot = READ_U16();
+    uint16_t k = READ_U16();
+    BCArray * arr = (flags & BC_ARR_INIT_LOCAL) ? &vm->local_arrays[vm->frame_base + slot] : &vm->arrays[slot];
+    if (flags & BC_ARR_INIT_END) {
+        if (k != arr->total_elements) bc_vm_error(vm, "Number of initialising values");
+        DISPATCH();
+    }
+    if (k >= arr->total_elements) bc_vm_error(vm, "Number of initialising values");
+    if (arr->elem_type == T_STR)
+        bc_store_arr_str(vm, arr, k, POP_S());
+    else if (arr->elem_type == T_INT)
+        arr->data[k].i = POP_NUMERIC_I();
+    else
+        arr->data[k].f = POP_NUMERIC_F();
     DISPATCH();
 }
 
@@ -3660,12 +3728,14 @@ op_dim_local_arr_s: {
     for (int d = ndim - 1; d >= 0; d--)
         dims[d] = POP_NUMERIC_I();
     for (int d = 0; d < ndim; d++) {
-        if (dims[d] <= 0 || dims[d] < g_OptionBase) bc_vm_error(vm, "Dimensions");
+        if (dims[d] <= g_OptionBase) bc_vm_error(vm, "Dimensions"); /* as findvar */
         arr->dims[d] = (int)dims[d];
         total *= (uint32_t)(dims[d] + 1 - g_OptionBase); /* OPTION BASE..N inclusive */
     }
     arr->total_elements = total;
-    size_t esz = (elem_type == T_STR) ? STRINGSIZE : sizeof(BCValue);
+    /* a LOCAL s$(n) LENGTH m array has elements of m + 1 bytes */
+    if (elem_type == T_STR && vm->local_str_max[idx]) arr->str_stride = (uint16_t)(vm->local_str_max[idx] + 1);
+    size_t esz = (elem_type == T_STR) ? bc_array_str_stride(arr) : sizeof(BCValue);
     arr->data = (BCValue *)BC_ALLOC(total * esz);
     if (!arr->data) bc_vm_error(vm, "Out of memory for array");
     memset(arr->data, 0, total * esz);

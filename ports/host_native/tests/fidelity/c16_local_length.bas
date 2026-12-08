@@ -1,5 +1,5 @@
 ' GAP: C16 LOCAL ... LENGTH does not compile in the VM
-' STATUS: open
+' STATUS: fixed
 ' FIX: compiler-update-plan.md Phase 3
 S
 Print "ok"

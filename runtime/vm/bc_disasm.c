@@ -242,6 +242,12 @@ static const char * opcode_name(uint8_t op) {
         return "PRINT_FLT";
     case OP_PRINT_NUM:
         return "PRINT_NUM";
+    case OP_LOCAL_LENGTH:
+        return "LOCAL_LENGTH";
+    case OP_GLOBAL_LENGTH:
+        return "GLOBAL_LENGTH";
+    case OP_ARR_INIT:
+        return "ARR_INIT";
     case OP_PRINT_STR:
         return "PRINT_STR";
     case OP_PRINT_NEWLINE:
@@ -624,7 +630,8 @@ void bc_disassemble(BCCompiler * cs) {
         case OP_LOAD_S:
         case OP_STORE_I:
         case OP_STORE_F:
-        case OP_STORE_S: {
+        case OP_STORE_S:
+        case OP_GLOBAL_LENGTH: {
             uint16_t s = rd16(code + pc);
             pc += 2;
             dbg_print("  %04X: %-16s %d (%s)\r\n", start, name, s, slot_name(cs, s));
@@ -659,13 +666,24 @@ void bc_disassemble(BCCompiler * cs) {
             break;
         }
 
+        case OP_ARR_INIT: {
+            uint8_t fl = code[pc++];
+            uint16_t s = rd16(code + pc);
+            uint16_t k = rd16(code + pc + 2);
+            pc += 4;
+            dbg_print("  %04X: %-16s %s%d k=%d%s\r\n", start, name, (fl & BC_ARR_INIT_LOCAL) ? "local " : "", s, k,
+                      (fl & BC_ARR_INIT_END) ? " end" : "");
+            break;
+        }
+
         /* local offset:16 opcodes */
         case OP_LOAD_LOCAL_I:
         case OP_LOAD_LOCAL_F:
         case OP_LOAD_LOCAL_S:
         case OP_STORE_LOCAL_I:
         case OP_STORE_LOCAL_F:
-        case OP_STORE_LOCAL_S: {
+        case OP_STORE_LOCAL_S:
+        case OP_LOCAL_LENGTH: {
             uint16_t off = rd16(code + pc);
             pc += 2;
             dbg_print("  %04X: %-16s off=%d\r\n", start, name, off);

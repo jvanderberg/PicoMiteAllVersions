@@ -1,5 +1,5 @@
 ' GAP: C15 the VM does not enforce LENGTH on string scalars
-' STATUS: open
+' STATUS: fixed
 ' FIX: compiler-update-plan.md Phase 3
 Dim s$ Length 3
 s$ = "abc"
