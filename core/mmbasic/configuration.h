@@ -57,7 +57,11 @@ extern "C" {
 
 #define MAX_CPU HAL_PORT_MAX_CPU
 #define MIN_CPU HAL_PORT_MIN_CPU
-#define MAXVARS HAL_PORT_MAX_VARS
+/* g_vartbl: the locals' stack (slots 0 to MAXLOCALVARS - 1: the most locals
+ * alive at once), then the globals' hash table. */
+#define MAXGLOBALVARS (HAL_PORT_MAX_VARS / 2)
+#define MAXLOCALVARS (HAL_PORT_MAX_VARS / 2 < 192 ? HAL_PORT_MAX_VARS / 2 : 192)
+#define MAXVARS (MAXLOCALVARS + MAXGLOBALVARS)
 #define MAXSUBFUN HAL_PORT_MAX_SUBFUN
 #ifdef HAL_PORT_MAX_MODES
 #define MAXMODES HAL_PORT_MAX_MODES
@@ -156,7 +160,7 @@ extern "C" {
 #define FLASH_ERASE_SIZE 4096
 #define MAXFLASHSLOTS 3
 #define MAXRAMSLOTS 5
-#define MAXVARHASH MAXVARS / 2
+#define MAXVARHASH MAXGLOBALVARS
 
 // more static memory allocations (less important)
 #define MAXFORLOOPS 20      // each entry uses 17 bytes

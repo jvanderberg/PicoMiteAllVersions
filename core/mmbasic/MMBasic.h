@@ -125,8 +125,9 @@ typedef struct s_vartbl {                     // structure of the variable table
 } vartbl_val;
 
 typedef struct s_hash {
-    short hash;
-    short level;
+    short hash;         // a local's slot in g_vartbl
+    short level;        // its level, -1 once freed
+    unsigned short key; // its name's hash, as findvar makes it
 } hash_val;
 
 // TYPE / STRUCT — ported from UKTailwind 6.02. Shared by interpreter and VM.
@@ -324,6 +325,7 @@ void makeargs(unsigned char ** tp, int maxargs, unsigned char * argbuf, unsigned
 void * findvar(unsigned char *, int);
 void erasearray(unsigned char * n);
 void ClearVars(int level, bool all);
+void LocalTopRestore(void);
 void ClearStack(void);
 void ClearRuntime(bool all);
 void ClearProgram(bool psram);

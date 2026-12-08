@@ -1317,7 +1317,7 @@ void MIPS16 cmd_erase(void) {
         if (*argv[i] & 0x80) error("You can't erase an in-built function");
         while (!isnamechar(p[strlen(p) - 1])) p[strlen(p) - 1] = 0;
         makeupper((unsigned char *)p);
-        for (j = MAXVARS / 2; j < MAXVARS; j++) {
+        for (j = MAXLOCALVARS; j < MAXVARS; j++) {
             s = p;
             x = (char *)g_vartbl[j].name;
             len = strlen(p);
@@ -1336,7 +1336,7 @@ void MIPS16 cmd_erase(void) {
                 g_vartbl[j].val.s = NULL;
             }
             k = j + 1;
-            if (k == MAXVARS) k = MAXVARS / 2;
+            if (k == MAXVARS) k = MAXLOCALVARS;
             if (g_vartbl[k].type) {
                 g_vartbl[j].name[0] = '~';
                 g_vartbl[j].type = T_BLOCKED;
@@ -1646,7 +1646,7 @@ extern unsigned int mmap[HEAP_MEMORY_SIZE / PAGESIZE / PAGESPERWORD];
  * because the extern has an incomplete array bound here. */
 extern unsigned int psmap[];
 extern const unsigned int psmap_size_bytes;
-extern struct s_hash g_hashlist[MAXVARS / 2];
+extern struct s_hash g_hashlist[MAXLOCALVARS];
 extern int g_hashlistpointer;
 extern short g_StrTmpIndex;
 extern bool g_TempMemoryIsChanged;
@@ -1738,7 +1738,7 @@ void SaveContext(void) {
         PSRAM_CTX_WRITE_BLOCK(g_forstack, sizeof(struct s_forstack) * MAXFORLOOPS);
         PSRAM_CTX_WRITE_BLOCK(g_dostack, sizeof(struct s_dostack) * MAXDOLOOPS);
         PSRAM_CTX_WRITE_BLOCK(g_vartbl, sizeof(struct s_vartbl) * MAXVARS);
-        PSRAM_CTX_WRITE_BLOCK(g_hashlist, sizeof(struct s_hash) * MAXVARS / 2);
+        PSRAM_CTX_WRITE_BLOCK(g_hashlist, sizeof(struct s_hash) * MAXLOCALVARS);
         PSRAM_CTX_WRITE_BLOCK(MMHeap, heap_memory_size + 256);
         PSRAM_CTX_WRITE_ARRAY(mmap);
         PSRAM_CTX_WRITE_BLOCK(psmap, psmap_size_bytes);
@@ -1753,7 +1753,7 @@ void SaveContext(void) {
         int sizeneeded = sizeof(g_StrTmpIndex) + sizeof(g_TempMemoryIsChanged) + sizeof(g_StrTmp) + sizeof(g_StrTmpLocalIndex) + sizeof(g_Localvarcnt) +
                          sizeof(g_LocalIndex) + sizeof(g_OptionBase) + sizeof(g_DimUsed) + sizeof(g_varcnt) + sizeof(g_Globalvarcnt) +
                          sizeof(g_hashlistpointer) + sizeof(g_forindex) + sizeof(g_doindex) + sizeof(struct s_forstack) * MAXFORLOOPS + sizeof(struct s_dostack) * MAXDOLOOPS +
-                         sizeof(struct s_vartbl) * MAXVARS + sizeof(struct s_hash) * MAXVARS / 2 + heap_memory_size + 256 + sizeof(mmap);
+                         sizeof(struct s_vartbl) * MAXVARS + sizeof(struct s_hash) * MAXLOCALVARS + heap_memory_size + 256 + sizeof(mmap);
         if (sizeneeded >= Option.FlashSize - (Option.modbuff ? 1024 * Option.modbuffsize : 0) - RoundUpK4(TOP_OF_SYSTEM_FLASH) - lfs_fs_size(&lfs) * 4096) error("Not enough free space on A: drive: % needed", sizeneeded);
         lfs_file_open(&lfs, &lfs_file, ".vars", LFS_O_RDWR | LFS_O_CREAT);
         ;
@@ -1776,7 +1776,7 @@ void SaveContext(void) {
         lfs_file_write(&lfs, &lfs_file, g_forstack, sizeof(struct s_forstack) * MAXFORLOOPS);
         lfs_file_write(&lfs, &lfs_file, g_dostack, sizeof(struct s_dostack) * MAXDOLOOPS);
         lfs_file_write(&lfs, &lfs_file, g_vartbl, sizeof(struct s_vartbl) * MAXVARS);
-        lfs_file_write(&lfs, &lfs_file, g_hashlist, sizeof(struct s_hash) * MAXVARS / 2);
+        lfs_file_write(&lfs, &lfs_file, g_hashlist, sizeof(struct s_hash) * MAXLOCALVARS);
         lfs_file_write(&lfs, &lfs_file, MMHeap, heap_memory_size + 256);
         lfs_file_write(&lfs, &lfs_file, mmap, sizeof(mmap));
         lfs_file_close(&lfs, &lfs_file);
@@ -1816,7 +1816,7 @@ void RestoreContext(bool keep) {
         PSRAM_CTX_READ_BLOCK(g_forstack, sizeof(struct s_forstack) * MAXFORLOOPS);
         PSRAM_CTX_READ_BLOCK(g_dostack, sizeof(struct s_dostack) * MAXDOLOOPS);
         PSRAM_CTX_READ_BLOCK(g_vartbl, sizeof(struct s_vartbl) * MAXVARS);
-        PSRAM_CTX_READ_BLOCK(g_hashlist, sizeof(struct s_hash) * MAXVARS / 2);
+        PSRAM_CTX_READ_BLOCK(g_hashlist, sizeof(struct s_hash) * MAXLOCALVARS);
         PSRAM_CTX_READ_BLOCK(MMHeap, heap_memory_size + 256);
         PSRAM_CTX_READ_ARRAY(mmap);
         PSRAM_CTX_READ_BLOCK(psmap, psmap_size_bytes);
@@ -1846,13 +1846,14 @@ void RestoreContext(bool keep) {
         lfs_file_read(&lfs, &lfs_file, g_forstack, sizeof(struct s_forstack) * MAXFORLOOPS);
         lfs_file_read(&lfs, &lfs_file, g_dostack, sizeof(struct s_dostack) * MAXDOLOOPS);
         lfs_file_read(&lfs, &lfs_file, g_vartbl, sizeof(struct s_vartbl) * MAXVARS);
-        lfs_file_read(&lfs, &lfs_file, g_hashlist, sizeof(struct s_hash) * MAXVARS / 2);
+        lfs_file_read(&lfs, &lfs_file, g_hashlist, sizeof(struct s_hash) * MAXLOCALVARS);
         lfs_file_read(&lfs, &lfs_file, MMHeap, heap_memory_size + 256);
         lfs_file_read(&lfs, &lfs_file, mmap, sizeof(mmap));
         HeapHintsReset(); // the page map was replaced wholesale
         lfs_file_close(&lfs, &lfs_file);
         if (!keep) lfs_remove(&lfs, "/.vars");
     }
+    LocalTopRestore();  // the local stack's height, from the restored list
     NameIndexRebuild(); // the restored heap has none for the program now current
 }
 void MIPS16 do_chain(unsigned char * cmdline) {
@@ -4612,7 +4613,7 @@ static void * redim_erase_var(char * p, bool nofree) {
         p[strlen(p) - 1] = 0;
     makeupper((unsigned char *)p);
 
-    for (j = MAXVARS / 2; j < MAXVARS; j++) {
+    for (j = MAXLOCALVARS; j < MAXVARS; j++) {
         s = p;
         x = (char *)g_vartbl[j].name;
         len = strlen(p);
@@ -4630,7 +4631,7 @@ static void * redim_erase_var(char * p, bool nofree) {
         }
 
         int k = j + 1;
-        if (k == MAXVARS) k = MAXVARS / 2;
+        if (k == MAXVARS) k = MAXLOCALVARS;
         if (g_vartbl[k].type) {
             g_vartbl[j].name[0] = '~';
             g_vartbl[j].type = T_BLOCKED;
