@@ -67,6 +67,19 @@ typedef enum {
     OP_MOD_F = 0x2D,
     OP_POW_I = 0x2E, /* integer ^ a non-negative integer, as the interpreter's op_exp */
 
+    /* Numbers whose type is decided at run time, as the interpreter does for
+     * integer ^ integer (an integer for an exponent >= 0, else a float).
+     * kinds:8 gives each operand's type: bits 0-1 the left, bits 2-3 the
+     * right; BC_KIND_INT, BC_KIND_FLT, or BC_KIND_TAG for the stack slot's
+     * own type.  An operation on two integers gives an integer. */
+    OP_POW_N = 0x1E,     /* kinds:8 */
+    OP_ARITH_N = 0x1F,   /* op:8 ('+', '-', '*'), kinds:8 */
+    OP_CMP_N = 0x2F,     /* rel:8 ('=', 'n', '<', '>', 'l', 'g'), kinds:8 */
+    OP_NEG_N = 0x31,     /* negate TOS of either type */
+    OP_TO_I = 0x32,      /* TOS of either type -> integer */
+    OP_TO_F = 0x33,      /* TOS of either type -> float */
+    OP_PRINT_NUM = 0x34, /* flags:8 — print TOS as its run-time type */
+
     /* String Operations */
     OP_ADD_S = 0x30, /* concatenate (pop 2, push 1) */
 
@@ -855,6 +868,10 @@ typedef union {
  * VM call stack frame
  */
 #define BC_NO_STMT_LINK 0xFFFFFFFFu
+#define BC_KIND_INT 0
+#define BC_KIND_FLT 1
+#define BC_KIND_TAG 2
+
 #define BC_TRACE_RING 128 /* TRACE_BUFF_SIZE; a power of two */
 #define BC_STMT_NO_NEXT 0xFFFFu
 

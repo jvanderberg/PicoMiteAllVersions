@@ -1814,6 +1814,13 @@ void bc_vm_execute(BCVMState * vm) {
         [OP_DIV_F] = &&op_div_f,
         [OP_POW_F] = &&op_pow_f,
         [OP_POW_I] = &&op_pow_i,
+        [OP_POW_N] = &&op_pow_n,
+        [OP_ARITH_N] = &&op_arith_n,
+        [OP_CMP_N] = &&op_cmp_n,
+        [OP_NEG_N] = &&op_neg_n,
+        [OP_TO_I] = &&op_to_i,
+        [OP_TO_F] = &&op_to_f,
+        [OP_PRINT_NUM] = &&op_print_num,
         [OP_MOD_F] = &&op_mod_f,
 
         /* String Operations */
@@ -2309,6 +2316,7 @@ op_mod_i: {
 op_add_f: {
     MMFLOAT b = POP_F();
     vm->stack[vm->sp].f += b;
+    if (vm->stack[vm->sp].f == INFINITY) bc_vm_error(vm, "Overflow");
     DISPATCH();
 }
 
@@ -2321,6 +2329,7 @@ op_sub_f: {
 op_mul_f: {
     MMFLOAT b = POP_F();
     vm->stack[vm->sp].f *= b;
+    if (vm->stack[vm->sp].f == INFINITY) bc_vm_error(vm, "Overflow");
     DISPATCH();
 }
 
@@ -2328,13 +2337,14 @@ op_div_f: {
     MMFLOAT b = POP_F();
     if (b == 0.0) bc_vm_error(vm, "Divide by zero");
     vm->stack[vm->sp].f /= b;
+    if (vm->stack[vm->sp].f == INFINITY) bc_vm_error(vm, "Overflow");
     DISPATCH();
 }
 
 op_pow_f: {
     MMFLOAT b = POP_F();
     vm->stack[vm->sp].f = pow(vm->stack[vm->sp].f, b);
-    if (vm->stack[vm->sp].f == INFINITY) error("Overflow");
+    if (vm->stack[vm->sp].f == INFINITY) bc_vm_error(vm, "Overflow");
     DISPATCH();
 }
 
@@ -2350,6 +2360,131 @@ op_pow_i: {
     vm->stack[vm->sp].i = (int64_t)r;
     DISPATCH();
 }
+
+/* ==================================================================
+     * Numbers typed at run time (see OP_POW_N in bytecode.h)
+     * ================================================================== */
+
+#define NUM_IS_INT(idx, kind) \
+    ((kind) == BC_KIND_TAG ? vm->stack_types[idx] == T_INT : (kind) == BC_KIND_INT)
+
+op_pow_n: {
+    uint8_t kinds = *vm->pc++;
+    BCValue * a = &vm->stack[vm->sp - 1];
+    BCValue * b = &vm->stack[vm->sp];
+    int ai = NUM_IS_INT(vm->sp - 1, kinds & 3);
+    int bi = NUM_IS_INT(vm->sp, (kinds >> 2) & 3);
+    vm->sp--;
+    if (ai && bi && b->i >= 0) {
+        uint64_t e = (uint64_t)b->i, r = 1, x = (uint64_t)a->i;
+        while (e) {
+            if (e & 1) r *= x;
+            x *= x;
+            e >>= 1;
+        }
+        a->i = (int64_t)r;
+        vm->stack_types[vm->sp] = T_INT;
+    } else if (ai && bi) {
+        a->f = pow((MMFLOAT)a->i, (MMFLOAT)b->i);
+        vm->stack_types[vm->sp] = T_NBR;
+    } else {
+        MMFLOAT x = ai ? (MMFLOAT)a->i : a->f;
+        MMFLOAT y = bi ? (MMFLOAT)b->i : b->f;
+        a->f = pow(x, y);
+        vm->stack_types[vm->sp] = T_NBR;
+        if (a->f == INFINITY) bc_vm_error(vm, "Overflow");
+    }
+    DISPATCH();
+}
+
+op_arith_n: {
+    uint8_t aop = *vm->pc++;
+    uint8_t kinds = *vm->pc++;
+    BCValue * a = &vm->stack[vm->sp - 1];
+    BCValue * b = &vm->stack[vm->sp];
+    int ai = NUM_IS_INT(vm->sp - 1, kinds & 3);
+    int bi = NUM_IS_INT(vm->sp, (kinds >> 2) & 3);
+    vm->sp--;
+    if (ai && bi) {
+        uint64_t x = (uint64_t)a->i, y = (uint64_t)b->i;
+        a->i = (int64_t)(aop == '+' ? x + y : aop == '-' ? x - y
+                                                         : x * y);
+        vm->stack_types[vm->sp] = T_INT;
+    } else {
+        MMFLOAT x = ai ? (MMFLOAT)a->i : a->f;
+        MMFLOAT y = bi ? (MMFLOAT)b->i : b->f;
+        /* as the interpreter: + and * overflow to an error, - does not */
+        a->f = aop == '+' ? x + y : aop == '-' ? x - y
+                                               : x * y;
+        vm->stack_types[vm->sp] = T_NBR;
+        if (aop != '-' && a->f == INFINITY) bc_vm_error(vm, "Overflow");
+    }
+    DISPATCH();
+}
+
+op_cmp_n: {
+    uint8_t rel = *vm->pc++;
+    uint8_t kinds = *vm->pc++;
+    BCValue * a = &vm->stack[vm->sp - 1];
+    BCValue * b = &vm->stack[vm->sp];
+    int ai = NUM_IS_INT(vm->sp - 1, kinds & 3);
+    int bi = NUM_IS_INT(vm->sp, (kinds >> 2) & 3);
+    int c;
+    if (ai && bi)
+        c = (a->i > b->i) - (a->i < b->i);
+    else {
+        MMFLOAT x = ai ? (MMFLOAT)a->i : a->f;
+        MMFLOAT y = bi ? (MMFLOAT)b->i : b->f;
+        c = (x > y) - (x < y);
+    }
+    vm->sp--;
+    switch (rel) {
+    case '=':
+        c = (c == 0);
+        break;
+    case 'n':
+        c = (c != 0);
+        break;
+    case '<':
+        c = (c < 0);
+        break;
+    case '>':
+        c = (c > 0);
+        break;
+    case 'l':
+        c = (c <= 0);
+        break;
+    default:
+        c = (c >= 0);
+        break;
+    }
+    a->i = c;
+    vm->stack_types[vm->sp] = T_INT;
+    DISPATCH();
+}
+
+op_neg_n:
+    if (vm->stack_types[vm->sp] == T_INT)
+        vm->stack[vm->sp].i = (int64_t)(0 - (uint64_t)vm->stack[vm->sp].i);
+    else
+        vm->stack[vm->sp].f = -vm->stack[vm->sp].f;
+    DISPATCH();
+
+op_to_i:
+    if (vm->stack_types[vm->sp] != T_INT) {
+        vm->stack[vm->sp].i = bc_vm_float_to_int(vm, vm->stack[vm->sp].f);
+        vm->stack_types[vm->sp] = T_INT;
+    }
+    DISPATCH();
+
+op_to_f:
+    if (vm->stack_types[vm->sp] == T_INT) {
+        vm->stack[vm->sp].f = (MMFLOAT)vm->stack[vm->sp].i;
+        vm->stack_types[vm->sp] = T_NBR;
+    }
+    DISPATCH();
+
+#undef NUM_IS_INT
 
 op_mod_f: {
     MMFLOAT b = POP_F();
@@ -3422,6 +3557,11 @@ op_store_local_arr_s: {
      *   - Numbers get a trailing space
      *   - PRINT_SEMICOLON suppresses the trailing newline / separator
      * ================================================================== */
+
+op_print_num:
+    /* op_print_int and op_print_flt read the flags byte themselves */
+    if (vm->stack_types[vm->sp] == T_INT) goto op_print_int;
+    goto op_print_flt;
 
 op_print_int: {
     uint8_t flags = *vm->pc++;
@@ -5081,6 +5221,7 @@ op_fast_loop: {
             memcpy(&fa, &regs[a], 8);
             memcpy(&fb, &regs[b], 8);
             fr = fa + fb;
+            if (fr == INFINITY) bc_vm_error(vm, "Overflow");
             memcpy(&regs[d], &fr, 8);
             break;
         }
@@ -5099,6 +5240,7 @@ op_fast_loop: {
             memcpy(&fa, &regs[a], 8);
             memcpy(&fb, &regs[b], 8);
             fr = fa * fb;
+            if (fr == INFINITY) bc_vm_error(vm, "Overflow");
             memcpy(&regs[d], &fr, 8);
             break;
         }
@@ -5109,6 +5251,7 @@ op_fast_loop: {
             memcpy(&fb, &regs[b], 8);
             if (fb == 0.0) bc_vm_error(vm, "Divide by zero");
             fr = fa / fb;
+            if (fr == INFINITY) bc_vm_error(vm, "Overflow");
             memcpy(&regs[d], &fr, 8);
             break;
         }

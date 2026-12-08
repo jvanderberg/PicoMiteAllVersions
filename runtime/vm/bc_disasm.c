@@ -98,6 +98,18 @@ static const char * opcode_name(uint8_t op) {
         return "POW_F";
     case OP_POW_I:
         return "POW_I";
+    case OP_POW_N:
+        return "POW_N";
+    case OP_ARITH_N:
+        return "ARITH_N";
+    case OP_CMP_N:
+        return "CMP_N";
+    case OP_NEG_N:
+        return "NEG_N";
+    case OP_TO_I:
+        return "TO_I";
+    case OP_TO_F:
+        return "TO_F";
     case OP_MOD_F:
         return "MOD_F";
 
@@ -228,6 +240,8 @@ static const char * opcode_name(uint8_t op) {
         return "PRINT_INT";
     case OP_PRINT_FLT:
         return "PRINT_FLT";
+    case OP_PRINT_NUM:
+        return "PRINT_NUM";
     case OP_PRINT_STR:
         return "PRINT_STR";
     case OP_PRINT_NEWLINE:
@@ -764,6 +778,19 @@ void bc_disassemble(BCCompiler * cs) {
 
         /* PRINT: flags:8 */
         case OP_PRINT_INT:
+        case OP_POW_N: {
+            uint8_t kinds = code[pc++];
+            dbg_print("  %04X: %-16s kinds=0x%02X\r\n", start, name, kinds);
+            break;
+        }
+        case OP_ARITH_N:
+        case OP_CMP_N: {
+            uint8_t sub = code[pc++];
+            uint8_t kinds = code[pc++];
+            dbg_print("  %04X: %-16s '%c' kinds=0x%02X\r\n", start, name, sub, kinds);
+            break;
+        }
+        case OP_PRINT_NUM:
         case OP_PRINT_FLT:
         case OP_PRINT_STR: {
             uint8_t flags = code[pc++];

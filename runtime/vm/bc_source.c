@@ -107,6 +107,7 @@ static void source_asm_buf_free(BCSourceFrontend * fe) {
 int bc_opt_level = 1;
 
 static uint8_t source_parse_expression(BCSourceFrontend * fe, BCCompiler * cs, const char ** pp);
+static uint8_t source_parse_expression_n(BCSourceFrontend * fe, BCCompiler * cs, const char ** pp);
 static void source_compile_statement(BCSourceFrontend * fe, BCCompiler * cs, const char * stmt);
 static void source_link_stmt(BCCompiler * cs);
 static void source_emit_line_marker(BCCompiler * cs, int line_no);
@@ -116,6 +117,11 @@ static int source_compile_call_args(BCSourceFrontend * fe, BCCompiler * cs, cons
 static int source_parse_array_indices(BCSourceFrontend * fe, BCCompiler * cs, const char ** pp);
 static void source_emit_bridge_for_stmt(BCCompiler * cs, const char * stmt);
 static void source_emit_int_conversion(BCCompiler * cs, uint8_t type);
+/* Expression type inside the expression parser only: a number that is an
+ * integer or a float depending on the values at run time (integer ^
+ * integer).  source_parse_expression turns it into a float; PRINT, STR$
+ * and assignment take it as it is. */
+#define BC_T_NUM 0x80
 static void source_emit_syscall(BCCompiler * cs, uint16_t sysid, uint8_t argc,
                                 const uint8_t * aux, uint8_t auxlen);
 static void source_emit_syscall_noaux(BCCompiler * cs, uint16_t sysid, uint8_t argc);
@@ -1282,6 +1288,8 @@ static void source_emit_default_store(BCCompiler * cs, uint16_t slot, uint8_t vt
 static void source_emit_int_conversion(BCCompiler * cs, uint8_t type) {
     if (type == T_NBR)
         bc_emit_byte(cs, OP_CVT_F2I);
+    else if (type == BC_T_NUM)
+        bc_emit_byte(cs, OP_TO_I);
     else if (type != T_INT)
         bc_set_error(cs, "Expected numeric expression");
 }
@@ -1289,6 +1297,8 @@ static void source_emit_int_conversion(BCCompiler * cs, uint8_t type) {
 static void source_emit_float_conversion(BCCompiler * cs, uint8_t type) {
     if (type == T_INT)
         bc_emit_byte(cs, OP_CVT_I2F);
+    else if (type == BC_T_NUM)
+        bc_emit_byte(cs, OP_TO_F);
     else if (type != T_NBR)
         bc_set_error(cs, "Expected numeric expression");
 }
@@ -1837,7 +1847,7 @@ static uint8_t source_parse_primary(BCSourceFrontend * fe, BCCompiler * cs, cons
 
     if (*p == '(') {
         p++;
-        uint8_t type = source_parse_expression(fe, cs, &p);
+        uint8_t type = source_parse_expression_n(fe, cs, &p);
         source_skip_space(&p);
         if (*p != ')') {
             bc_set_error(cs, "Expected ')'");
@@ -2161,7 +2171,7 @@ static uint8_t source_parse_primary(BCSourceFrontend * fe, BCCompiler * cs, cons
             source_top_level_commas(after_name + 1) == 0) {
             /* The formatted forms, STR$(x, m[, n[, c$]]), are bridged. */
             p = after_name + 1;
-            uint8_t arg_type = source_parse_expression(fe, cs, &p);
+            uint8_t arg_type = source_parse_expression_n(fe, cs, &p);
             if (arg_type == T_STR) bc_set_error(cs, "STR$ requires a numeric argument");
             if (!source_expect_char(cs, &p, ')', "Expected ')' after STR$")) return 0;
             bc_emit_byte(cs, OP_STR_STR);
@@ -2713,6 +2723,16 @@ static uint8_t source_parse_primary(BCSourceFrontend * fe, BCCompiler * cs, cons
     return 0;
 }
 
+/* The kinds:8 operand of OP_POW_N / OP_ARITH_N / OP_CMP_N. */
+static uint8_t source_num_kind(uint8_t type) {
+    return type == BC_T_NUM ? BC_KIND_TAG : type == T_INT ? BC_KIND_INT
+                                                          : BC_KIND_FLT;
+}
+
+static uint8_t source_num_kinds(uint8_t left, uint8_t right) {
+    return (uint8_t)(source_num_kind(left) | (source_num_kind(right) << 2));
+}
+
 static uint8_t source_parse_unary(BCSourceFrontend * fe, BCCompiler * cs, const char ** pp) {
     const char * p = *pp;
     source_skip_space(&p);
@@ -2744,6 +2764,8 @@ static uint8_t source_parse_unary(BCSourceFrontend * fe, BCCompiler * cs, const 
             bc_emit_byte(cs, OP_NEG_I);
         else if (type == T_NBR)
             bc_emit_byte(cs, OP_NEG_F);
+        else if (type == BC_T_NUM)
+            bc_emit_byte(cs, OP_NEG_N);
         else
             bc_set_error(cs, "Unary '-' requires a numeric expression");
         return type;
@@ -2764,17 +2786,28 @@ static uint8_t source_parse_power_expr(BCSourceFrontend * fe, BCCompiler * cs, c
         uint32_t right_start = cs->code_len;
         uint8_t right = source_parse_unary(fe, cs, &p);
         if (cs->has_error) return 0;
-        /* integer ^ a non-negative integer constant is an integer, as in the
-         * interpreter; with any other exponent the result is a float */
+        /* integer ^ integer is an integer when the exponent is >= 0 and a
+         * float when it is negative, as in the interpreter.  A constant
+         * exponent settles it here; otherwise it is settled at run time. */
+        int const_exp = 0;
+        int64_t e = 0;
         if (left == T_INT && right == T_INT && cs->code_len == right_start + 9 &&
             cs->code[right_start] == OP_PUSH_INT) {
-            int64_t e;
             memcpy(&e, &cs->code[right_start + 1], sizeof(e));
+            const_exp = 1;
             if (e >= 0) {
                 bc_emit_byte(cs, OP_POW_I);
                 *pp = p;
                 continue;
             }
+        }
+        if (!const_exp && !(left & T_STR) && !(right & T_STR) && left && right &&
+            (left == BC_T_NUM || right == BC_T_NUM || (left == T_INT && right == T_INT))) {
+            bc_emit_byte(cs, OP_POW_N);
+            bc_emit_byte(cs, source_num_kinds(left, right));
+            left = (left == T_NBR || right == T_NBR) ? T_NBR : BC_T_NUM;
+            *pp = p;
+            continue;
         }
         if (left == T_INT)
             source_insert_byte(cs, right_start, OP_CVT_I2F);
@@ -2805,23 +2838,29 @@ static uint8_t source_emit_numeric_binary(BCCompiler * cs, uint8_t left, uint8_t
 
     if (op == '/') {
         if (left == T_INT) source_insert_byte(cs, right_start, OP_CVT_I2F);
-        if (right == T_INT) bc_emit_byte(cs, OP_CVT_I2F);
+        if (left == BC_T_NUM) source_insert_byte(cs, right_start, OP_TO_F);
+        source_emit_float_conversion(cs, right);
         bc_emit_byte(cs, OP_DIV_F);
         return T_NBR;
     }
 
-    if (op == '\\') {
+    if (op == '\\' || op == 'm') {
         if (left == T_NBR) source_insert_byte(cs, right_start, OP_CVT_F2I);
-        if (right == T_NBR) bc_emit_byte(cs, OP_CVT_F2I);
-        bc_emit_byte(cs, OP_IDIV_I);
+        if (left == BC_T_NUM) source_insert_byte(cs, right_start, OP_TO_I);
+        source_emit_int_conversion(cs, right);
+        bc_emit_byte(cs, op == 'm' ? OP_MOD_I : OP_IDIV_I);
         return T_INT;
     }
 
-    if (op == 'm') {
-        if (left == T_NBR) source_insert_byte(cs, right_start, OP_CVT_F2I);
-        if (right == T_NBR) bc_emit_byte(cs, OP_CVT_F2I);
-        bc_emit_byte(cs, OP_MOD_I);
-        return T_INT;
+    if (left == BC_T_NUM || right == BC_T_NUM) {
+        if (op != '+' && op != '-' && op != '*') {
+            bc_set_error(cs, "Unsupported numeric operator");
+            return 0;
+        }
+        bc_emit_byte(cs, OP_ARITH_N);
+        bc_emit_byte(cs, (uint8_t)op);
+        bc_emit_byte(cs, source_num_kinds(left, right));
+        return (left == T_NBR || right == T_NBR) ? T_NBR : BC_T_NUM;
     }
 
     if (left == T_NBR || right == T_NBR) {
@@ -2941,6 +2980,13 @@ static uint8_t source_emit_compare(BCCompiler * cs, uint8_t left, uint8_t right,
         return T_INT;
     }
 
+    if (left == BC_T_NUM || right == BC_T_NUM) {
+        bc_emit_byte(cs, OP_CMP_N);
+        bc_emit_byte(cs, (uint8_t)op);
+        bc_emit_byte(cs, source_num_kinds(left, right));
+        return T_INT;
+    }
+
     if (left == T_NBR || right == T_NBR) {
         if (left == T_INT) source_insert_byte(cs, right_start, OP_CVT_I2F);
         if (right == T_INT) bc_emit_byte(cs, OP_CVT_I2F);
@@ -3000,12 +3046,11 @@ static uint8_t source_emit_int_binary(BCCompiler * cs, uint8_t left, uint8_t rig
                                       uint32_t right_start, uint8_t op) {
     if (left == T_NBR)
         source_insert_byte(cs, right_start, OP_CVT_F2I);
+    else if (left == BC_T_NUM)
+        source_insert_byte(cs, right_start, OP_TO_I);
     else if (left != T_INT)
         bc_set_error(cs, "Expected numeric expression");
-    if (right == T_NBR)
-        bc_emit_byte(cs, OP_CVT_F2I);
-    else if (right != T_INT)
-        bc_set_error(cs, "Expected numeric expression");
+    source_emit_int_conversion(cs, right);
     bc_emit_byte(cs, op);
     return T_INT;
 }
@@ -3097,7 +3142,7 @@ static uint8_t source_parse_shift_expr(BCSourceFrontend * fe, BCCompiler * cs, c
     return left;
 }
 
-static uint8_t source_parse_expression(BCSourceFrontend * fe, BCCompiler * cs, const char ** pp) {
+static uint8_t source_parse_expression_n(BCSourceFrontend * fe, BCCompiler * cs, const char ** pp) {
     uint8_t left = source_parse_shift_expr(fe, cs, pp);
     if (cs->has_error) return 0;
 
@@ -3148,6 +3193,15 @@ static uint8_t source_parse_expression(BCSourceFrontend * fe, BCCompiler * cs, c
     return left;
 }
 
+static uint8_t source_parse_expression(BCSourceFrontend * fe, BCCompiler * cs, const char ** pp) {
+    uint8_t type = source_parse_expression_n(fe, cs, pp);
+    if (type == BC_T_NUM) {
+        bc_emit_byte(cs, OP_TO_F);
+        type = T_NBR;
+    }
+    return type;
+}
+
 static uint8_t source_parse_rhs(BCSourceFrontend * fe, BCCompiler * cs, const char ** pp,
                                 uint8_t vtype) {
     const char * saved_start = source_rhs_start;
@@ -3157,9 +3211,20 @@ static uint8_t source_parse_rhs(BCSourceFrontend * fe, BCCompiler * cs, const ch
     source_rhs_start = q;
     source_rhs_type = (vtype & T_STR) ? T_STR : (vtype & T_INT) ? T_INT
                                                                 : T_NBR;
-    uint8_t etype = source_parse_expression(fe, cs, pp);
+    uint8_t etype = source_parse_expression_n(fe, cs, pp);
     source_rhs_start = saved_start;
     source_rhs_type = saved_type;
+    if (etype == BC_T_NUM) {
+        /* the run-time type meets the target's: an integer target keeps
+         * every bit of an integer result */
+        if (vtype & T_INT) {
+            bc_emit_byte(cs, OP_TO_I);
+            etype = T_INT;
+        } else {
+            bc_emit_byte(cs, OP_TO_F);
+            etype = T_NBR;
+        }
+    }
     return etype;
 }
 
@@ -3773,14 +3838,17 @@ static void source_compile_print(BCSourceFrontend * fe, BCCompiler * cs, const c
         }
 
         suppress_newline = 0;
-        uint8_t type = source_parse_expression(fe, cs, &p);
+        uint8_t type = source_parse_expression_n(fe, cs, &p);
         if (cs->has_error) {
             *pp = p;
             return;
         }
 
         uint8_t op;
-        switch (type & (T_INT | T_NBR | T_STR)) {
+        switch (type & (T_INT | T_NBR | T_STR | BC_T_NUM)) {
+        case BC_T_NUM:
+            op = OP_PRINT_NUM;
+            break;
         case T_INT:
             op = OP_PRINT_INT;
             break;

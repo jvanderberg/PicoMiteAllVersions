@@ -1,5 +1,5 @@
 ' GAP: V10 integer ^ with a variable exponent is a float in the VM
-' STATUS: open
+' STATUS: fixed
 ' FIX: compiler-update-plan.md Phase 3
 ' The interpreter's result type follows the exponent's sign at run time:
 ' an integer for >= 0, a float for < 0. The VM types the expression at
