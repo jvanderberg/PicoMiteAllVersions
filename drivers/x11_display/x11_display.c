@@ -821,14 +821,14 @@ void x11_display_read_buffer_fast(int x1, int y1, int x2, int y2, unsigned char 
 }
 
 /* ------------------------------------------------------------------ */
-/* hal/hal_display_accel.h implementation                              */
+/* hal/hal_display_accel.h, through the port                           */
 /* ------------------------------------------------------------------ */
 
-bool hal_display_accel_takes_frame_rows(void) {
+bool x11_display_accel_takes_frame_rows(void) {
     return true;
 }
 
-bool hal_display_accel_copy_frame(unsigned char * s, int xstart, int xend, int ystart, int yend, int odd) {
+bool x11_display_accel_copy_frame(unsigned char * s, int xstart, int xend, int ystart, int yend, int odd) {
     int w = xend - xstart + 1;
     int cx0 = xstart < 0 ? 0 : xstart;
     int cx1 = xend >= disp_width ? disp_width - 1 : xend;
@@ -879,7 +879,7 @@ static xl_target target_for_plane(char which) {
 }
 
 /* BLIT FRAMEBUFFER src, dst, x1, y1, x2, y2, w, h[, blank]. */
-int hal_display_accel_blit_framebuffer(char src, char dst, int x1, int y1, int x2, int y2,
+int x11_display_accel_blit_framebuffer(char src, char dst, int x1, int y1, int x2, int y2,
                                        int w, int h, int blank) {
     xl_target from, to, mask = {0, false};
     int rc;
@@ -934,7 +934,7 @@ int hal_display_accel_blit_framebuffer(char src, char dst, int x1, int y1, int x
 }
 
 /* BLIT x1, y1, x2, y2, w, h (clipped already): a copy where drawing goes. */
-bool hal_display_accel_blit_move(int x1, int y1, int x2, int y2, int w, int h) {
+bool x11_display_accel_blit_move(int x1, int y1, int x2, int y2, int w, int h) {
     xl_target t;
     ready();
     t = current();
@@ -946,19 +946,19 @@ bool hal_display_accel_blit_move(int x1, int y1, int x2, int y2, int w, int h) {
     return true;
 }
 
-bool hal_display_accel_scroll_h(int pixels, int hres, int vres) {
+bool x11_display_accel_scroll_h(int pixels, int hres, int vres) {
     int a = pixels < 0 ? -pixels : pixels;
     if (a >= hres) return true;
-    return hal_display_accel_blit_move(pixels < 0 ? a : 0, 0, pixels < 0 ? 0 : a, 0, hres - a, vres);
+    return x11_display_accel_blit_move(pixels < 0 ? a : 0, 0, pixels < 0 ? 0 : a, 0, hres - a, vres);
 }
 
-bool hal_display_accel_scroll_v(int lines, int hres, int vres) {
+bool x11_display_accel_scroll_v(int lines, int hres, int vres) {
     int a = lines < 0 ? -lines : lines;
     if (a >= vres) return true;
-    return hal_display_accel_blit_move(0, lines > 0 ? a : 0, 0, lines > 0 ? 0 : a, hres, vres - a);
+    return x11_display_accel_blit_move(0, lines > 0 ? a : 0, 0, lines > 0 ? 0 : a, hres, vres - a);
 }
 
-bool hal_display_accel_line(int x1, int y1, int x2, int y2, int w, int c) {
+bool x11_display_accel_line(int x1, int y1, int x2, int y2, int w, int c) {
     xl_target t;
     if (w == 0) return true;
     /* across or down with positive width: DrawRectangle */
@@ -1009,7 +1009,7 @@ static void ellipse(xl_target t, uint32_t p, int x, int y, double rx, double ry,
         xl_ellipse(t, p, c16(x - rx), c16(y - ry), c16(2 * rx), c16(2 * ry), line_width, false);
 }
 
-bool hal_display_accel_circle(int x, int y, int radius, int w, int c, int fill, double aspect) {
+bool x11_display_accel_circle(int x, int y, int radius, int w, int c, int fill, double aspect) {
     xl_target t;
     double rx = radius * aspect, ry = radius;
     if (pix_scale != 1) return false;
@@ -1033,7 +1033,7 @@ bool hal_display_accel_circle(int x, int y, int radius, int w, int c, int fill, 
     return true;
 }
 
-bool hal_display_accel_triangle(int x0, int y0, int x1, int y1, int x2, int y2, int c, int fill) {
+bool x11_display_accel_triangle(int x0, int y0, int x1, int y1, int x2, int y2, int c, int fill) {
     xl_target t;
     if (pix_scale != 1) return false;
     int16_t s[12] = {c16(x0), c16(y0), c16(x1), c16(y1), c16(x1), c16(y1),
@@ -1305,6 +1305,7 @@ void x11_display_fastgfx_swap(int active) {
     rcache_invalidate_target(xl_frame());
     xl_copy(fast_plane.pm, xl_frame(), 0, 0, win_width, win_height, 0, 0, none);
     present();
+    xl_frame_fence();
 }
 
 void x11_display_fastgfx_close(void) {

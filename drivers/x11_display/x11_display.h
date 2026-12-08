@@ -4,7 +4,7 @@
  *
  * Keeps the screen in an X window and FRAMEBUFFER F / L / FASTGFX back
  * planes in server pixmaps, translating MMBasic drawing primitives and
- * hal_display_accel_* hooks into X requests via x11_link.
+ * hal_display_accel_* hooks (passed on by the port) into X requests via x11_link.
  *
  * The window opens lazily on the first drawing command so console-only
  * programs never connect to an X server. Port-specific concerns (terminal
@@ -85,5 +85,19 @@ unsigned char * x11_display_fastgfx_create(void);
 void x11_display_fastgfx_swap(int active);
 void x11_display_fastgfx_close(void);
 void x11_display_fastgfx_release(void);
+
+/* hal/hal_display_accel.h's hooks, which the port defines and passes on
+ * to the driver in use. */
+bool x11_display_accel_line(int x1, int y1, int x2, int y2, int w, int c);
+bool x11_display_accel_circle(int x, int y, int radius, int w, int c, int fill, double aspect);
+bool x11_display_accel_triangle(int x0, int y0, int x1, int y1, int x2, int y2, int c, int fill);
+bool x11_display_accel_blit_move(int x1, int y1, int x2, int y2, int w, int h);
+bool x11_display_accel_scroll_h(int pixels, int hres, int vres);
+bool x11_display_accel_scroll_v(int lines, int hres, int vres);
+int x11_display_accel_blit_framebuffer(char src, char dst, int x1, int y1, int x2, int y2, int w,
+                                       int h, int blank);
+bool x11_display_accel_takes_frame_rows(void);
+bool x11_display_accel_copy_frame(unsigned char * s, int xstart, int xend, int ystart, int yend,
+                                  int odd);
 
 #endif /* X11_DISPLAY_H */
