@@ -818,6 +818,7 @@ void bc_bridge_call_fun(BCVMState * vm, uint16_t fun_idx, const uint8_t * args, 
     MMFLOAT saved_fret = fret;
     int64_t saved_iret = iret;
     unsigned char * saved_sret = sret;
+    unsigned char * saved_cmdline = cmdline;
     int saved_local_index = g_LocalIndex;
     int local_map[VM_MAX_LOCALS];
     int bridge_level = 0;
@@ -844,6 +845,9 @@ void bc_bridge_call_fun(BCVMState * vm, uint16_t fun_idx, const uint8_t * args, 
         ep = GetTempMemory(1);
         ep[0] = 0;
     }
+    /* In the interpreter a function runs inside a statement, with cmdline
+     * on that statement's arguments; the file functions read it. */
+    if (!cmdline) cmdline = ep;
 
     /* An error in the function under ON ERROR SKIP/IGNORE comes back here:
      * put the interpreter's and the VM's state back, then hand the error on
@@ -869,6 +873,7 @@ void bc_bridge_call_fun(BCVMState * vm, uint16_t fun_idx, const uint8_t * args, 
         fret = saved_fret;
         iret = saved_iret;
         sret = saved_sret;
+        cmdline = saved_cmdline;
         longjmp(ErrNext, 1);
     }
 
@@ -942,6 +947,7 @@ cleanup:
     /* Restore interpreter context */
     targ = saved_targ;
     ep = saved_ep;
+    cmdline = saved_cmdline;
     fret = saved_fret;
     iret = saved_iret;
     sret = saved_sret;

@@ -1762,6 +1762,48 @@ static int source_find_fun_token(const char * name) {
     return -1;
 }
 
+/* The ')' that closes a call whose arguments start at p, or NULL. */
+static const char * source_skip_call_args(const char * p) {
+    int depth = 1;
+    for (; *p; p++) {
+        if (*p == '"') {
+            p++;
+            while (*p && *p != '"') p++;
+            if (!*p) return NULL;
+        } else if (*p == '(') {
+            depth++;
+        } else if (*p == ')' && --depth == 0) {
+            return p;
+        }
+    }
+    return NULL;
+}
+
+/* The type of MM.INFO(key ...), which fun_info decides by its key. */
+static uint8_t source_mm_info_type(const char * args) {
+    static const char * const strs[] = {"AUTORUN", "CPUSPEED", "CURRENT", "DEVICE", "DRIVE",
+                                        "ERRMSG", "ID", "LINE", "MODIFIED", "PIN", "PATH",
+                                        "PLATFORM", "SDCARD", "PLAYING", "SOUND", "TOUCH",
+                                        "TRACK", "LCDPANEL", NULL};
+    static const char * const option_strs[] = {"AUTORUN", "AUDIO", "AUTOREFRESH", "ANGLE",
+                                               "DEFAULT", "KEYBOARD", "EXPLICIT", "CONSOLE",
+                                               "SSID", NULL};
+    char word[16], word2[16];
+    source_bridge_first_word(args, word, sizeof(word));
+    const char * q = args;
+    while (*q == ' ' || *q == '\t') q++;
+    while (isalnum((unsigned char)*q) || *q == '_') q++;
+    source_bridge_first_word(q, word2, sizeof(word2));
+
+    if (strcmp(word, "VERSION") == 0 || strcmp(word, "UPTIME") == 0) return T_NBR;
+    if (strcmp(word, "OPTION") == 0) return source_word_in(word2, option_strs) ? T_STR : T_INT;
+    if (strcmp(word, "BOOT") == 0) return strcmp(word2, "COUNT") == 0 ? T_INT : T_STR;
+    if (strcmp(word, "SYSTEM") == 0) return strcmp(word2, "I2C") == 0 ? T_STR : T_INT;
+    if (strcmp(word, "TCP") == 0) return strcmp(word2, "PATH") == 0 ? T_STR : T_INT;
+    if (strcmp(word, "IP") == 0) return T_STR;
+    return source_word_in(word, strs) ? T_STR : T_INT;
+}
+
 static uint8_t source_parse_primary(BCSourceFrontend * fe, BCCompiler * cs, const char ** pp) {
     const char * p = *pp;
     source_skip_space(&p);
@@ -1861,6 +1903,20 @@ static uint8_t source_parse_primary(BCSourceFrontend * fe, BCCompiler * cs, cons
             source_emit_syscall_noaux(cs, BC_SYS_MM_FONTWIDTH, 0);
         } else if (source_keyword(&q, "FONTHEIGHT")) {
             source_emit_syscall_noaux(cs, BC_SYS_MM_FONTHEIGHT, 0);
+        } else if (source_keyword(&q, "LINE")) {
+            /* The line the program is on: the line this is compiled from. */
+            source_skip_space(&q);
+            if (*q != ')') {
+                bc_set_error(cs, "Expected ')' after MM.INFO");
+                *pp = q;
+                return 0;
+            }
+            char num[12];
+            int n = snprintf(num, sizeof(num), "%u", (unsigned)cs->current_line);
+            bc_emit_byte(cs, OP_PUSH_STR);
+            bc_emit_u16(cs, bc_add_constant_string(cs, (const uint8_t *)num, n));
+            *pp = q + 1;
+            return T_STR;
         } else if (source_keyword(&q, "COMPILE")) {
             /* The interpreter's fun_info answers this one (a string). */
             source_skip_space(&q);
@@ -1874,9 +1930,22 @@ static uint8_t source_parse_primary(BCSourceFrontend * fe, BCCompiler * cs, cons
             *pp = q + 1;
             return T_STR;
         } else {
-            bc_set_error(cs, "Unsupported VM function: MM.INFO");
-            *pp = q;
-            return 0;
+            /* Any other key: the interpreter's fun_info answers it. */
+            int tok_idx = source_find_fun_token("MM.INFO(");
+            const char * end = source_skip_call_args(q);
+            if (!end || tok_idx < 0) {
+                bc_set_error(cs, "Expected ')' after MM.INFO");
+                *pp = q;
+                return 0;
+            }
+            uint8_t type = source_mm_info_type(q);
+            source_emit_bridge_fun_args(cs,
+                                        type == T_STR   ? OP_BRIDGE_FUN_S
+                                        : type == T_NBR ? OP_BRIDGE_FUN_F
+                                                        : OP_BRIDGE_FUN_I,
+                                        tok_idx, info_paren, end + 1);
+            *pp = end + 1;
+            return type;
         }
         source_skip_space(&q);
         if (*q != ')') {
@@ -2088,7 +2157,9 @@ static uint8_t source_parse_primary(BCSourceFrontend * fe, BCCompiler * cs, cons
             return T_NBR;
         }
 
-        if (source_name_eq(name, name_len, "STR$") && *after_name == '(') {
+        if (source_name_eq(name, name_len, "STR$") && *after_name == '(' &&
+            source_top_level_commas(after_name + 1) == 0) {
+            /* The formatted forms, STR$(x, m[, n[, c$]]), are bridged. */
             p = after_name + 1;
             uint8_t arg_type = source_parse_expression(fe, cs, &p);
             if (arg_type == T_STR) bc_set_error(cs, "STR$ requires a numeric argument");
