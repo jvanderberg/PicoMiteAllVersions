@@ -195,6 +195,8 @@ void InitVarSlots(void);
 void VarChunksForget(void);
 void VarChunkSeed(void);
 void VarRecordRelease(int slot, bool blocked);
+int IsGlobalData(void * data);   // a pointer kept past the statement must be to a global's data
+void RequireGlobal(void * data); // (the error when it is not)
 // a short string kept in its own record (val.s == &dims[1]), not in a heap
 // block of its own: never free it
 #define VAR_INLINE_STR(r) ((void *)(r)->val.s == (void *)&(r)->dims[1])

@@ -393,6 +393,7 @@ int MIPS16 audio_cmd_play_common(void) {
         int64_t * aint;
         skipspace(tp);
         int size = parseintegerarray(tp, &aint, 1, 1, NULL, false);
+        RequireGlobal(aint); // read by PLAY SOUND while it plays
         if (size != 1024) error("Array size");
         usertable = (unsigned short *)aint;
         return 1;

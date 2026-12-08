@@ -1679,11 +1679,19 @@ void cmd_ir(void) {
         if (IrState != IR_CLOSED) error("Already open");
         if (argc % 2 == 0 || argc == 0) error("Invalid syntax");
         IrVarType = 0;
-        IrDev = findvar(argv[0], V_FIND);
+        {
+            void * v = findvar(argv[0], V_FIND);
+            RequireGlobal(v); // the timer interrupt writes through IrDev
+            IrDev = v;
+        }
         if (VREC(g_VarIndex)->type & T_CONST) error("Cannot change a constant");
         if (VREC(g_VarIndex)->type & T_STR) error("Invalid variable");
         if (VREC(g_VarIndex)->type & T_NBR) IrVarType |= 0b01;
-        IrCmd = findvar(argv[2], V_FIND);
+        {
+            void * v = findvar(argv[2], V_FIND);
+            RequireGlobal(v); // the timer interrupt writes through IrCmd
+            IrCmd = v;
+        }
         if (VREC(g_VarIndex)->type & T_CONST) error("Cannot change a constant");
         if (VREC(g_VarIndex)->type & T_STR) error("Invalid variable");
         if (VREC(g_VarIndex)->type & T_NBR) IrVarType |= 0b10;
@@ -1897,6 +1905,10 @@ void cmd_keypad(void) {
             keypadrows = getint(argv[8], 1, 31);
             keypadcols = getint(argv[12], 1, 31);
             parsefloatrarray(argv[0], &a1float, 1, 2, dims, false);
+            if (!IsGlobalData(a1float)) { // read on every scan
+                keypadcols = keypadrows = 0;
+                RequireGlobal(a1float);
+            }
             if (dims[0] - g_OptionBase + 1 != keypadrows) {
                 keypadcols = keypadrows = 0;
                 error("Array row count mismatch");
@@ -1906,6 +1918,10 @@ void cmd_keypad(void) {
                 error("Array column count mismatch");
             }
             KeypadVar = findvar(argv[2], V_FIND);
+            if (!IsGlobalData(KeypadVar)) { // written on every key
+                keypadcols = keypadrows = 0;
+                RequireGlobal(KeypadVar);
+            }
             if (VREC(g_VarIndex)->type & T_CONST) {
                 keypadcols = keypadrows = 0;
                 error("Cannot change a constant");
@@ -1947,6 +1963,7 @@ void cmd_keypad(void) {
             if (argc % 2 == 0 || argc < 17) error("Invalid syntax");
             if (KeypadInterrupt != NULL) error("Already open");
             KeypadVar = findvar(argv[0], V_FIND);
+            RequireGlobal(KeypadVar); // written on every key
             if (VREC(g_VarIndex)->type & T_CONST) error("Cannot change a constant");
             if (!(VREC(g_VarIndex)->type & T_NBR)) error("Floating point variable required");
             IntPollArm();
@@ -2764,9 +2781,11 @@ void cmd_adc(void) {
          * is unified. */
         int dims[MAXDIM] = {0};
         int card1 = parseintegerarray(argv[0], &adcval, 1, 1, dims, true);
+        RequireGlobal(adcval); // filled by DMA in the background
         adcint1 = (uint8_t *)adcval;
         adcval = NULL;
         ADCmax = parseintegerarray(argv[2], &adcval, 2, 1, dims, true);
+        RequireGlobal(adcval);
         adcint2 = (uint8_t *)adcval;
         if (card1 != ADCmax) error("Array size mismatch %,%", card1, ADCmax);
         ADCmax *= 8;
@@ -2802,19 +2821,23 @@ void cmd_adc(void) {
             ADCbottom[i] = 0;
         }
         ADCmax = parsefloatrarray(argv[0], (MMFLOAT **)&a1float, 1, 1, NULL, true);
+        if (ADCInterrupt) RequireGlobal((void *)a1float); // filled after the command returns
         if (argc >= 3 && *argv[2]) {
             if (ADCopen < 2) error("Second channel not open");
             card = parsefloatrarray(argv[2], (MMFLOAT **)&a2float, 2, 1, NULL, true);
+            if (ADCInterrupt) RequireGlobal((void *)a2float);
             if (card != ADCmax) error("Array size mismatch");
         }
         if (argc >= 5 && *argv[4]) {
             if (ADCopen < 3) error("Third channel not open");
             card = parsefloatrarray(argv[4], (MMFLOAT **)&a3float, 3, 1, NULL, true);
+            if (ADCInterrupt) RequireGlobal((void *)a3float);
             if (card != ADCmax) error("Array size mismatch");
         }
         if (argc >= 7 && *argv[6]) {
             if (ADCopen < 4) error("Fourth channel not open");
             card = parsefloatrarray(argv[6], (MMFLOAT **)&a4float, 4, 1, NULL, true);
+            if (ADCInterrupt) RequireGlobal((void *)a4float);
             if (card != ADCmax) error("Array size mismatch");
         }
         if (argc >= 11) {

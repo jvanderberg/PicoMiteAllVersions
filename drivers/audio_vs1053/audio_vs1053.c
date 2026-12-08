@@ -157,8 +157,10 @@ void audio_vs1053_play_stream(unsigned char * args) {
     void * ptr1 = NULL;
     int64_t * aint;
     streamsize = parseintegerarray(argv[0], &aint, 1, 1, NULL, true) * 8;
+    RequireGlobal(aint); // read by the audio interrupt
     streambuffer = (char *)aint;
     ptr1 = findvar(argv[2], V_FIND | V_EMPTY_OK | V_NOFIND_ERR);
+    RequireGlobal(ptr1); // written by the audio interrupt
     if (VREC(g_VarIndex)->type & T_INT) {
         if (VREC(g_VarIndex)->dims[0] != 0) error("Argument 2 must be an integer");
         streamreadpointer = (int *)ptr1;
@@ -166,6 +168,7 @@ void audio_vs1053_play_stream(unsigned char * args) {
         error("Argument 2 must be an integer");
     }
     ptr1 = findvar(argv[4], V_FIND | V_EMPTY_OK | V_NOFIND_ERR);
+    RequireGlobal(ptr1); // read by the audio interrupt
     if (VREC(g_VarIndex)->type & T_INT) {
         if (VREC(g_VarIndex)->dims[0] != 0) error("Argument 3 must be an integer");
         streamwritepointer = (int *)ptr1;

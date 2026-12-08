@@ -240,6 +240,7 @@ static void rp2_play_load_sound(unsigned char * args) {
     int64_t * aint;
     skipspace(args);
     int size = parseintegerarray(args, &aint, 1, 1, NULL, false);
+    RequireGlobal(aint); // read by PLAY SOUND while it plays
     if (size != 1024) error("Array size");
     usertable = (unsigned short *)aint;
 }
@@ -297,14 +298,24 @@ static void rp2_play_array(unsigned char * args) {
     if (!(CurrentlyPlaying == P_NOTHING || CurrentlyPlaying == P_STOP || CurrentlyPlaying == P_WAVOPEN ||
           CurrentlyPlaying == P_ARRAY || CurrentlyPlaying == P_PAUSE_ARRAY))
         error("Sound output in use for $", PlayingStr[CurrentlyPlaying]); // the buffers below belong to whatever is playing
-    arraysize = parseintegerarray(argv[0], (int64_t **)&leftarray, 1, 1, NULL, false);
-    if (parseintegerarray(argv[2], (int64_t **)&rightarray, 2, 1, NULL, false) != arraysize) error("Array size mismatch");
-    arraysize *= 4;
-    freq = getnumber(argv[4]);
-    if (freq < 10.0 || freq > 48000.0) error("Invalid frequency 10.0 - 48000.0");
-    arraypos = 0;
-    if (argc >= 7 && *argv[6]) arraypos = getint(argv[6], 0, arraysize - 1);
-    if (argc >= 9 && *argv[8]) arraysize = getint(argv[8], arraypos, arraysize);
+    {
+        // what may be playing keeps its arrays and positions until all of these pass
+        int64_t *l, *r;
+        int lsize = parseintegerarray(argv[0], &l, 1, 1, NULL, false);
+        RequireGlobal(l); // read while it plays
+        int rsize = parseintegerarray(argv[2], &r, 2, 1, NULL, false);
+        RequireGlobal(r);
+        if (rsize != lsize) error("Array size mismatch");
+        int size = lsize * 4, pos = 0;
+        freq = getnumber(argv[4]);
+        if (freq < 10.0 || freq > 48000.0) error("Invalid frequency 10.0 - 48000.0");
+        if (argc >= 7 && *argv[6]) pos = getint(argv[6], 0, size - 1);
+        if (argc >= 9 && *argv[8]) size = getint(argv[8], pos, size);
+        leftarray = (short *)l;
+        rightarray = (short *)r;
+        arraysize = size;
+        arraypos = pos;
+    }
     WAVInterrupt = NULL; // a finished earlier sound's handler must not fire again when this ends
     if (argc == 11) {
         if (!CurrentLinePtr) error("No program running");

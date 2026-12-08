@@ -1649,6 +1649,7 @@ void cmd_math(void) {
                 MMFLOAT * q1 = NULL;
                 int channel = getint(argv[0], 1, MAXPID);
                 int card = parsefloatrarray(argv[2], &q1, 2, 1, NULL, true);
+                RequireGlobal(q1); // used and updated on every PID tick
                 PIDchannels[channel].PIDparams = (PIDController *)q1;
                 if (card != 14) error("Argument 2 must be a 14 element floating point array");
                 if (PIDchannels[channel].PIDparams->T < 0.001) error("Invalid update rate");

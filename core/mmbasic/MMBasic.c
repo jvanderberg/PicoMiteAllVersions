@@ -664,6 +664,30 @@ void VarRecordRelease(int slot, bool blocked) {
     g_slotrec[slot] = blocked ? &g_blockedrec : &g_emptyrec;
 }
 
+// For a command that keeps a pointer to the variable it was given, for an
+// interrupt, a callback, DMA or a later statement to use: call it straight
+// after the findvar or parse*array that found the variable (g_VarIndex), with
+// what that returned. A LOCAL's record is cleared and its data freed when its
+// SUB returns, while the pointer would still be used. A parameter or a STATIC
+// is a local that points at another variable's data: it is allowed when that
+// is a global's.
+int IsGlobalData(void * data) {
+    if (g_VarIndex >= MAXLOCALVARS) return true; // a global
+    if (VREC(g_VarIndex)->type & T_PTR) {
+        unsigned char * d = (unsigned char *)data;
+        for (int k = 0; k < g_varmem.chunks; k++)
+            if (d >= (unsigned char *)g_varmem.chunk[k] && d < (unsigned char *)(g_varmem.chunk[k] + VARCHUNK))
+                return true; // inside a global's record: a scalar's value, or a short string
+        for (int i = MAXLOCALVARS; i < MAXVARS; i++)
+            if (VREC(i)->name[0] != 0 && VREC(i)->type != T_BLOCKED && VREC(i)->val.s == d)
+                return true; // a global array's or string's data, passed whole
+    }
+    return false;
+}
+void RequireGlobal(void * data) {
+    if (!IsGlobalData(data)) error("Must be a global variable");
+}
+
 // Initialise MMBasic
 void MIPS16 InitBasic(void) {
     DefaultType = T_NBR;
