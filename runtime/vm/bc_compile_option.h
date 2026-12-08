@@ -9,9 +9,30 @@
 
 #include <stddef.h>
 
-/* Called by RUN after PrepareProgram. Returns 1 when the VM ran the
- * program, 0 when the caller must interpret it. */
-int bc_run_compiled_program(void);
+/* Called by RUN and CHAIN after PrepareProgram. Returns 1 when the VM ran
+ * the program, 0 when the caller must interpret it. keep_vars (CHAIN):
+ * the program starts with the interpreter's variables. */
+int bc_run_compiled_program(int keep_vars);
+
+/* RUN and CHAIN while the VM runs a program: bc_run_request unwinds the
+ * VM, and the RUN, FRUN or CONTINUE that started it takes the request
+ * (bc_run_take_request) and starts the next program. */
+#define BC_REQUEST_RUN 1
+#define BC_REQUEST_RUN_CMM2 2
+#define BC_REQUEST_CHAIN 3
+int bc_vm_running(void);
+void bc_run_request(int kind, const char * file, const char * args);
+/* The request, as RUN's "file",args in buf (MAXSTRLEN + 1 bytes) with the
+ * arguments at buf + *args_at; 0 when there is none. */
+int bc_run_take_request(char * buf, int * args_at);
+
+/* CONTINUE after the VM's program stopped on an error or a break: returns
+ * 0 when ContinuePoint is not the VM's, else goes on with the program and
+ * returns when it ends (longjmp to mark if it stops again). */
+int bc_run_continue(void);
+
+/* The heap was cleared: the stopped program and any request went with it. */
+void bc_run_forget_stopped(void);
 
 /* MM.INFO(COMPILE) text: "OFF", "ON" (nothing run yet), "VM", or
  * "TEXT: <reason>" for a RUN that fell back to the interpreter. */

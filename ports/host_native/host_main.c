@@ -339,6 +339,23 @@ char * read_basic_source_file(const char * filename) {
  */
 extern int host_error_reported; /* host_runtime.c: error() reported an error */
 
+/* Puts the test program in program memory, as LOAD does. The loader
+ * reports a refused program through error(), as LOAD does at the prompt. */
+static void load_test_program(const char * source_text) {
+    mmbasic_runtime_port_begin();
+    start_capture(load_output, CAPTURE_SIZE);
+    if (setjmp(mark) == 0) {
+        mark_armed = 1;
+        g_load_failed = mmbasic_tokenise_source_to_progmem(source_text,
+                                                           MMBASIC_SOURCE_FLAGS_HOST_LOAD) != 0;
+    } else {
+        error_in_recovery = 0;
+        g_load_failed = 1;
+    }
+    stop_capture();
+    mark_armed = 0;
+}
+
 static int run_interpreter(char * output, int outsize) {
     if (g_load_failed) {
         snprintf(output, outsize, "%s", load_output);
@@ -930,22 +947,7 @@ int main(int argc, char ** argv) {
     char * source_text = read_basic_source_file(filename);
     if (!source_text) return 1;
 
-    if (mode != MODE_VM_SOURCE_ONLY) {
-        /* The loader reports a refused program through error(), as LOAD
-         * does at the prompt. */
-        mmbasic_runtime_port_begin();
-        start_capture(load_output, CAPTURE_SIZE);
-        if (setjmp(mark) == 0) {
-            mark_armed = 1;
-            g_load_failed = mmbasic_tokenise_source_to_progmem(source_text,
-                                                               MMBASIC_SOURCE_FLAGS_HOST_LOAD) != 0;
-        } else {
-            error_in_recovery = 0;
-            g_load_failed = 1;
-        }
-        stop_capture();
-        mark_armed = 0;
-    }
+    if (mode != MODE_VM_SOURCE_ONLY) load_test_program(source_text);
 
     if (mode == MODE_INTERP_ONLY) {
         /* Interpreter only */
@@ -1028,6 +1030,7 @@ int main(int argc, char ** argv) {
         size_t vm_heap_hw = bc_alloc_bytes_high_water();
 
         printf("--- Compiled RUN ---\n");
+        load_test_program(source_text); /* the interpreter's RUN or CHAIN may have replaced it */
         bc_alloc_reset();
         int r3 = run_compiled(compiled_output, CAPTURE_SIZE);
         char compile_status[160];

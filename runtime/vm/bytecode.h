@@ -325,8 +325,8 @@ typedef enum {
      * Every line starts with OP_LINE_N instead of OP_LINE, and every further
      * `:` statement with OP_STMT. ON ERROR SKIP counts one statement at each
      * marker, and an error under ON ERROR SKIP/IGNORE resumes at the next
-     * one: `next` is the distance from the end of the marker to the next
-     * OP_LINE_N or OP_STMT (0xFFFF: none). */
+     * one, as CONTINUE after an error does: `next` is the distance from the
+     * end of the marker to the next OP_LINE_N or OP_STMT (0xFFFF: none). */
     OP_LINE_N = 0x6B,     /* lineno:16 next:16 */
     OP_STMT = 0x6C,       /* next:16 */
     OP_STMT_COUNT = 0x6D, /* — counts a statement that is not a resume point (a single-line IF's THEN or ELSE statement) */
@@ -516,7 +516,6 @@ typedef enum {
     BC_SYS_FILE_PRINT_STR,
     BC_SYS_FILE_PRINT_NEWLINE,
     BC_SYS_FILE_LINE_INPUT,
-    BC_SYS_RUN,
 } BCSyscallId;
 
 typedef enum {
@@ -782,6 +781,11 @@ typedef struct {
     uint32_t lines_end;   /* code offset where the program's lines end */
     uint32_t stmt_link;   /* offset of the `next` operand still to patch, or BC_NO_STMT_LINK */
     uint8_t stmt_markers; /* the program can set ON ERROR SKIP/IGNORE: emit statement markers */
+    /* After compact, in a program without statement markers: each line's
+     * code offset, where CONTINUE goes on after an error in the line before
+     * (NULL when there was no room for it). */
+    uint16_t * line_starts;
+    uint16_t line_start_count;
 
     /* Label map (allocated: BC_MAX_LABELS entries) */
     BCLabelMap * labelmap;
@@ -1007,6 +1011,7 @@ typedef struct {
     /* Error reporting */
     uint16_t current_line;
     uint8_t * stmt_next; /* where the next statement starts (ON ERROR SKIP) */
+    uint8_t * resume_pc; /* while a loop's jump polls for a break: where CONTINUE goes on */
 
     /* The last lines run, for TRACE LIST: ring[(idx - 1) & mask] is the newest,
      * 0 an unused entry. bc_vm_trace_publish() hands them to the interpreter. */
@@ -1041,17 +1046,22 @@ void bc_vm_init(BCVMState * vm, BCCompiler * cs);
 void bc_vm_execute(BCVMState * vm);
 void bc_vm_error(BCVMState * vm, const char * msg, ...);
 void bc_vm_release_arrays(BCVMState * vm);
+void bc_vm_prepare_continue(BCVMState * vm);
 
 /* Commands */
 int bc_run_source_string(const char * source, const char * source_name);
 int bc_try_compile_line(const char * line);
 void bc_run_immediate(const char * line);
-void bc_run_file(const char * filename);
 
 /* Bridge */
 void bc_bridge_call_cmd(BCVMState * vm, const uint8_t * tok, uint16_t len);
 void bc_bridge_call_fun(BCVMState * vm, uint16_t fun_idx, const uint8_t * args, uint16_t arg_len, uint8_t ret_type);
 void bc_bridge_reset_sync(void);
+void bc_bridge_publish(BCVMState * vm);
+void bc_bridge_import(BCVMState * vm);
+void bc_bridge_hide_subfun(void);
+void bc_bridge_show_subfun(void);
+void bc_bridge_forget_subfun_buffer(void);
 
 /* Tokenise `source` into a RAM side-buffer and populate subfun[] (and
  * funtbl[] on rp2350) so bridged FindSubFun lookups can resolve

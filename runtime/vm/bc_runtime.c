@@ -189,6 +189,9 @@ void port_bc_runtime_free_source(const char ** source);
 #define BC_RUN_PROGRAM 0x2   /* RUN / bare FRUN: ProgMemory and subfun[] are already \
                               * prepared; `source` is a BC_ALLOC'd listing of them \
                               * that bc_run_core frees */
+#define BC_RUN_IMPORT 0x4    /* CHAIN: start with the interpreter's variables */
+#define BC_RUN_COMPILED 0x8  /* RUN under OPTION COMPILE: RUN's caller takes its \
+                              * RUN and CHAIN requests, not FRUN */
 
 /* What MM.INFO(COMPILE) reports about the program run last. */
 typedef enum {
@@ -234,6 +237,28 @@ static void bc_run_format_nem(char * msg, size_t len, const char * stage) {
 
 /* Set when the last bc_run_core execution ended in an error. */
 static volatile int g_run_errored = 0;
+
+/* A VM run: what it needs to go on after a stop, and to be freed. */
+typedef struct {
+    BCCompiler * cs;
+    BCVMState * vm;
+    unsigned char * prog_memory; /* ProgMemory while it runs: FRUN of a file's tokenised copy */
+    char * name;                 /* FRUN: the file ("" the program in memory), for a bare RUN */
+    int flags;                   /* bc_run_core's */
+} BCRun;
+
+/* The program an error or a break stopped, kept for CONTINUE. Its memory
+ * is on the heap, so clearing the heap forgets it (bc_run_forget_stopped).
+ * While it waits, ContinuePoint is bc_continue_point. */
+static BCRun g_stopped;
+static unsigned char bc_continue_point[2] = {0, 0};
+static unsigned char bc_no_continue[2] = {0, 0}; /* a stop CONTINUE cannot go on from */
+
+/* RUN or CHAIN while the VM runs: the file, then the command line
+ * arguments, on the heap until whoever started the VM takes them. */
+static int g_request_kind;
+static char * g_request;
+static int g_vm_depth; /* VM runs in progress */
 
 /* The VM running a program whose lines are in ProgMemory (RUN, FRUN, and
  * FRUN of a file, whose lines are in the bridge's tokenised copy), for
@@ -298,7 +323,10 @@ void bc_vm_trace_print(unsigned line) {
 /* Compiles `source` and runs it on the VM. Returns -1 when the program
  * could not be started (only with `fail`, which then holds the reason),
  * otherwise whether the source buffer was released. */
-static int bc_run_core(const char * source, const char * source_name, int flags,
+static int bc_run_execute(BCRun * r, int import);
+static void bc_run_finish(BCRun * r, int stopped);
+
+static int bc_run_core(const char * source, const char * source_name, int flags, char * name,
                        char * fail, size_t fail_len) {
     char msg[192];
     int err;
@@ -526,11 +554,12 @@ static int bc_run_core(const char * source, const char * source_name, int flags,
     VMRUN_DBG("VM: execute\r\n");
     if (!is_immediate) bc_compile_status_set(BC_COMPILE_STATUS_VM, NULL);
 
-    jmp_buf saved_mark;
-    jmp_buf saved_err_next;
-    memcpy(saved_mark, mark, sizeof(jmp_buf));
-    memcpy(saved_err_next, ErrNext, sizeof(jmp_buf));
-
+    BCRun run;
+    memset(&run, 0, sizeof(run));
+    run.cs = cs;
+    run.vm = vm;
+    run.name = name;
+    run.flags = flags;
     /* Point ProgMemory at the bridge's tokenised program buffer for the
      * duration of the VM run. Bridged interpreter commands that scan
      * the program — findlabel (TILEMAP CREATE / READ via label / RESTORE
@@ -540,23 +569,49 @@ static int bc_run_core(const char * source, const char * source_name, int flags,
      * how `Cannot find label` surfaces in bridged TILEMAP CREATE under
      * FRUN. Skip the swap in immediate mode (no source program) and for
      * RUN (ProgMemory already holds the program). */
-    unsigned char * saved_prog_memory = ProgMemory;
-    if (bridge_copy) {
-        unsigned char * bridge_buf = bc_bridge_get_prog_buf();
-        if (bridge_buf) ProgMemory = bridge_buf;
-    }
-
-    BCVMState * saved_program_vm = g_program_vm;
-    g_program_vm = (from_program || (bridge_copy && ProgMemory != saved_prog_memory)) ? vm : NULL;
+    if (bridge_copy) run.prog_memory = bc_bridge_get_prog_buf();
 
     bc_crash_checkpoint(BC_CK_VM_EXECUTE, "bc_vm_execute");
+    int stopped = bc_run_execute(&run, (flags & BC_RUN_IMPORT) != 0);
+    g_run_errored = stopped;
+    bc_crash_checkpoint(BC_CK_VM_CLEANUP, "vm_execute returned");
+    VMRUN_DBG("VM: returned\r\n");
+    bc_run_finish(&run, stopped);
+    return source_released;
+}
+
+/* Runs r's VM from where it stands until its program ends, stops on an
+ * error or a break, or leaves for a RUN or CHAIN. Returns 1 when it
+ * stopped. import: first take the interpreter's variables. */
+static int bc_run_execute(BCRun * r, int import) {
+    BCVMState * vm = r->vm;
+    const int from_program = (r->flags & BC_RUN_PROGRAM) != 0;
+    jmp_buf saved_mark;
+    jmp_buf saved_err_next;
+    memcpy(saved_mark, mark, sizeof(jmp_buf));
+    memcpy(saved_err_next, ErrNext, sizeof(jmp_buf));
+    unsigned char * saved_prog_memory = ProgMemory;
+    unsigned char * saved_current_line = CurrentLinePtr;
+    unsigned char * saved_nextstmt = nextstmt;
+    const int saved_local_index = g_LocalIndex;
+    const int saved_exec_depth = ExecDepth;
+    volatile int stopped = 0, unwound = 0;
+
+    if (r->prog_memory) ProgMemory = r->prog_memory;
+    BCVMState * saved_program_vm = g_program_vm;
+    g_program_vm = (from_program || (r->prog_memory && ProgMemory != saved_prog_memory)) ? vm : NULL;
+
+    g_vm_depth++;
     if (setjmp(mark) == 0) {
         mark_armed = 1;
+        if (import) bc_bridge_import(vm);
         bc_vm_execute(vm);
     } else {
         error_in_recovery = 0;
-        g_run_errored = 1;
+        unwound = 1;
+        stopped = (g_request == NULL);
     }
+    g_vm_depth--;
     if (g_program_vm && !from_program) {
         /* FRUN of a file: its lines go with the bridge's copy of it. */
         for (int k = 0; k < TRACE_BUFF_SIZE; k++) TraceBuff[k] = NULL;
@@ -565,24 +620,136 @@ static int bc_run_core(const char * source, const char * source_name, int flags,
         bc_vm_trace_publish();
     }
     g_program_vm = saved_program_vm;
-    bc_crash_checkpoint(BC_CK_VM_CLEANUP, "vm_execute returned");
-    VMRUN_DBG("VM: returned\r\n");
 
     ProgMemory = saved_prog_memory;
     memcpy(mark, saved_mark, sizeof(jmp_buf));
     memcpy(ErrNext, saved_err_next, sizeof(jmp_buf));
+    if (unwound) {
+        /* out of a bridged statement: the locals it gave the interpreter */
+        ClearVars(saved_local_index + 1, true);
+        ClearTempMemory();
+    }
+    g_LocalIndex = saved_local_index;
+    ExecDepth = saved_exec_depth;
+    CurrentLinePtr = saved_current_line;
+    nextstmt = saved_nextstmt;
+    return stopped;
+}
 
-    bc_vm_free(vm);
-    bc_compiler_free(cs);
+static void bc_run_release(BCRun * r, int reset_io) {
+    bc_vm_free(r->vm);
+    bc_compiler_free(r->cs);
     bc_compile_release_all();
-    BC_FREE(cs);
-    BC_FREE(vm);
-    if (bridge_copy) bc_bridge_release_subfun_buffer();
-    vm_sys_file_reset();
-    vm_sys_graphics_reset();
-    bc_fastgfx_reset();
+    BC_FREE(r->cs);
+    BC_FREE(r->vm);
+    if (!(r->flags & (BC_RUN_IMMEDIATE | BC_RUN_PROGRAM))) bc_bridge_release_subfun_buffer();
+    if (reset_io) {
+        vm_sys_file_reset();
+        vm_sys_graphics_reset();
+        bc_fastgfx_reset();
+    }
     bc_crash_clear();
-    return source_released;
+}
+
+/* Frees the program kept for CONTINUE, leaving the files and the screen
+ * as they are, as the interpreter's stopped program does. */
+static void bc_run_release_stopped(void) {
+    if (!g_stopped.vm) return;
+    BCRun r = g_stopped;
+    memset(&g_stopped, 0, sizeof(g_stopped));
+    if (r.name) BC_FREE(r.name);
+    bc_run_release(&r, 0);
+}
+
+/* Keeps a stopped run for CONTINUE. A FRUN of a file hides its SUB table
+ * from the prompt meanwhile, as when it ends. */
+static int bc_run_park(BCRun * r) {
+    bc_run_release_stopped();
+    char * name = NULL;
+    if (r->name) {
+        name = (char *)BC_ALLOC(strlen(r->name) + 1);
+        if (!name) return 0;
+        strcpy(name, r->name);
+    }
+    if (!(r->flags & BC_RUN_PROGRAM)) bc_bridge_hide_subfun();
+    g_stopped = *r;
+    g_stopped.name = name;
+    return 1;
+}
+
+/* After a run of a program: its variables go to the interpreter, for the
+ * prompt and for CHAIN, then it is kept for CONTINUE when it stopped, or
+ * freed. A stop leaves nextstmt where the prompt takes ContinuePoint from. */
+static void bc_run_finish(BCRun * r, int stopped) {
+    if (!(r->flags & BC_RUN_IMMEDIATE)) {
+        bc_bridge_publish(r->vm);
+        if (stopped) {
+            if (bc_run_park(r)) {
+                nextstmt = bc_continue_point;
+                return;
+            }
+            nextstmt = bc_no_continue;
+        }
+    }
+    bc_run_release(r, 1);
+}
+
+void bc_run_forget_stopped(void) {
+    memset(&g_stopped, 0, sizeof(g_stopped));
+    g_request = NULL;
+    g_request_kind = 0;
+    bc_bridge_forget_subfun_buffer();
+}
+
+int bc_vm_running(void) {
+    return g_vm_depth > 0;
+}
+
+void bc_run_request(int kind, const char * file, const char * args) {
+    size_t flen = strlen(file), alen = strlen(args);
+    char * req = (char *)GetMemory((int)(flen + alen + 2));
+    memcpy(req, file, flen + 1);
+    memcpy(req + flen + 1, args, alen + 1);
+    g_request = req;
+    g_request_kind = kind;
+    longjmp(mark, 1);
+}
+
+int bc_run_take_request(char * buf, int * args_at) {
+    if (!g_request) return 0;
+    const int kind = g_request_kind;
+    const char * file = g_request;
+    const char * args = g_request + strlen(file) + 1;
+    snprintf(buf, MAXSTRLEN + 1, "\"%s\",%s", file, args);
+    *args_at = (int)strlen(file) + 3;
+    FreeMemory((unsigned char *)g_request);
+    g_request = NULL;
+    g_request_kind = 0;
+    return kind;
+}
+
+static void bc_frun_requests(char * name);
+
+int bc_run_continue(void) {
+    if (!g_stopped.vm || ContinuePoint != bc_continue_point) return 0;
+    BCRun r = g_stopped;
+    memset(&g_stopped, 0, sizeof(g_stopped));
+    ContinuePoint = NULL;
+    char name[STRINGSIZE];
+    name[0] = 0;
+    if (r.name) {
+        snprintf(name, sizeof(name), "%s", r.name);
+        BC_FREE(r.name);
+        r.name = name;
+    }
+    if (!(r.flags & BC_RUN_PROGRAM)) bc_bridge_show_subfun();
+    bc_vm_prepare_continue(r.vm);
+    const int stopped = bc_run_execute(&r, 1);
+    g_run_errored = stopped;
+    bc_run_finish(&r, stopped);
+    if (stopped) longjmp(mark, 1);
+    if (!(r.flags & BC_RUN_COMPILED)) bc_frun_requests(name);
+    return 1;
 }
 
 int bc_run_source_string(const char * source, const char * source_name) {
@@ -590,7 +757,12 @@ int bc_run_source_string(const char * source, const char * source_name) {
 }
 
 int bc_run_source_string_ex(const char * source, const char * source_name, int is_immediate) {
-    return bc_run_core(source, source_name, is_immediate ? BC_RUN_IMMEDIATE : 0, NULL, 0);
+    char name[STRINGSIZE];
+    snprintf(name, sizeof(name), "%s", is_immediate ? "" : source_name);
+    int released = bc_run_core(source, source_name, is_immediate ? BC_RUN_IMMEDIATE : 0,
+                               is_immediate ? NULL : name, NULL, 0);
+    if (g_request) bc_frun_requests(name);
+    return released;
 }
 
 /* Lists the program in ProgMemory as source text, one line per program
@@ -632,7 +804,7 @@ static char * bc_list_program_memory(void) {
  * reason goes to MM.INFO(COMPILE)). When the VM run ends in an error, the
  * error has been reported and control returns to the prompt as it would
  * from the interpreter. */
-int bc_run_compiled_program(void) {
+int bc_run_compiled_program(int keep_vars) {
     char why[112];
     g_compile_line = 0;
     if (Option.Compile != 1) {
@@ -648,7 +820,8 @@ int bc_run_compiled_program(void) {
         bc_compile_status_set(BC_COMPILE_STATUS_TEXT, "not enough memory to compile");
         return 0;
     }
-    if (bc_run_core(source, "RUN", BC_RUN_PROGRAM, why, sizeof(why)) < 0) {
+    const int flags = BC_RUN_PROGRAM | BC_RUN_COMPILED | (keep_vars ? BC_RUN_IMPORT : 0);
+    if (bc_run_core(source, "RUN", flags, NULL, why, sizeof(why)) < 0) {
         bc_compile_status_set(BC_COMPILE_STATUS_TEXT,
                               strncmp(why, "NEM", 3) == 0 ? "not enough memory to compile" : why);
         return 0;
@@ -792,6 +965,47 @@ static char * bc_load_source_via_hal(const char * fname_buf) {
     return source;
 }
 
+/* One FRUN: the file name, or ("") the program in memory, on the VM. */
+static void bc_frun_start(char * name, int flags) {
+    if (!*name) {
+        PrepareProgram(true);
+        if (*ProgMemory != T_NEWLINE) error("No program to run");
+        char * source = bc_list_program_memory();
+        if (!source) error("Not enough memory");
+        bc_run_core(source, "FRUN", BC_RUN_PROGRAM | flags, name, NULL, 0);
+        return;
+    }
+    char * source = bc_load_source_via_hal(name);
+    if (!bc_run_core(source, name, flags, name, NULL, 0)) {
+        FreeMemory((unsigned char *)source);
+    }
+}
+
+/* The RUN or CHAIN a program FRUN ran ends with, and the ones those end
+ * with: RUN starts the file it names (or name again) afresh, CHAIN keeps
+ * the variables. name is updated to the file each one runs. */
+static void bc_frun_requests(char * name) {
+    char buf[MAXSTRLEN + 1];
+    int args_at, kind;
+    while ((kind = bc_run_take_request(buf, &args_at)) != 0) {
+        char * args = buf + args_at;
+        buf[args_at - 2] = 0; /* the file name's closing quote */
+        if (buf[1]) {
+            strncpy(name, buf + 1, STRINGSIZE - 5);
+            name[STRINGSIZE - 5] = '\0';
+            if (!strchr(name, '.')) strcat(name, ".bas");
+        }
+        if (kind == BC_REQUEST_CHAIN)
+            do_end(false);
+        else
+            ClearRuntime(true);
+        CtoM((unsigned char *)args);
+        Mstrcpy(cmdlinebuff, (unsigned char *)args);
+        bc_frun_start(name, kind == BC_REQUEST_CHAIN ? BC_RUN_IMPORT : 0);
+        if (g_run_errored) longjmp(mark, 1);
+    }
+}
+
 /*
  * cmd_frun() — The FRUN command
  *
@@ -802,68 +1016,19 @@ static char * bc_load_source_via_hal(const char * fname_buf) {
 void cmd_frun(void) {
     skipspace(cmdline);
     unsigned char * filename = (*cmdline && *cmdline != '\'') ? getCstring(cmdline) : (unsigned char *)"";
-    if (!*filename) {
-        /* Bare FRUN: compile the program in memory. */
-        ClearRuntime(true);
-        PrepareProgram(true);
-        if (*ProgMemory != T_NEWLINE) error("No program to run");
-        char * source = bc_list_program_memory();
-        if (!source) error("Not enough memory");
-        bc_run_core(source, "FRUN", BC_RUN_PROGRAM, NULL, 0);
-        return;
+    char name[STRINGSIZE];
+    name[0] = '\0';
+    if (*filename) {
+        strncpy(name, (const char *)filename, STRINGSIZE - 5);
+        name[STRINGSIZE - 5] = '\0';
+        if (!strchr(name, '.')) strcat(name, ".bas");
     }
-
-    char fname_buf[STRINGSIZE];
-    strncpy(fname_buf, (const char *)filename, STRINGSIZE - 5);
-    fname_buf[STRINGSIZE - 5] = '\0';
-    if (!strchr(fname_buf, '.')) strcat(fname_buf, ".bas");
 
     /* Match RUN's clean execution state.  FRUN compiles source through
      * the interpreter bridge, so stale prompt/program options such as
      * OPTION EXPLICIT must not leak into the next file. */
     ClearRuntime(true);
-
-    char * source = bc_load_source_via_hal(fname_buf);
-    if (!bc_run_source_string(source, fname_buf)) {
-        FreeMemory((unsigned char *)source);
-    }
-}
-
-/*
- * Load and execute a BASIC program from file (RUN syscall).
- * Resets the VM heap, loads source, compiles, executes, then longjmps
- * back to the caller's mark — the outer VM is abandoned. Reads through
- * the interpreter's file table, on a free file number.
- */
-void bc_run_file(const char * filename) {
-    char fname_buf[STRINGSIZE];
-
-    strncpy(fname_buf, filename, STRINGSIZE - 5);
-    fname_buf[STRINGSIZE - 5] = '\0';
-    if (!strchr(fname_buf, '.')) strcat(fname_buf, ".bas");
-
-    int fnbr = FindFreeFileNbr();
-    if (!BasicFileOpen(fname_buf, fnbr, FA_READ)) longjmp(mark, 1);
-    off_t fsize = hal_fs_size(hal_fds[fnbr]);
-    char * source = fsize < 0 ? NULL : (char *)BC_ALLOC((size_t)fsize + 1);
-    if (!source) {
-        FileClose(fnbr);
-        error("Not enough memory");
-    }
-
-    char * p = source;
-    while (!FileEOF(fnbr)) {
-        if ((p - source) >= fsize) break;
-        int c = FileGetChar(fnbr) & 0x7f;
-        if (isprint(c) || c == '\r' || c == '\n' || c == '\t') {
-            if (c == '\t') c = ' ';
-            *p++ = (char)c;
-        }
-    }
-    *p = '\0';
-    FileClose(fnbr);
-
-    bc_run_source_string(source, fname_buf);
-
-    longjmp(mark, 1);
+    bc_frun_start(name, 0);
+    if (g_run_errored) longjmp(mark, 1); /* to the prompt, as RUN's error does */
+    bc_frun_requests(name);
 }

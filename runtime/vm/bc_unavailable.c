@@ -21,9 +21,32 @@ void cmd_frun(void) {
     error("FRUN not available in this build");
 }
 
-int bc_run_compiled_program(void) {
+int bc_run_compiled_program(int keep_vars) {
+    (void)keep_vars;
     return 0;
 }
+
+int bc_vm_running(void) {
+    return 0;
+}
+
+void bc_run_request(int kind, const char * file, const char * args) {
+    (void)kind;
+    (void)file;
+    (void)args;
+}
+
+int bc_run_take_request(char * buf, int * args_at) {
+    (void)buf;
+    (void)args_at;
+    return 0;
+}
+
+int bc_run_continue(void) {
+    return 0;
+}
+
+void bc_run_forget_stopped(void) {}
 
 void bc_compile_status(char * out, size_t len) {
     snprintf(out, len, "%s", Option.Compile == 1 ? "TEXT: no compiler in this build" : "OFF");

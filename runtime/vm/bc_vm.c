@@ -699,14 +699,18 @@ static void bc_vm_for_forget(BCVMState * vm, uint16_t raw_var) {
     }
 }
 
-static void bc_vm_poll_interrupts(void) {
+/* At a loop's backward jump to target: a break here goes on at target
+ * after CONTINUE, the next pass of the loop. */
+static void bc_vm_poll_interrupts(BCVMState * vm, uint8_t * target) {
     static uint32_t loop_poll_counter = 0;
     /* Host --slowdown applies per-backward-branch so FRUN throttles at
      * the same granularity as RUN. No-op on device. */
     hal_time_slowdown_tick();
     loop_poll_counter++;
     if ((loop_poll_counter & 0x3FFu) != 0) return;
+    vm->resume_pc = target;
     CheckAbort();
+    vm->resume_pc = NULL;
     vm_sys_graphics_service();
     check_interrupt();
 }
@@ -933,7 +937,9 @@ static void bc_vm_execute_syscall(BCVMState * vm, uint16_t sysid, uint8_t argc,
         if (ms < 0) bc_vm_error(vm, "Number out of bounds");
         if (ms < 1) return;
         uint64_t until = readusclock() + (uint64_t)ms * 1000ULL;
+        vm->resume_pc = vm->pc; /* a break goes on after the PAUSE */
         while (readusclock() < until) CheckAbort();
+        vm->resume_pc = NULL;
         return;
     }
     case BC_SYS_SETPIN: {
@@ -1276,14 +1282,6 @@ static void bc_vm_execute_syscall(BCVMState * vm, uint16_t sysid, uint8_t argc,
         ops.fail_range = vm_text_fail_range;
         vm_sys_graphics_text_execute(args, field_count, &ops);
         if (Option.Refresh) Display_Refresh();
-        return;
-    }
-    case BC_SYS_RUN: {
-        uint8_t * s = bc_vm_pop_string_value(vm);
-        char filename[STRINGSIZE + 1];
-        bc_vm_mstr_to_c_checked(vm, s, filename, 0, "File name");
-        bc_run_file(filename);
-        /* bc_run_file does not return here — it longjmps */
         return;
     }
     default:
@@ -1682,6 +1680,39 @@ static void bc_vm_skip_statement(BCVMState * vm, int base_exec_depth) {
     vm->pc = vm->stmt_next ? vm->stmt_next : vm->bytecode + vm->compiler->lines_end;
 }
 
+/* The code of the line after the one pc is in, in a program without
+ * statement markers: the end of the program's lines when there is none, or
+ * NULL without the table of line starts. */
+static uint8_t * bc_vm_next_line_pc(BCVMState * vm) {
+    BCCompiler * cs = vm->compiler;
+    if (cs->stmt_markers || !cs->line_starts) return NULL;
+    uint32_t at = (uint32_t)(vm->pc - vm->bytecode), best = cs->lines_end;
+    for (uint16_t i = 0; i < cs->line_start_count; i++) {
+        uint32_t off = cs->line_starts[i];
+        if (off >= at && off < best) best = off;
+    }
+    return vm->bytecode + best;
+}
+
+/* Readies a program stopped by an error or a break for CONTINUE: it goes
+ * on where the statement it stopped in had got to (the next pass of a
+ * loop, the statement after a PAUSE or a bridged one), or else with the
+ * next statement, as the interpreter does (the next line, when the
+ * program has no statement markers). */
+void bc_vm_prepare_continue(BCVMState * vm) {
+    uint8_t * resume = vm->resume_pc;
+    uint8_t * next_line = bc_vm_next_line_pc(vm);
+    int sp = vm->sp;
+    bc_vm_skip_statement(vm, ExecDepth);
+    if (resume) {
+        vm->pc = resume;
+        vm->sp = sp;
+        vm->resume_pc = NULL;
+    } else if (next_line) {
+        vm->pc = next_line;
+    }
+}
+
 /* ======================================================================
  * bc_vm_execute — main dispatch loop using computed goto
  * ====================================================================== */
@@ -2014,6 +2045,7 @@ void bc_vm_execute(BCVMState * vm) {
 
     if (setjmp(ErrNext) != 0) {
         ClearTempMemory();
+        vm->resume_pc = NULL;
         bc_vm_skip_statement(vm, saved_exec_depth);
     }
 
@@ -2675,7 +2707,7 @@ op_ge_s: {
 
 op_jmp: {
     int16_t offset = READ_I16();
-    if (offset < 0) bc_vm_poll_interrupts();
+    if (offset < 0) bc_vm_poll_interrupts(vm, vm->pc + offset);
     vm->pc += offset;
     DISPATCH();
 }
@@ -2690,7 +2722,7 @@ op_jz: {
     int16_t offset = READ_I16();
     int64_t val = POP_NUMERIC_I();
     if (val == 0) {
-        if (offset < 0) bc_vm_poll_interrupts();
+        if (offset < 0) bc_vm_poll_interrupts(vm, vm->pc + offset);
         vm->pc += offset;
     }
     DISPATCH();
@@ -2700,7 +2732,7 @@ op_jnz: {
     int16_t offset = READ_I16();
     int64_t val = POP_NUMERIC_I();
     if (val != 0) {
-        if (offset < 0) bc_vm_poll_interrupts();
+        if (offset < 0) bc_vm_poll_interrupts(vm, vm->pc + offset);
         vm->pc += offset;
     }
     DISPATCH();
@@ -2735,7 +2767,7 @@ op_jcmp_i: {
         bc_vm_error(vm, "Invalid JCMP_I relation %u", (unsigned)rel);
     }
     if (take) {
-        if (offset < 0) bc_vm_poll_interrupts();
+        if (offset < 0) bc_vm_poll_interrupts(vm, vm->pc + offset);
         vm->pc += offset;
     }
     DISPATCH();
@@ -2770,7 +2802,7 @@ op_jcmp_f: {
         bc_vm_error(vm, "Invalid JCMP_F relation %u", (unsigned)rel);
     }
     if (take) {
-        if (offset < 0) bc_vm_poll_interrupts();
+        if (offset < 0) bc_vm_poll_interrupts(vm, vm->pc + offset);
         vm->pc += offset;
     }
     DISPATCH();
@@ -2925,7 +2957,7 @@ op_for_next_i: {
         past = (val < lim);
 
     if (!past) {
-        if (loop_off < 0) bc_vm_poll_interrupts();
+        if (loop_off < 0) bc_vm_poll_interrupts(vm, vm->pc + loop_off);
         vm->pc += loop_off;
     } else {
         /* Loop done, pop for-stack */
@@ -3004,7 +3036,7 @@ op_for_next_f: {
         past = (val < lim);
 
     if (!past) {
-        if (loop_off < 0) bc_vm_poll_interrupts();
+        if (loop_off < 0) bc_vm_poll_interrupts(vm, vm->pc + loop_off);
         vm->pc += loop_off;
     } else {
         if (vm->fsp > 0) vm->fsp--;
@@ -4772,7 +4804,9 @@ op_bridge_cmd: {
     uint16_t len = READ_U16();
     const uint8_t * tok = vm->pc;
     vm->pc += len;
+    vm->resume_pc = vm->pc; /* a stop in the statement goes on after it */
     bc_bridge_call_cmd(vm, tok, len);
+    vm->resume_pc = NULL;
     DISPATCH();
 }
 
@@ -4870,7 +4904,9 @@ op_pause: {
     if (ms < 0) bc_vm_error(vm, "Number out of bounds");
     if (ms < 1) DISPATCH();
     uint64_t until = readusclock() + (uint64_t)ms * 1000ULL;
+    vm->resume_pc = vm->pc; /* a break goes on after the PAUSE */
     while (readusclock() < until) CheckAbort();
+    vm->resume_pc = NULL;
     DISPATCH();
 }
 

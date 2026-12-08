@@ -397,7 +397,15 @@ static void sync_mmbasic_to_vm(BCVMState * vm) {
             namebuf[nlen] = 0;
             vp = findvar(namebuf, action | V_NOFIND_NULL);
         }
-        if (vp == NULL) continue; /* variable was erased — leave VM array as-is */
+        if (vp == NULL) {
+            /* ERASE or CLEAR freed it: the VM no longer has the array */
+            BCArray * gone = &vm->arrays[i];
+            gone->data = NULL;
+            gone->data_external = 0;
+            gone->ndims = 0;
+            gone->total_elements = 0;
+            continue;
+        }
         slot_to_vartbl[i] = g_VarIndex;
 
         struct s_vartbl * v = &g_vartbl[slot_to_vartbl[i]];
@@ -471,6 +479,46 @@ static void sync_mmbasic_to_vm(BCVMState * vm) {
         vm->arrays[i].data = (BCValue *)v->val.s;
         vm->arrays[i].data_external = 1;
     }
+}
+
+/* Hands the VM's globals to the interpreter when its program stops or
+ * ends, so the prompt and CHAIN see them as after the interpreter's own
+ * run. The arrays become the interpreter's. Quietly does what it can when
+ * the variable table fills. */
+void bc_bridge_publish(BCVMState * vm) {
+    BCCompiler * cs = vm->compiler;
+    if (!cs) return;
+    jmp_buf saved_err_next;
+    char saved_msg[MAXERRMSG];
+    const int saved_skip = OptionErrorSkip, saved_errno = MMerrno, saved_explicit = OptionExplicit;
+    memcpy(saved_msg, MMErrMsg, sizeof(saved_msg));
+    memcpy(saved_err_next, ErrNext, sizeof(jmp_buf));
+    OptionErrorSkip = -1;
+    OptionExplicit = false;
+    if (setjmp(ErrNext) == 0) sync_vm_to_mmbasic(vm);
+    memcpy(ErrNext, saved_err_next, sizeof(jmp_buf));
+    OptionErrorSkip = saved_skip;
+    OptionExplicit = saved_explicit;
+    MMerrno = saved_errno;
+    memcpy(MMErrMsg, saved_msg, sizeof(saved_msg));
+    for (uint16_t i = 0; i < cs->slot_count; i++) {
+        BCArray * arr = &vm->arrays[i];
+        if (!cs->slots[i].is_array || !arr->data || arr->data_external) continue;
+        int vi = slot_to_vartbl[i];
+        if (vi >= 0 && vi < MAXVARS && g_vartbl[vi].val.s == (unsigned char *)arr->data)
+            arr->data_external = 1;
+    }
+}
+
+/* Takes the interpreter's variables into a VM about to run: the program
+ * CHAIN started, which keeps them, or the one CONTINUE goes on with, which
+ * sees what was changed at the prompt. */
+void bc_bridge_import(BCVMState * vm) {
+    const int saved_explicit = OptionExplicit;
+    OptionExplicit = false;
+    slot_map_initialized = 1;
+    sync_mmbasic_to_vm(vm);
+    OptionExplicit = saved_explicit;
 }
 
 /* The storage behind a local slot: the slot itself, or the caller's cell
@@ -1053,6 +1101,45 @@ void bc_bridge_release_subfun_buffer(void) {
     port_bc_bridge_clear_subfun_hash();
 }
 
+/* Points subfun[] at the SUBs and FUNCTIONs in the tokenised program buf. */
+static void bridge_scan_subfun(unsigned char * buf) {
+    /* Scan tokenised buffer for SUB/FUN/CSUB tokens and populate
+     * subfun[]. Mirrors PrepareProgramExt's core walk without its
+     * ErrAbort / CFunction-scanning paths. */
+    for (int i = 0; i < MAXSUBFUN; i++) subfun[i] = NULL;
+    int si = 0;
+    unsigned char * p = buf;
+    while (*p != 0xff && si < MAXSUBFUN) {
+        /* Skip leading whitespace / label prefix. The interpreter walks
+         * this via GetNextCommand; for a pristine tokeniser output stream
+         * skipspace is enough. */
+        while (*p == ' ' || *p == T_NEWLINE || *p == T_LINENBR) {
+            if (*p == T_LINENBR) {
+                p += 3;
+                continue;
+            }
+            p++;
+        }
+        if (*p == 0) {
+            p++;
+            if (*p == 0) break; /* double-zero = end-of-program */
+            continue;
+        }
+        /* Inline commandtbl_decode — it's static inline in MMBasic.c and
+         * not exported through MMBasic.h. */
+        CommandToken tkn = (CommandToken)((p[0] & 0x7f) | ((p[1] & 0x7f) << 7));
+        if (tkn == cmdSUB || tkn == cmdFUN || tkn == cmdCSUB) {
+            subfun[si++] = p;
+        }
+        while (*p) p++; /* skip to end-of-element */
+    }
+
+    /* Rebuild the rp2350-only funtbl[] hash for FindSubFun's fast
+     * path. Rp2040 + host use the linear subfun[] scan, so the hook
+     * is a no-op there. */
+    port_bc_bridge_rehash_subfun(subfun);
+}
+
 int bc_bridge_prepare_subfun(const char * source) {
     if (!source || !*source) {
         bc_bridge_release_subfun_buffer();
@@ -1130,42 +1217,24 @@ buf_full:
     memcpy(inpbuf, saved_inpbuf, STRINGSIZE);
     memcpy(tknbuf, saved_tknbuf, STRINGSIZE);
 
-    /* Scan tokenised buffer for SUB/FUN/CSUB tokens and populate
-     * subfun[]. Mirrors PrepareProgramExt's core walk without its
-     * ErrAbort / CFunction-scanning paths. */
-    for (int i = 0; i < MAXSUBFUN; i++) subfun[i] = NULL;
-    int si = 0;
-    unsigned char * p = buf;
-    while (*p != 0xff && si < MAXSUBFUN) {
-        /* Skip leading whitespace / label prefix. The interpreter walks
-         * this via GetNextCommand; for a pristine tokeniser output stream
-         * skipspace is enough. */
-        while (*p == ' ' || *p == T_NEWLINE || *p == T_LINENBR) {
-            if (*p == T_LINENBR) {
-                p += 3;
-                continue;
-            }
-            p++;
-        }
-        if (*p == 0) {
-            p++;
-            if (*p == 0) break; /* double-zero = end-of-program */
-            continue;
-        }
-        /* Inline commandtbl_decode — it's static inline in MMBasic.c and
-         * not exported through MMBasic.h. */
-        CommandToken tkn = (CommandToken)((p[0] & 0x7f) | ((p[1] & 0x7f) << 7));
-        if (tkn == cmdSUB || tkn == cmdFUN || tkn == cmdCSUB) {
-            subfun[si++] = p;
-        }
-        while (*p) p++; /* skip to end-of-element */
-    }
-
-    /* Rebuild the rp2350-only funtbl[] hash for FindSubFun's fast
-     * path. Rp2040 + host use the linear subfun[] scan, so the hook
-     * is a no-op there. */
-    port_bc_bridge_rehash_subfun(subfun);
+    bridge_scan_subfun(buf);
 
     g_bridge_prog_buf = buf;
     return 0;
+}
+
+/* While a FRUN of a file is stopped the prompt has no SUB table, as after
+ * it ends; CONTINUE puts it back. */
+void bc_bridge_hide_subfun(void) {
+    for (int i = 0; i < MAXSUBFUN; i++) subfun[i] = NULL;
+    port_bc_bridge_clear_subfun_hash();
+}
+
+void bc_bridge_show_subfun(void) {
+    if (g_bridge_prog_buf) bridge_scan_subfun(g_bridge_prog_buf);
+}
+
+/* The heap was cleared, and the buffer with it. */
+void bc_bridge_forget_subfun_buffer(void) {
+    g_bridge_prog_buf = NULL;
 }

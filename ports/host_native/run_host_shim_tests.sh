@@ -369,6 +369,104 @@ run_repl_piped \
     "Cannot continue" \
     "${STOP_IN_SUB}T\nCONTINUE\n" || true
 
+# --- Programs the VM runs (FRUN, RUN under OPTION COMPILE), at the prompt ---
+# The OPTION COMPILE tests run a copy of the binary: its options.ini is its
+# own, so the setting never reaches another test.
+VM_DIR=$(mktemp -d)
+cp "$BINARY" "$VM_DIR/mmbasic_test"
+VM_BIN="$VM_DIR/mmbasic_test"
+STOP_PROG="AUTOSAVE\nDIM arr(3)\nx = 5 : s\$ = \"hi\" : arr(2) = 7\ny = 1 / 0\nPRINT \"after\"; x\n\x1a"
+
+# An error ends the command line FRUN is on, as RUN's does
+run_repl_piped_not_contains \
+    "frun_error_ends_line" \
+    "same line" \
+    "${STOP_PROG}FRUN : PRINT \"same\" + \" line\"\n" || true
+
+# The prompt sees the variables of a program the VM stopped or ended
+run_repl_piped \
+    "frun_vars_after_stop" \
+    " 5hi 7" \
+    "${STOP_PROG}FRUN\nPRINT x; s\$; arr(2)\n" || true
+run_repl_piped \
+    "frun_vars_after_end" \
+    "z is 42" \
+    "AUTOSAVE\nz = 42\n\x1aFRUN\nPRINT \"z is\"; z\n" || true
+
+# CONTINUE goes on after the error, with what was changed at the prompt
+run_repl_piped \
+    "frun_continue_after_error" \
+    "after 9" \
+    "${STOP_PROG}FRUN\nx = 9\nCONTINUE\n" || true
+
+BINARY="$VM_BIN" run_repl_piped \
+    "compiled_vars_after_stop" \
+    " 5hi 7VM" \
+    "OPTION COMPILE ON\n${STOP_PROG}RUN\nPRINT x; s\$; arr(2); MM.INFO(COMPILE)\n" || true
+BINARY="$VM_BIN" run_repl_piped \
+    "compiled_continue_after_error" \
+    "after 9" \
+    "OPTION COMPILE ON\n${STOP_PROG}RUN\nx = 9\nCONTINUE\n" || true
+
+# A break (Ctrl-C) in a loop: CONTINUE goes on with the loop, with what was
+# set at the prompt (f is only ever set there). The break key needs a
+# terminal, which script(1) provides.
+run_pty_break() {
+    local name="$1"
+    local expected="$2"
+    local start="$3"
+    local tmpfile
+    local output
+    printf "  %-30s " "$name"
+    local script_cmd=()
+    if script -q -c true /dev/null >/dev/null 2>&1; then
+        script_cmd=(script -q -c "$VM_BIN --repl" /dev/null) # util-linux
+    elif script -q /dev/null true >/dev/null 2>&1; then
+        script_cmd=(script -q /dev/null "$VM_BIN" --repl) # BSD / macOS
+    else
+        echo "SKIP (no script)"
+        return 0
+    fi
+    tmpfile=$(mktemp)
+    (
+        sleep 1
+        printf 'AUTOSAVE\rx = 0\rDO WHILE x < 2000000000\rx = x + 1\rLOOP\rPRINT "done"; x; f\r\032'
+        sleep 0.5
+        printf '%s\r' "$start"
+        sleep 1.5
+        printf '\003'
+        sleep 1
+        printf 'x = 1999999990 : f = 7\rCONTINUE\r'
+        sleep 2
+        printf 'OPTION COMPILE OFF\r\004'
+        sleep 1
+    ) | "${script_cmd[@]}" > "$tmpfile" 2>&1 &
+    local pid=$!
+    local ticks=0
+    while kill -0 "$pid" 2>/dev/null && [ "$ticks" -lt 150 ]; do
+        sleep 0.1
+        ticks=$((ticks + 1))
+    done
+    pkill -f "$VM_DIR" 2>/dev/null || true
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    output=$(tr -d '\r' < "$tmpfile")
+    rm -f "$tmpfile"
+    if printf "%s" "$output" | grep -F "$expected" >/dev/null; then
+        echo "PASS"
+        PASSED=$((PASSED + 1))
+        return 0
+    fi
+    echo "FAIL"
+    FAILED=$((FAILED + 1))
+    ERRORS="${ERRORS}\n--- $name --- expected substring: ${expected}\n${output}\n"
+    return 1
+}
+run_pty_break "break_continue_interpreter" "done 2e+09 7" "RUN" || true
+run_pty_break "break_continue_frun" "done 2e+09 7" "FRUN" || true
+run_pty_break "break_continue_compiled" "done 2e+09 7" $'OPTION COMPILE ON\rRUN' || true
+rm -rf "$VM_DIR"
+
 echo ""
 echo "Results: $PASSED passed, $FAILED failed"
 

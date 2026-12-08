@@ -93,6 +93,7 @@ void bc_compiler_free(BCCompiler * cs) {
         else
             BC_FREE(cs->fixups);
     }
+    if (cs->line_starts) BC_FREE(cs->line_starts);
     if (cs->linemap) {
         if (bc_compile_owns(cs->linemap))
             BC_COMPILER_FREE(cs->linemap);
@@ -140,6 +141,8 @@ void bc_compiler_free(BCCompiler * cs) {
  *
  * Call after bc_compile() returns successfully, before bc_vm_execute().
  */
+_Static_assert(BC_MAX_CODE <= 65536, "line_starts holds code offsets in 16 bits");
+
 int bc_compiler_compact(BCCompiler * cs) {
     int ok = 1;
     /* 1. Free arrays only needed during compilation */
@@ -148,6 +151,14 @@ int bc_compiler_compact(BCCompiler * cs) {
         cs->fixups = NULL;
     }
     if (cs->linemap) {
+        if (!cs->stmt_markers && cs->linemap_count > 0) {
+            cs->line_starts = (uint16_t *)BC_ALLOC((size_t)cs->linemap_count * sizeof(uint16_t));
+            if (cs->line_starts) {
+                for (uint16_t i = 0; i < cs->linemap_count; i++)
+                    cs->line_starts[i] = (uint16_t)cs->linemap[i].offset;
+                cs->line_start_count = cs->linemap_count;
+            }
+        }
         BC_COMPILER_FREE(cs->linemap);
         cs->linemap = NULL;
     }

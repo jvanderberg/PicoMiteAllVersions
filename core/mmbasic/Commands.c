@@ -687,6 +687,93 @@ void MIPS16 ListProgram(unsigned char * p, int all) {
 }
 
 bool ProgramRunStarted = false; // set where do_run starts the program; running off its end is an implied END
+/* Loads the program in buf ("file",args, the arguments at pcmd_args) and
+ * starts it: kind BC_REQUEST_RUN or _RUN_CMM2 as RUN does, afresh, or
+ * BC_REQUEST_CHAIN keeping the variables. Under OPTION COMPILE the VM runs
+ * it, and the RUN or CHAIN it ends with is started here in turn; otherwise
+ * nextstmt points at it for the interpreter. kind 0: the VM has run the
+ * program (CONTINUE) and there is nothing to start. */
+static void start_program(int kind, unsigned char * buf, unsigned char * pcmd_args, bool from_prompt) {
+    static unsigned char program_end[2] = {0, 0};
+    int args_at;
+    while (kind) {
+        if (kind == BC_REQUEST_CHAIN) {
+            do_end(false);
+            SaveContext();
+            ClearVars(0, false);
+            InitHeap(false);
+            if (*buf && !FileLoadProgram(buf, true)) return;
+            ClearRuntime(false);
+            PrepareProgram(true);
+            RestoreContext(false);
+            if (Option.DISPLAY_CONSOLE && (SPIREAD || Option.NoScroll)) {
+                ClearScreen(gui_bcolour);
+                CurrentX = 0;
+                CurrentY = 0;
+            }
+            // Create a global constant MM.CMDLINE$ containing 'cmd_args'.
+            //    void *ptr = findvar((unsigned char *)"MM.CMDLINE$", V_NOFIND_ERR);
+            CtoM(pcmd_args);
+            //    memcpy(cmdlinebuff, pcmd_args, *pcmd_args + 1); // *** THW 16/4/23
+            Mstrcpy(cmdlinebuff, pcmd_args);
+            IgnorePIN = false;
+            if (Option.LIBRARY_FLASH_SIZE == MAX_PROG_SIZE) ExecuteProgram(LibMemory); // run anything that might be in the library
+            if (*ProgMemory != T_NEWLINE) return;                                      // no program to run
+            cleanserver();
+            /* initMouse0 is a no-op stub on USB builds (drivers/usb_host_kbd/
+             * USBKeyboard.c) since Option.MOUSE_CLOCK is never set there. */
+            if (mouse0 == false && Option.MOUSE_CLOCK) initMouse0(0);
+        } else {
+            const bool CMM2mode = (kind == BC_REQUEST_RUN_CMM2);
+            const bool named = buf[1] != '"'; // buf is "file",args
+            CloseAudio(1);
+
+            if (CMM2mode) {
+                /* FileLoadCMM2Program has a failure-returning stub on rp2040
+                 * (defines_loader.c), so CMM2mode always no-ops there. */
+                if (named && !FileLoadCMM2Program((char *)buf, false)) return;
+            } else {
+                if (named && !FileLoadProgram(buf, false)) return;
+            }
+            ClearRuntime(true);
+            PrepareProgram(true);
+            if (Option.DISPLAY_CONSOLE && (SPIREAD || Option.NoScroll)) {
+                ClearScreen(gui_bcolour);
+                CurrentX = 0;
+                CurrentY = 0;
+            }
+            // Create a global constant MM.CMDLINE$ containing 'cmd_args'.
+            //    void *ptr = findvar((unsigned char *)"MM.CMDLINE$", V_FIND | V_DIM_VAR | T_CONST);
+            CtoM(pcmd_args);
+            //    memcpy(cmdlinebuff, pcmd_args, *pcmd_args + 1); // *** THW 16/4/23
+            Mstrcpy(cmdlinebuff, pcmd_args);
+            IgnorePIN = false;
+            if (Option.LIBRARY_FLASH_SIZE == MAX_PROG_SIZE) ExecuteProgram(LibMemory); // run anything that might be in the library
+            if (*ProgMemory != T_NEWLINE) return;                                      // no program to run
+            cleanserver();
+            /* initMouse0 is a no-op stub on USB builds (drivers/usb_host_kbd/
+             * USBKeyboard.c) since Option.MOUSE_CLOCK is never set there. */
+            if (mouse0 == false && Option.MOUSE_CLOCK) initMouse0(0);
+            ProgramRunStarted = true;
+        }
+        if (!bc_run_compiled_program(kind == BC_REQUEST_CHAIN)) {
+            nextstmt = ProgMemory;
+            return;
+        }
+        ProgramRunStarted = false; // the VM ran SUB MM.END at the program's END itself
+        kind = bc_run_take_request((char *)buf, &args_at);
+        pcmd_args = buf + args_at;
+    }
+    /* OPTION COMPILE: the VM ran the whole program. From the prompt,
+     * end the command line as the end of the program would; from a
+     * running program, return to the prompt. */
+    nextstmt = program_end; // nothing for a later CONTINUE to go on with
+    if (!from_prompt) {
+        do_end(false);
+        longjmp(mark, 1);
+    }
+}
+
 void MIPS16 do_run(unsigned char * cmdline, bool CMM2mode) {
     // RUN [ filename$ ] [, cmd_args$ ]
     unsigned char *filename = (unsigned char *)"", *cmd_args = (unsigned char *)"";
@@ -717,49 +804,12 @@ void MIPS16 do_run(unsigned char * cmdline, bool CMM2mode) {
         error("RUN command line too long");
     }
     unsigned char * pcmd_args = buf + strlen((char *)filename) + 3; // *** THW 16/4/23
-    CloseAudio(1);
-
-    if (CMM2mode) {
-        /* FileLoadCMM2Program has a failure-returning stub on rp2040
-		 * (defines_loader.c), so CMM2mode always no-ops there. */
-        if (*filename && !FileLoadCMM2Program((char *)buf, false)) return;
-    } else {
-        if (*filename && !FileLoadProgram(buf, false)) return;
+    if (bc_vm_running()) {
+        /* the VM leaves its program first; what started it runs this one */
+        FreeMemory(cmdbuf);
+        bc_run_request(CMM2mode ? BC_REQUEST_RUN_CMM2 : BC_REQUEST_RUN, (char *)filename, (char *)cmd_args);
     }
-    ClearRuntime(true);
-    PrepareProgram(true);
-    if (Option.DISPLAY_CONSOLE && (SPIREAD || Option.NoScroll)) {
-        ClearScreen(gui_bcolour);
-        CurrentX = 0;
-        CurrentY = 0;
-    }
-    // Create a global constant MM.CMDLINE$ containing 'cmd_args'.
-    //    void *ptr = findvar((unsigned char *)"MM.CMDLINE$", V_FIND | V_DIM_VAR | T_CONST);
-    CtoM(pcmd_args);
-    //    memcpy(cmdlinebuff, pcmd_args, *pcmd_args + 1); // *** THW 16/4/23
-    Mstrcpy(cmdlinebuff, pcmd_args);
-    IgnorePIN = false;
-    if (Option.LIBRARY_FLASH_SIZE == MAX_PROG_SIZE) ExecuteProgram(LibMemory); // run anything that might be in the library
-    if (*ProgMemory != T_NEWLINE) return;                                      // no program to run
-    cleanserver();
-    /* initMouse0 is a no-op stub on USB builds (drivers/usb_host_kbd/
-     * USBKeyboard.c) since Option.MOUSE_CLOCK is never set there. */
-    if (mouse0 == false && Option.MOUSE_CLOCK) initMouse0(0);
-    ProgramRunStarted = true;
-    if (bc_run_compiled_program()) {
-        ProgramRunStarted = false; // the VM ran SUB MM.END at the program's END itself
-        /* OPTION COMPILE: the VM ran the whole program. From the prompt,
-         * end the command line as the end of the program would; from a
-         * running program, return to the prompt. */
-        static unsigned char program_end[2] = {0, 0};
-        if (!from_prompt) {
-            do_end(false);
-            longjmp(mark, 1);
-        }
-        nextstmt = program_end;
-        return;
-    }
-    nextstmt = ProgMemory;
+    start_program(CMM2mode ? BC_REQUEST_RUN_CMM2 : BC_REQUEST_RUN, buf, pcmd_args, from_prompt);
 }
 /** @endcond */
 void MIPS16 cmd_list(void) {
@@ -1220,6 +1270,14 @@ void MIPS16 cmd_continue(void) {
     // must be a normal CONTINUE
     checkend(cmdline);
     if (CurrentLinePtr) error("Invalid in a program");
+    if (bc_run_continue()) {
+        /* the VM went on with the program it stopped, to its end */
+        unsigned char buf[MAXSTRLEN + 1];
+        int args_at = 0;
+        int kind = bc_run_take_request((char *)buf, &args_at);
+        start_program(kind, buf, buf + args_at, true);
+        return;
+    }
     if (ContinuePoint == NULL) error("Cannot continue");
     //    IgnorePIN = false;
     g_LocalIndex = ContinueLocalIndex; // a break in a SUB: its locals, and its END SUB clears its level, not level 0 (every variable)
@@ -1821,33 +1879,12 @@ void MIPS16 do_chain(unsigned char * cmdline) {
     }
     FreeMemory(cmdbuf);
     unsigned char * pcmd_args = buf + strlen((char *)filename) + 3; // *** THW 16/4/23
-    *cmdline = 0;
-    do_end(false);
-    SaveContext();
-    ClearVars(0, false);
-    InitHeap(false);
-    if (*buf && !FileLoadProgram(buf, true)) return;
-    ClearRuntime(false);
-    PrepareProgram(true);
-    RestoreContext(false);
-    if (Option.DISPLAY_CONSOLE && (SPIREAD || Option.NoScroll)) {
-        ClearScreen(gui_bcolour);
-        CurrentX = 0;
-        CurrentY = 0;
+    if (bc_vm_running()) {
+        /* the VM leaves its program first, handing over its variables */
+        bc_run_request(BC_REQUEST_CHAIN, (char *)filename, (char *)cmd_args);
     }
-    // Create a global constant MM.CMDLINE$ containing 'cmd_args'.
-    //    void *ptr = findvar((unsigned char *)"MM.CMDLINE$", V_NOFIND_ERR);
-    CtoM(pcmd_args);
-    //    memcpy(cmdlinebuff, pcmd_args, *pcmd_args + 1); // *** THW 16/4/23
-    Mstrcpy(cmdlinebuff, pcmd_args);
-    IgnorePIN = false;
-    if (Option.LIBRARY_FLASH_SIZE == MAX_PROG_SIZE) ExecuteProgram(LibMemory); // run anything that might be in the library
-    if (*ProgMemory != T_NEWLINE) return;                                      // no program to run
-    cleanserver();
-    /* initMouse0 is a no-op stub on USB builds (drivers/usb_host_kbd/
-     * USBKeyboard.c) since Option.MOUSE_CLOCK is never set there. */
-    if (mouse0 == false && Option.MOUSE_CLOCK) initMouse0(0);
-    nextstmt = ProgMemory;
+    *cmdline = 0;
+    start_program(BC_REQUEST_CHAIN, buf, pcmd_args, CurrentLinePtr == NULL);
 }
 void cmd_chain(void) {
     do_chain(cmdline);

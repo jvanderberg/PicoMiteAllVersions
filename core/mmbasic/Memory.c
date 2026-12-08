@@ -40,8 +40,9 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
 #include "Hardware_Includes.h"
 #include "port_config.h"
 #include "bc_alloc.h"
-#define ASMMAX 6400 // maximum number of bytes that can be copied or set by assembler routines
-#define MAXCPY 3200 // tuned maximum number of bytes to copy using ZCOPY
+#include "bc_compile_option.h" /* bc_run_forget_stopped */
+#define ASMMAX 6400            // maximum number of bytes that can be copied or set by assembler routines
+#define MAXCPY 3200            // tuned maximum number of bytes to copy using ZCOPY
 
 extern const uint8_t * SavedVarsFlash;
 extern const uint8_t * flash_progmemory;
@@ -901,6 +902,7 @@ void MIPS64 MMB_HOT_FUNC(FreeMemory)(unsigned char * addr) {
 extern void vga_memory_init_planes(void);
 void InitHeap(bool all) {
     int i;
+    bc_run_forget_stopped(); // a program the VM keeps for CONTINUE is on the heap
     memset(mmap, 0, sizeof(mmap));
     memset(MMHeap, 0, heap_memory_size + 256);
     /* psmap is a 1-word stub on non-PSRAM ports (see drivers/psram_heap/

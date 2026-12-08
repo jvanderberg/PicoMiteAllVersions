@@ -9529,22 +9529,8 @@ static void source_compile_statement(BCSourceFrontend * fe, BCCompiler * cs, con
     /* OPEN, CLOSE, DRIVE, SEEK, MKDIR, CHDIR, RMDIR, KILL, RENAME, COPY
      * and FILES fall through to the OP_BRIDGE_CMD fallback: the
      * interpreter's commands resolve paths, report errors and keep the
-     * table of open files that the VM's PRINT # and LINE INPUT # use. */
-
-    if (source_keyword(&p, "RUN")) {
-        source_skip_space(&p);
-        if (*p == '\0' || *p == '\'') {
-            bc_set_error(cs, "RUN requires a filename");
-        } else {
-            if (!source_parse_string_expression(fe, cs, &p, "RUN requires string filename")) {
-                /* error already set */
-            } else {
-                source_emit_syscall(cs, BC_SYS_RUN, 1, NULL, 0);
-            }
-        }
-        source_statement_end(cs, p);
-        return;
-    }
+     * table of open files that the VM's PRINT # and LINE INPUT # use.
+     * So do RUN and CHAIN, which leave the VM before they load a program. */
 
     if (source_keyword(&p, "CLS")) {
         source_compile_cls(fe, cs, &p);
