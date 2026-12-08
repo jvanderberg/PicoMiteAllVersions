@@ -91,7 +91,7 @@ static int slot_name_len_for_vartbl(const char * name) {
 static int slot_vartbl_entry_matches(int vi, BCSlot * slot, int require_array) {
     if (vi < 0 || vi >= MAXVARS) return 0;
     if (TypeMask(slot->type) == 0) return 0;
-    struct s_vartbl * v = &g_vartbl[vi];
+    struct s_vartbl * v = VREC(vi);
     if (!v->name[0]) return 0;
     if ((v->type & T_BLOCKED) || TypeMask(v->type) != TypeMask(slot->type)) return 0;
     if (require_array && v->dims[0] == 0) return 0;
@@ -156,7 +156,7 @@ static void sync_vm_to_mmbasic(BCVMState * vm) {
         namebuf[nlen] = 0;
 
         int vi = sync_resolve_scalar_slot(i, slot, namebuf);
-        struct s_vartbl * v = &g_vartbl[vi];
+        struct s_vartbl * v = VREC(vi);
 
         /* Const-inlined globals (source_compile_const sets slot->is_const
          * and rolls back the runtime store) never touch vm->globals. Read
@@ -201,17 +201,17 @@ static void sync_vm_to_mmbasic(BCVMState * vm) {
          * subscript for arrays, which we don't have at this call site. */
         int vi = -1;
         for (int gv = 0; gv < MAXVARS; gv++) {
-            if (g_vartbl[gv].name[0] == 0) continue;
-            if ((g_vartbl[gv].type & T_STRUCT) == 0) continue;
-            if (strncasecmp((char *)g_vartbl[gv].name, slot->name, nlen) != 0) continue;
-            if (nlen < MAXVARLEN && g_vartbl[gv].name[nlen] != 0) continue;
+            if (VREC(gv)->name[0] == 0) continue;
+            if ((VREC(gv)->type & T_STRUCT) == 0) continue;
+            if (strncasecmp((char *)VREC(gv)->name, slot->name, nlen) != 0) continue;
+            if (nlen < MAXVARLEN && VREC(gv)->name[nlen] != 0) continue;
             vi = gv;
             break;
         }
         if (vi < 0) continue;
         slot_to_vartbl[i] = vi;
 
-        struct s_vartbl * v = &g_vartbl[vi];
+        struct s_vartbl * v = VREC(vi);
         if (v->val.s != NULL) {
             vm->arrays[i].data = (BCValue *)v->val.s;
             vm->arrays[i].data_external = 1;
@@ -240,7 +240,7 @@ static void sync_vm_to_mmbasic(BCVMState * vm) {
 
         BCArray * arr = &vm->arrays[i];
         sync_resolve_array_slot(i, slot, namebuf, nlen);
-        struct s_vartbl * v = &g_vartbl[slot_to_vartbl[i]];
+        struct s_vartbl * v = VREC(slot_to_vartbl[i]);
         for (int d = 0; d < MAXDIM; d++) {
             v->dims[d] = (d < arr->ndims) ? arr->dims[d] : 0;
         }
@@ -275,7 +275,7 @@ static void sync_mmbasic_to_vm(BCVMState * vm) {
             if (slot_to_vartbl[i] < 0) continue;
         }
 
-        struct s_vartbl * v = &g_vartbl[slot_to_vartbl[i]];
+        struct s_vartbl * v = VREC(slot_to_vartbl[i]);
 
         if (slot->type == T_INT) {
             vm->globals[i].i = v->val.i;
@@ -319,17 +319,17 @@ static void sync_mmbasic_to_vm(BCVMState * vm) {
         /* Strip trailing type suffix — g_vartbl stores names without it. */
         int vi = -1;
         for (int gv = 0; gv < MAXVARS; gv++) {
-            if (g_vartbl[gv].name[0] == 0) continue;
-            if ((g_vartbl[gv].type & slot->type) == 0) continue;
-            if (g_vartbl[gv].dims[0] == 0) continue;
-            if (strncasecmp((char *)g_vartbl[gv].name, slot->name, nlen) != 0) continue;
-            if (nlen < MAXVARLEN && g_vartbl[gv].name[nlen] != 0) continue;
+            if (VREC(gv)->name[0] == 0) continue;
+            if ((VREC(gv)->type & slot->type) == 0) continue;
+            if (VREC(gv)->dims[0] == 0) continue;
+            if (strncasecmp((char *)VREC(gv)->name, slot->name, nlen) != 0) continue;
+            if (nlen < MAXVARLEN && VREC(gv)->name[nlen] != 0) continue;
             vi = gv;
             break;
         }
         if (vi < 0) continue;
 
-        struct s_vartbl * v = &g_vartbl[vi];
+        struct s_vartbl * v = VREC(vi);
         void * ptr = (slot->type == T_INT) ? (void *)v->val.ia : (slot->type == T_NBR) ? (void *)v->val.fa
                                                              : (slot->type == T_STR)   ? (void *)v->val.s
                                                                                        : NULL;
@@ -357,7 +357,7 @@ static void sync_mmbasic_to_vm(BCVMState * vm) {
 
     /* Array rebinding pass.
      *
-     * The pre-bridge sync (sync_vm_to_mmbasic) aliases g_vartbl[vi].val.ia/fa/s
+     * The pre-bridge sync (sync_vm_to_mmbasic) aliases VREC(vi)->val.ia/fa/s
      * to vm->arrays[i].data, which works for every bridged command that
      * mutates array contents in place.  REDIM (and any future command that
      * reallocates an array's backing buffer) breaks that contract: the
@@ -399,7 +399,7 @@ static void sync_mmbasic_to_vm(BCVMState * vm) {
         }
         slot_to_vartbl[i] = g_VarIndex;
 
-        struct s_vartbl * v = &g_vartbl[slot_to_vartbl[i]];
+        struct s_vartbl * v = VREC(slot_to_vartbl[i]);
         void * new_ptr = (slot->type == T_INT) ? (void *)v->val.ia : (slot->type == T_NBR) ? (void *)v->val.fa
                                                                                            : (void *)v->val.s;
 
@@ -444,17 +444,17 @@ static void sync_mmbasic_to_vm(BCVMState * vm) {
 
         int vi = -1;
         for (int gv = 0; gv < MAXVARS; gv++) {
-            if (g_vartbl[gv].name[0] == 0) continue;
-            if ((g_vartbl[gv].type & T_STRUCT) == 0) continue;
-            if (strncasecmp((char *)g_vartbl[gv].name, slot->name, nlen) != 0) continue;
-            if (nlen < MAXVARLEN && g_vartbl[gv].name[nlen] != 0) continue;
+            if (VREC(gv)->name[0] == 0) continue;
+            if ((VREC(gv)->type & T_STRUCT) == 0) continue;
+            if (strncasecmp((char *)VREC(gv)->name, slot->name, nlen) != 0) continue;
+            if (nlen < MAXVARLEN && VREC(gv)->name[nlen] != 0) continue;
             vi = gv;
             break;
         }
         if (vi < 0) continue;
         slot_to_vartbl[i] = vi;
 
-        struct s_vartbl * v = &g_vartbl[vi];
+        struct s_vartbl * v = VREC(vi);
         if (v->val.s == NULL) continue;
 
         if (slot->is_array && v->dims[0] != 0) {
@@ -496,7 +496,7 @@ void bc_bridge_publish(BCVMState * vm) {
         BCArray * arr = &vm->arrays[i];
         if (!cs->slots[i].is_array || !arr->data || arr->data_external) continue;
         int vi = slot_to_vartbl[i];
-        if (vi >= 0 && vi < MAXVARS && g_vartbl[vi].val.s == (unsigned char *)arr->data)
+        if (vi >= 0 && vi < MAXVARS && VREC(vi)->val.s == (unsigned char *)arr->data)
             arr->data_external = 1;
     }
 }
@@ -543,7 +543,7 @@ static int bridge_static_global(BCVMState * vm, BCSubFun * sf, BCLocalMeta * met
         return sync_resolve_array_slot(g, slot, namebuf, nlen);
     }
     int vi = sync_resolve_scalar_slot(g, slot, namebuf);
-    if (slot->type == T_STR && vm->global_str_max[g]) g_vartbl[vi].size = vm->global_str_max[g];
+    if (slot->type == T_STR && vm->global_str_max[g]) VREC(vi)->size = vm->global_str_max[g];
     return vi;
 }
 
@@ -593,8 +593,8 @@ static int sync_vm_locals_to_mmbasic(BCVMState * vm, int * local_map) {
                 namebuf[nlen + 2] = 0;
             }
             findvar(namebuf, action);
-            struct s_vartbl * v = &g_vartbl[g_VarIndex];
-            struct s_vartbl * gv = &g_vartbl[gi];
+            struct s_vartbl * v = VREC(g_VarIndex);
+            struct s_vartbl * gv = VREC(gi);
             if (meta->is_array || meta->type == T_STR) {
                 if (!meta->is_array) FreeMemorySafe((void **)&v->val.s);
                 v->val.s = gv->val.s;
@@ -614,10 +614,10 @@ static int sync_vm_locals_to_mmbasic(BCVMState * vm, int * local_map) {
             namebuf[nlen + 2] = 0;
             findvar(namebuf, action);
             local_map[slot] = g_VarIndex;
-            if (meta->type == T_STR && vm->local_str_max[slot]) g_vartbl[g_VarIndex].size = vm->local_str_max[slot];
+            if (meta->type == T_STR && vm->local_str_max[slot]) VREC(g_VarIndex)->size = vm->local_str_max[slot];
 
             if (arr->data) {
-                struct s_vartbl * v = &g_vartbl[g_VarIndex];
+                struct s_vartbl * v = VREC(g_VarIndex);
                 for (int d = 0; d < MAXDIM; d++) {
                     v->dims[d] = (d < arr->ndims) ? arr->dims[d] : 0;
                 }
@@ -637,7 +637,7 @@ static int sync_vm_locals_to_mmbasic(BCVMState * vm, int * local_map) {
 
         findvar(namebuf, action);
         local_map[slot] = g_VarIndex;
-        struct s_vartbl * v = &g_vartbl[g_VarIndex];
+        struct s_vartbl * v = VREC(g_VarIndex);
         if (meta->type == T_STR && vm->local_str_max[slot]) v->size = vm->local_str_max[slot];
         BCValue * cell = bridge_local_cell(vm, slot, NULL);
         if (vm->local_ref_val[slot]) {
@@ -654,7 +654,7 @@ static int sync_vm_locals_to_mmbasic(BCVMState * vm, int * local_map) {
             if (meta->type == T_STR) {
                 if (v->val.s && !(v->type & T_PTR)) FreeMemorySafe((void **)&v->val.s);
                 if (vi >= 0) {
-                    v->val.s = g_vartbl[vi].val.s;
+                    v->val.s = VREC(vi)->val.s;
                 } else {
                     if (!cell->s) {
                         cell->s = BC_ALLOC(STRINGSIZE);
@@ -668,7 +668,7 @@ static int sync_vm_locals_to_mmbasic(BCVMState * vm, int * local_map) {
                     continue;
                 }
             } else {
-                v->val.s = (vi >= 0) ? (unsigned char *)&g_vartbl[vi].val : (unsigned char *)cell;
+                v->val.s = (vi >= 0) ? (unsigned char *)&VREC(vi)->val : (unsigned char *)cell;
             }
             v->type |= T_PTR;
             local_map[slot] = -1;
@@ -708,7 +708,7 @@ static void sync_mmbasic_locals_to_vm(BCVMState * vm, const int * local_map) {
         BCLocalMeta * meta = &cs->local_meta[locals_base + i];
         if (meta->is_array) continue;
 
-        struct s_vartbl * v = &g_vartbl[local_map[slot]];
+        struct s_vartbl * v = VREC(local_map[slot]);
         uint8_t * type;
         BCValue * cell = bridge_local_cell(vm, slot, &type);
         *type = meta->type;

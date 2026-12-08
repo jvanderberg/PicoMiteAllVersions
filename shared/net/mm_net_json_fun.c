@@ -24,9 +24,9 @@ void fun_json(void) {
     getargs(&ep, 3, (unsigned char *)",");
     char * a = GetTempMemory(STRINGSIZE);
     ptr1 = findvar(argv[0], V_FIND | V_EMPTY_OK);
-    if (g_vartbl[g_VarIndex].type & T_INT) {
-        if (g_vartbl[g_VarIndex].dims[1] != 0) error("Invalid variable");
-        if (g_vartbl[g_VarIndex].dims[0] <= 0) {
+    if (VREC(g_VarIndex)->type & T_INT) {
+        if (VREC(g_VarIndex)->dims[1] != 0) error("Invalid variable");
+        if (VREC(g_VarIndex)->dims[0] <= 0) {
             error("Argument 1 must be integer array");
         }
         dest = (int64_t *)ptr1;

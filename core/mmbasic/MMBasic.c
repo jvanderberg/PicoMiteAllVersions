@@ -136,7 +136,7 @@ static inline int LocalFind(const unsigned char * name, int namelen, unsigned ke
         if (lev < g_LocalIndex) break; // the frames below this one
         if (lev != g_LocalIndex || g_hashlist[k].key != key) continue;
         const unsigned char * ip = name;
-        const unsigned char * tp = g_vartbl[g_hashlist[k].hash].name;
+        const unsigned char * tp = VREC(g_hashlist[k].hash)->name;
         if (*ip++ == *tp++) { // preliminary quick check
             int j = namelen - 1;
             while (j > 0 && *ip == *tp) { // compare each letter
@@ -268,7 +268,7 @@ int GetStructAlignment(struct s_structdef * sd) {
 }
 
 // Locate a declared struct variable by base name (no dots).  Returns struct_idx >= 0 on hit,
-// -1 if not found or not a struct.  *pvindex gets the g_vartbl[] index on hit.
+// -1 if not found or not a struct.  *pvindex gets the variable's index on hit.
 // Mirrors findvar's two-table search (locals first, then globals) using our MAXVARHASH scheme.
 int FindStructBase(unsigned char * basename, int baselen, int * pvindex) {
     uint32_t hash = FNV_offset_basis;
@@ -284,10 +284,10 @@ int FindStructBase(unsigned char * basename, int baselen, int * pvindex) {
     for (int k = g_LocalIndex ? g_hashlistpointer - 1 : -1; k >= 0; k--) {
         int h = g_hashlist[k].hash;
         if (g_hashlist[k].level < g_LocalIndex) break;
-        if (g_hashlist[k].level == g_LocalIndex && g_vartbl[h].name[0] != 0 &&
-            memcmp(g_vartbl[h].name, basename, baselen) == 0 &&
-            (baselen == MAXVARLEN || g_vartbl[h].name[baselen] == 0) &&
-            !(g_vartbl[h].namelen & NAMELEN_STATIC)) {
+        if (g_hashlist[k].level == g_LocalIndex && VREC(h)->name[0] != 0 &&
+            memcmp(VREC(h)->name, basename, baselen) == 0 &&
+            (baselen == MAXVARLEN || VREC(h)->name[baselen] == 0) &&
+            !(VREC(h)->namelen & NAMELEN_STATIC)) {
             vindex = h;
             break;
         }
@@ -298,11 +298,11 @@ int FindStructBase(unsigned char * basename, int baselen, int * pvindex) {
         int h = hash + MAXLOCALVARS;
         int start = h;
         do {
-            if (g_vartbl[h].type == T_NOTYPE) break;
-            if (g_vartbl[h].name[0] != 0 &&
-                memcmp(g_vartbl[h].name, basename, baselen) == 0 &&
-                (baselen == MAXVARLEN || g_vartbl[h].name[baselen] == 0) &&
-                !(g_vartbl[h].namelen & NAMELEN_STATIC)) {
+            if (VREC(h)->type == T_NOTYPE) break;
+            if (VREC(h)->name[0] != 0 &&
+                memcmp(VREC(h)->name, basename, baselen) == 0 &&
+                (baselen == MAXVARLEN || VREC(h)->name[baselen] == 0) &&
+                !(VREC(h)->namelen & NAMELEN_STATIC)) {
                 vindex = h;
                 break;
             }
@@ -311,9 +311,9 @@ int FindStructBase(unsigned char * basename, int baselen, int * pvindex) {
         } while (h != start);
     }
 
-    if (vindex >= 0 && (g_vartbl[vindex].type & T_STRUCT)) {
+    if (vindex >= 0 && (VREC(vindex)->type & T_STRUCT)) {
         *pvindex = vindex;
-        return (int)g_vartbl[vindex].size; // struct-idx lives in .size when T_STRUCT
+        return (int)VREC(vindex)->size; // struct-idx lives in .size when T_STRUCT
     }
     return -1;
 }
@@ -1603,7 +1603,7 @@ void MIPS16 MMB_DISPATCH_FUNC(DefinedSubFun)(int isfun, unsigned char * cmd, int
                 if (!(FindSubFun(argv1[i], 1) >= 0 && strchr((char *)argv1[i], '(') != NULL)) {
                     // yes, this is a valid variable.  set argvalue to point to the variable's data and argtype to its type
                     argval[i].s = findvar(argv1[i], V_FIND | V_EMPTY_OK); // get a pointer to the variable's data
-                    argtype[i] = g_vartbl[g_VarIndex].type;               // and the variable's type
+                    argtype[i] = VREC(g_VarIndex)->type;                  // and the variable's type
                     argVarIndex[i] = g_VarIndex;
                     if (argtype[i] & T_CONST) {
                         argtype[i] = 0; // we don't want to point to a constant
@@ -1620,7 +1620,7 @@ void MIPS16 MMB_DISPATCH_FUNC(DefinedSubFun)(int isfun, unsigned char * cmd, int
                 argtype[i] = 0;
 
                 // Trap an array but not an array element
-                if (g_vartbl[argVarIndex[i]].dims[0] > 0) {
+                if (VREC(argVarIndex[i])->dims[0] > 0) {
                     /* See if we have an array or an array element */
                     tp = argv1[i];
                     do {
@@ -1665,29 +1665,29 @@ void MIPS16 MMB_DISPATCH_FUNC(DefinedSubFun)(int isfun, unsigned char * cmd, int
         ArgType = L->p[i >> 1].type;                                   // its AS type, as read on the first call
         if (ArgType != T_NOTYPE) g_StructArg = L->p[i >> 1].structarg; // as reading the type left it
         ArgType |= (V_FIND | V_DIM_VAR | V_LOCAL | V_EMPTY_OK);
-        tp = findvar(L->p[i >> 1].name, ArgType);                     // declare the local variable
-        if (g_vartbl[g_VarIndex].dims[0] > 0) error("Argument list"); // if it is an array it must be an empty array
+        tp = findvar(L->p[i >> 1].name, ArgType);                  // declare the local variable
+        if (VREC(g_VarIndex)->dims[0] > 0) error("Argument list"); // if it is an array it must be an empty array
 
         CurrentLinePtr = CallersLinePtr; // report errors at the caller
 
         // if the definition called for an array, special processing and checking will be required
-        if (g_vartbl[g_VarIndex].dims[0] == -1) {
+        if (VREC(g_VarIndex)->dims[0] == -1) {
             int j;
-            if (g_vartbl[argVarIndex[i]].dims[0] == 0) error("Expected an array");
-            if (TypeMask(g_vartbl[g_VarIndex].type) != TypeMask(argtype[i])) error("Incompatible type: $", argv1[i]);
-            g_vartbl[g_VarIndex].val.s = NULL;
+            if (VREC(argVarIndex[i])->dims[0] == 0) error("Expected an array");
+            if (TypeMask(VREC(g_VarIndex)->type) != TypeMask(argtype[i])) error("Incompatible type: $", argv1[i]);
+            VREC(g_VarIndex)->val.s = NULL;
             for (j = 0; j < MAXDIM; j++) // copy the dimensions of the supplied variable into our local variable
-                g_vartbl[g_VarIndex].dims[j] = g_vartbl[argVarIndex[i]].dims[j];
+                VREC(g_VarIndex)->dims[j] = VREC(argVarIndex[i])->dims[j];
         }
 
         // if this is a pointer check and the type is NOT the same as that requested in the sub/fun definition
-        if ((argtype[i] & T_PTR) && TypeMask(g_vartbl[g_VarIndex].type) != TypeMask(argtype[i])) {
+        if ((argtype[i] & T_PTR) && TypeMask(VREC(g_VarIndex)->type) != TypeMask(argtype[i])) {
             if (argbyref[i]) error("BYREF requires same types: $", argv1[i]);
-            if ((TypeMask(g_vartbl[g_VarIndex].type) & T_STR) || (TypeMask(argtype[i]) & T_STR))
+            if ((TypeMask(VREC(g_VarIndex)->type) & T_STR) || (TypeMask(argtype[i]) & T_STR))
                 error("Incompatible type: $", argv1[i]);
             // make this into an ordinary argument
-            if (g_vartbl[argVarIndex[i]].type & T_PTR) {
-                argval[i].i = *g_vartbl[argVarIndex[i]].val.ia; // get the value if the supplied argument is a pointer
+            if (VREC(argVarIndex[i])->type & T_PTR) {
+                argval[i].i = *VREC(argVarIndex[i])->val.ia; // get the value if the supplied argument is a pointer
             } else {
                 argval[i].i = *(int64_t *)argval[i].s; // get the value if the supplied argument is an ordinary variable
             }
@@ -1697,26 +1697,26 @@ void MIPS16 MMB_DISPATCH_FUNC(DefinedSubFun)(int isfun, unsigned char * cmd, int
         // if this is a pointer (note: at this point the caller type and the required type must be the same)
         if (argtype[i] & T_PTR) {
             // the argument supplied was a variable so we must setup the local variable as a pointer
-            if ((g_vartbl[g_VarIndex].type & T_STR) && g_vartbl[g_VarIndex].val.s != NULL) {
-                FreeMemorySafe((void **)&g_vartbl[g_VarIndex].val.s); // free up the local variable's memory if it is a pointer to a string
+            if ((VREC(g_VarIndex)->type & T_STR) && VREC(g_VarIndex)->val.s != NULL) {
+                FreeMemorySafe((void **)&VREC(g_VarIndex)->val.s); // free up the local variable's memory if it is a pointer to a string
             }
-            g_vartbl[g_VarIndex].val.s = argval[i].s;                  // point to the data of the variable supplied as an argument
-            g_vartbl[g_VarIndex].type |= T_PTR;                        // set the type to a pointer
-            g_vartbl[g_VarIndex].size = g_vartbl[argVarIndex[i]].size; // just in case it is a string copy the size
+            VREC(g_VarIndex)->val.s = argval[i].s;               // point to the data of the variable supplied as an argument
+            VREC(g_VarIndex)->type |= T_PTR;                     // set the type to a pointer
+            VREC(g_VarIndex)->size = VREC(argVarIndex[i])->size; // just in case it is a string copy the size
             // this is not a pointer
         } else if (argtype[i] != 0) { // in getting the memory argtype[] is initialised to zero
             // the parameter was an expression or a just straight variables with different types (therefore not a pointer))
-            if ((g_vartbl[g_VarIndex].type & T_STR) && (argtype[i] & T_STR)) { // both are a string
-                Mstrcpy(g_vartbl[g_VarIndex].val.s, argval[i].s);
+            if ((VREC(g_VarIndex)->type & T_STR) && (argtype[i] & T_STR)) { // both are a string
+                Mstrcpy(VREC(g_VarIndex)->val.s, argval[i].s);
                 FreeMemorySafe((void **)&argval[i].s);
-            } else if ((g_vartbl[g_VarIndex].type & T_NBR) && (argtype[i] & T_NBR)) // both are a float
-                g_vartbl[g_VarIndex].val.f = argval[i].f;
-            else if ((g_vartbl[g_VarIndex].type & T_NBR) && (argtype[i] & T_INT)) // need a float but supplied an integer
-                g_vartbl[g_VarIndex].val.f = argval[i].i;
-            else if ((g_vartbl[g_VarIndex].type & T_INT) && (argtype[i] & T_INT)) // both are integers
-                g_vartbl[g_VarIndex].val.i = argval[i].i;
-            else if ((g_vartbl[g_VarIndex].type & T_INT) && (argtype[i] & T_NBR)) // need an integer but was supplied with a float
-                g_vartbl[g_VarIndex].val.i = FloatToInt64(argval[i].f);
+            } else if ((VREC(g_VarIndex)->type & T_NBR) && (argtype[i] & T_NBR)) // both are a float
+                VREC(g_VarIndex)->val.f = argval[i].f;
+            else if ((VREC(g_VarIndex)->type & T_NBR) && (argtype[i] & T_INT)) // need a float but supplied an integer
+                VREC(g_VarIndex)->val.f = argval[i].i;
+            else if ((VREC(g_VarIndex)->type & T_INT) && (argtype[i] & T_INT)) // both are integers
+                VREC(g_VarIndex)->val.i = argval[i].i;
+            else if ((VREC(g_VarIndex)->type & T_INT) && (argtype[i] & T_NBR)) // need an integer but was supplied with a float
+                VREC(g_VarIndex)->val.i = FloatToInt64(argval[i].f);
             else
                 error("Incompatible type: $", argv1[i]);
         }
@@ -1742,16 +1742,16 @@ void MIPS16 MMB_DISPATCH_FUNC(DefinedSubFun)(int isfun, unsigned char * cmd, int
     //   - Return to the expression parser
     g_StructArg = SavedStructArg;              // restore struct-idx so findvar allocates struct_size bytes
     tp = findvar(fun_name, FunType | V_FUNCT); // declare the local variable
-    FunType = g_vartbl[g_VarIndex].type;
+    FunType = VREC(g_VarIndex)->type;
     int FunStructType = -1; // struct-type idx iff FunType & T_STRUCT
     if (FunType & T_STR) {
-        FreeMemorySafe((void **)&g_vartbl[g_VarIndex].val.s); // free the memory if it is a string
-        g_vartbl[g_VarIndex].type |= T_PTR;
-        g_LocalIndex--;                                              // allocate the memory at the previous level
-        g_vartbl[g_VarIndex].val.s = tp = GetTempMemory(STRINGSIZE); // and use our own memory
+        FreeMemorySafe((void **)&VREC(g_VarIndex)->val.s); // free the memory if it is a string
+        VREC(g_VarIndex)->type |= T_PTR;
+        g_LocalIndex--;                                           // allocate the memory at the previous level
+        VREC(g_VarIndex)->val.s = tp = GetTempMemory(STRINGSIZE); // and use our own memory
         g_LocalIndex++;
     } else if (FunType & T_STRUCT) {
-        FunStructType = (int)g_vartbl[g_VarIndex].size; // struct-idx lives in .size for T_STRUCT
+        FunStructType = (int)VREC(g_VarIndex)->size; // struct-idx lives in .size for T_STRUCT
         // tp already points at the struct's backing buffer (val.s) — that's
         // what findvar returns for a V_DIM_VAR struct local.  Body code
         // writes fields there; we copy out to temp memory after ExecuteProgram.
@@ -2555,13 +2555,13 @@ unsigned char MIPS16 MMB_HOT_FUNC (*getvalue)(unsigned char * p, MMFLOAT * fa, i
                     // struct type index when the member is T_STRUCT (set by
                     // FindStructMember from the member's .size field).
                     g_ExprStructType = (t == T_STRUCT) ? g_StructMemberSize : -1;
-                } else if (g_vartbl[g_VarIndex].type & T_STRUCT) {
+                } else if (VREC(g_VarIndex)->type & T_STRUCT) {
                     // Whole-struct expression (scalar struct or struct array
                     // element with no trailing member access).
                     t = T_STRUCT;
-                    g_ExprStructType = (int)g_vartbl[g_VarIndex].size;
+                    g_ExprStructType = (int)VREC(g_VarIndex)->size;
                 } else {
-                    t = TypeMask(g_vartbl[g_VarIndex].type);
+                    t = TypeMask(VREC(g_VarIndex)->type);
                     g_ExprStructType = -1;
                 }
                 if (t & T_NBR) f = (*(MMFLOAT *)s);
@@ -3060,7 +3060,7 @@ void MIPS16 MMB_HOT_FUNC (*findvar)(unsigned char * p, int action) {
             if (struct_idx >= 0) {
                 int member_type = 0;
                 void * result = ResolveStructMember(
-                    (unsigned char *)g_vartbl[struct_vindex].val.s,
+                    (unsigned char *)VREC(struct_vindex)->val.s,
                     struct_idx,
                     membername_buf,
                     &p,
@@ -3129,13 +3129,13 @@ void MIPS16 MMB_HOT_FUNC (*findvar)(unsigned char * p, int action) {
         if (LocalhashIndex < 0 && !(action & V_LOCAL)) {
             tmp = -1;
             globalifree = -1;
-            if (g_vartbl[GlobalhashIndex].type == T_NOTYPE) {
+            if (VREC(GlobalhashIndex)->type == T_NOTYPE) {
                 globalifree = GlobalhashIndex;
             } else {
-                while (g_vartbl[GlobalhashIndex].name[0] != 0) {
+                while (VREC(GlobalhashIndex)->name[0] != 0) {
                     ip = (char *)name;
-                    tp = (char *)g_vartbl[GlobalhashIndex].name;
-                    if (g_vartbl[GlobalhashIndex].type == T_BLOCKED) tmp = GlobalhashIndex;
+                    tp = (char *)VREC(GlobalhashIndex)->name;
+                    if (VREC(GlobalhashIndex)->type == T_BLOCKED) tmp = GlobalhashIndex;
                     if (*ip++ == *tp++) { // preliminary quick check
                         j = namelen - 1;
                         while (j > 0 && *ip == *tp) { // compare each letter
@@ -3151,25 +3151,25 @@ void MIPS16 MMB_HOT_FUNC (*findvar)(unsigned char * p, int action) {
                     if (GlobalhashIndex == MAXVARS) GlobalhashIndex = MAXLOCALVARS;
                     if (GlobalhashIndex == OriginalGlobalHash) error("Too many global variables");
                 }
-                if (g_vartbl[GlobalhashIndex].name[0] == 0) { // not found
+                if (VREC(GlobalhashIndex)->name[0] == 0) { // not found
                     globalifree = GlobalhashIndex;
                     if (tmp != -1) {
                         globalifree = tmp;
-                        g_vartbl[GlobalhashIndex].type = T_NOTYPE;
-                        g_vartbl[GlobalhashIndex].name[0] = 0;
+                        VREC(GlobalhashIndex)->type = T_NOTYPE;
+                        VREC(GlobalhashIndex)->name[0] = 0;
                     }
                 }
             }
         }
     } else {
         localifree = 9999; //set a marker that a local variable is irrelevant
-        if (g_vartbl[GlobalhashIndex].type == T_NOTYPE) {
+        if (VREC(GlobalhashIndex)->type == T_NOTYPE) {
             globalifree = GlobalhashIndex;
         } else {
-            while (g_vartbl[GlobalhashIndex].name[0] != 0) {
+            while (VREC(GlobalhashIndex)->name[0] != 0) {
                 ip = (char *)name;
-                tp = (char *)g_vartbl[GlobalhashIndex].name;
-                if (g_vartbl[GlobalhashIndex].type == T_BLOCKED) tmp = GlobalhashIndex;
+                tp = (char *)VREC(GlobalhashIndex)->name;
+                if (VREC(GlobalhashIndex)->type == T_BLOCKED) tmp = GlobalhashIndex;
                 if (*ip++ == *tp++) { // preliminary quick check
                     j = namelen - 1;
                     while (j > 0 && *ip == *tp) { // compare each letter
@@ -3185,12 +3185,12 @@ void MIPS16 MMB_HOT_FUNC (*findvar)(unsigned char * p, int action) {
                 if (GlobalhashIndex == MAXVARS) GlobalhashIndex = MAXLOCALVARS;
                 if (GlobalhashIndex == OriginalGlobalHash) error("Too many global variables");
             }
-            if (g_vartbl[GlobalhashIndex].name[0] == 0) { // not found
+            if (VREC(GlobalhashIndex)->name[0] == 0) { // not found
                 globalifree = GlobalhashIndex;
                 if (tmp != -1) {
                     globalifree = tmp;
-                    g_vartbl[GlobalhashIndex].type = T_NOTYPE;
-                    g_vartbl[GlobalhashIndex].name[0] = 0;
+                    VREC(GlobalhashIndex)->type = T_NOTYPE;
+                    VREC(GlobalhashIndex)->name[0] = 0;
                 }
             }
         }
@@ -3223,11 +3223,11 @@ void MIPS16 MMB_HOT_FUNC (*findvar)(unsigned char * p, int action) {
 
     // if we found an existing and matching variable
     // set the global g_VarIndex indicating the index in the table
-    if (ifree == -1 && g_vartbl[i].name[0] != 0) {
+    if (ifree == -1 && VREC(i)->name[0] != 0) {
         g_VarIndex = vindex = i;
 
         // check that the dimensions match
-        for (i = 0; i < MAXDIM && g_vartbl[vindex].dims[i] != 0; i++);
+        for (i = 0; i < MAXDIM && VREC(vindex)->dims[i] != 0; i++);
         if (dnbr == -1) {
             if (i == 0) error("Array dimensions");
         } else {
@@ -3235,26 +3235,26 @@ void MIPS16 MMB_HOT_FUNC (*findvar)(unsigned char * p, int action) {
         }
 
         if (vtype == 0) {
-            if (!(g_vartbl[vindex].type & (DefaultType | T_IMPLIED))) error("$ Different type already declared", name);
+            if (!(VREC(vindex)->type & (DefaultType | T_IMPLIED))) error("$ Different type already declared", name);
         } else {
-            if (!(g_vartbl[vindex].type & vtype)) error("$ Different type already declared", name);
+            if (!(VREC(vindex)->type & vtype)) error("$ Different type already declared", name);
         }
 
         // if it is a non arrayed variable or an empty array it is easy, just calculate and return a pointer to the value
-        if (dnbr == -1 || g_vartbl[vindex].dims[0] == 0) {
+        if (dnbr == -1 || VREC(vindex)->dims[0] == 0) {
             // Empty-array struct-member access (e.g. `sa().x` used by STRUCT
             // SORT / EXTRACT / INSERT / FIND).  The top-of-block `(` parse
             // didn't advance p past the `()`, so step over it here before
             // looking for a trailing dot.  Matches upstream UKTailwind 6.02
             // MMBasic.c:4215 (guarded there by STRUCTENABLED — we drop the
             // guard per docs/upstream-catchup-plan.md).
-            if (dnbr == -1 && (g_vartbl[vindex].type & T_STRUCT) && *p == '(') {
+            if (dnbr == -1 && (VREC(vindex)->type & T_STRUCT) && *p == '(') {
                 p++;
                 skipspace(p);
                 if (*p == ')') p++;
                 skipspace(p);
             }
-            if ((g_vartbl[vindex].type & T_STRUCT) && *p == '.') {
+            if ((VREC(vindex)->type & T_STRUCT) && *p == '.') {
                 p++; // skip the dot
                 skipspace(p);
                 unsigned char membername[MAXVARLEN + 1];
@@ -3266,27 +3266,27 @@ void MIPS16 MMB_HOT_FUNC (*findvar)(unsigned char * p, int action) {
                 if (*p == '$' || *p == '%' || *p == '!') p++;
                 int member_type = 0;
                 void * result = ResolveStructMember(
-                    (unsigned char *)g_vartbl[vindex].val.s,
-                    (int)g_vartbl[vindex].size,
+                    (unsigned char *)VREC(vindex)->val.s,
+                    (int)VREC(vindex)->size,
                     membername, &p, &member_type);
                 g_StructMemberType = member_type;
                 return result;
             }
-            if (g_vartbl[vindex].type & T_STRUCT)
-                return g_vartbl[vindex].val.s; // struct data lives in the allocated buffer
-            if (dnbr == -1 || g_vartbl[vindex].type & (T_PTR | T_STR))
-                return g_vartbl[vindex].val.s; // if it is a string or pointer just return the pointer to the data
-            else if (g_vartbl[vindex].type & (T_INT))
-                return &(g_vartbl[vindex].val.i); // must be an integer, point to its value
+            if (VREC(vindex)->type & T_STRUCT)
+                return VREC(vindex)->val.s; // struct data lives in the allocated buffer
+            if (dnbr == -1 || VREC(vindex)->type & (T_PTR | T_STR))
+                return VREC(vindex)->val.s; // if it is a string or pointer just return the pointer to the data
+            else if (VREC(vindex)->type & (T_INT))
+                return &(VREC(vindex)->val.i); // must be an integer, point to its value
             else
-                return &(g_vartbl[vindex].val.f); // must be a straight number (float), point to its value
+                return &(VREC(vindex)->val.f); // must be a straight number (float), point to its value
         }
 
         // if we reached this point it must be a reference to an existing array
         // check that we are not using DIM and that all parameters are within the dimensions
         if (action & V_DIM_VAR) error("Cannot re dimension array");
         for (i = 0; i < dnbr; i++) {
-            if (dim[i] > g_vartbl[vindex].dims[i] || dim[i] < g_OptionBase)
+            if (dim[i] > VREC(vindex)->dims[i] || dim[i] < g_OptionBase)
                 error("Index out of bounds");
         }
 
@@ -3294,7 +3294,7 @@ void MIPS16 MMB_HOT_FUNC (*findvar)(unsigned char * p, int action) {
         nbr = dim[0] - g_OptionBase;
         j = 1;
         for (i = 1; i < dnbr; i++) {
-            j *= (g_vartbl[vindex].dims[i - 1] + 1 - g_OptionBase);
+            j *= (VREC(vindex)->dims[i - 1] + 1 - g_OptionBase);
             nbr += (dim[i] - g_OptionBase) * j;
         }
         // Struct array element: compute element_ptr = val.s + nbr * struct_size,
@@ -3302,12 +3302,12 @@ void MIPS16 MMB_HOT_FUNC (*findvar)(unsigned char * p, int action) {
         // ResolveStructMember walker.  Advancing `p` past the closing bracket is
         // necessary because the subscript was parsed via getargs which doesn't
         // update our local p.
-        if (g_vartbl[vindex].type & T_STRUCT) {
-            int sidx = g_vartbl[vindex].size;
+        if (VREC(vindex)->type & T_STRUCT) {
+            int sidx = VREC(vindex)->size;
             if (sidx < 0 || sidx >= g_structcnt || g_structtbl[sidx] == NULL)
                 error("Invalid structure type");
             int struct_size = g_structtbl[sidx]->total_size;
-            unsigned char * elem_ptr = g_vartbl[vindex].val.s + (nbr * struct_size);
+            unsigned char * elem_ptr = VREC(vindex)->val.s + (nbr * struct_size);
             unsigned char * after = getclosebracket(p) + 1;
             skipspace(after);
             if (*after == '.') {
@@ -3328,12 +3328,12 @@ void MIPS16 MMB_HOT_FUNC (*findvar)(unsigned char * p, int action) {
             return elem_ptr; // whole-struct element (caller handles T_STRUCT)
         }
         // finally return a pointer to the value
-        if (g_vartbl[vindex].type & T_NBR)
-            return g_vartbl[vindex].val.s + (nbr * sizeof(MMFLOAT));
-        else if (g_vartbl[vindex].type & T_INT)
-            return g_vartbl[vindex].val.s + (nbr * sizeof(int64_t));
+        if (VREC(vindex)->type & T_NBR)
+            return VREC(vindex)->val.s + (nbr * sizeof(MMFLOAT));
+        else if (VREC(vindex)->type & T_INT)
+            return VREC(vindex)->val.s + (nbr * sizeof(int64_t));
         else
-            return g_vartbl[vindex].val.s + (nbr * (g_vartbl[vindex].size + 1));
+            return VREC(vindex)->val.s + (nbr * (VREC(vindex)->size + 1));
     }
 
     // we reached this point if no existing variable has been found
@@ -3409,32 +3409,32 @@ void MIPS16 MMB_HOT_FUNC (*findvar)(unsigned char * p, int action) {
 
     // initialise it: save the name, set the initial value to zero and set the type
     s = name;
-    x = g_vartbl[ifree].name;
+    x = VREC(ifree)->name;
     j = namelen;
     while (j--) *x++ = *s++;
     if (namelen < MAXVARLEN) *x++ = 0;
-    g_vartbl[ifree].type = vtype | (action & (T_IMPLIED | T_CONST));
-    g_vartbl[ifree].namelen = suffix ? NAMELEN_EXPLICIT : 0;
+    VREC(ifree)->type = vtype | (action & (T_IMPLIED | T_CONST));
+    VREC(ifree)->namelen = suffix ? NAMELEN_EXPLICIT : 0;
     if (ifree < MAXLOCALVARS) {
         g_hashlist[g_hashlistpointer].level = g_LocalIndex;
         g_hashlist[g_hashlistpointer].key = (unsigned short)hash;
         g_hashlist[g_hashlistpointer++].hash = ifree;
         g_localtop = ifree + 1; // (the stack's next slot)
-        g_vartbl[ifree].level = g_LocalIndex;
+        VREC(ifree)->level = g_LocalIndex;
     } else
-        g_vartbl[ifree].level = 0;
-    //    cleardims(&g_vartbl[ifree].dims[0]);
-    for (j = 0; j < MAXDIM; j++) g_vartbl[ifree].dims[j] = 0;
-    //    MMPrintString("Creating variable : ");MMPrintString(g_vartbl[ifree].name);MMPrintString(", at depth : ");PInt(g_vartbl[ifree].level);MMPrintString(", Type : ");PInt(vtype);MMPrintString(", hash key : ");PInt(ifree);PRet();
+        VREC(ifree)->level = 0;
+    //    cleardims(&VREC(ifree)->dims[0]);
+    for (j = 0; j < MAXDIM; j++) VREC(ifree)->dims[j] = 0;
+    //    MMPrintString("Creating variable : ");MMPrintString(VREC(ifree)->name);MMPrintString(", at depth : ");PInt(VREC(ifree)->level);MMPrintString(", Type : ");PInt(vtype);MMPrintString(", hash key : ");PInt(ifree);PRet();
     // the easy request is for is a non array numeric variable, so just initialise to
     // zero and return the pointer
     if (dnbr == 0) {
         if (vtype & T_NBR) {
-            g_vartbl[ifree].val.f = 0;
-            return &(g_vartbl[ifree].val.f);
+            VREC(ifree)->val.f = 0;
+            return &(VREC(ifree)->val.f);
         } else if (vtype & T_INT) {
-            g_vartbl[ifree].val.i = 0;
-            return &(g_vartbl[ifree].val.i);
+            VREC(ifree)->val.i = 0;
+            return &(VREC(ifree)->val.i);
         } else if (vtype & T_STRUCT) {
             // Scalar struct: allocate total_size bytes and park the struct-type
             // index in .size (upstream's overload of the field).  g_StructArg is
@@ -3442,23 +3442,23 @@ void MIPS16 MMB_HOT_FUNC (*findvar)(unsigned char * p, int action) {
             if (g_StructArg < 0 || g_StructArg >= g_structcnt || g_structtbl[g_StructArg] == NULL)
                 error("Invalid structure type");
             int structsize = g_structtbl[g_StructArg]->total_size;
-            g_vartbl[ifree].size = (unsigned char)g_StructArg;
-            g_vartbl[ifree].val.s = GetMemory(structsize);
-            return g_vartbl[ifree].val.s;
+            VREC(ifree)->size = (unsigned char)g_StructArg;
+            VREC(ifree)->val.s = GetMemory(structsize);
+            return VREC(ifree)->val.s;
         }
     }
 
     // if this is a definition of an empty array (only used in the parameter list for a sub/function)
     if (dnbr == -1) {
-        g_vartbl[vindex].dims[0] = -1; // let the caller know that this is an empty array and needs more work
-        return g_vartbl[vindex].val.s; // just return a pointer to the data element as it will be replaced in the sub/fun with a pointer
+        VREC(vindex)->dims[0] = -1; // let the caller know that this is an empty array and needs more work
+        return VREC(vindex)->val.s; // just return a pointer to the data element as it will be replaced in the sub/fun with a pointer
     }
 
     // if this is an array copy the array dimensions and calculate the overall size
     // for a non array string this will leave nbr = 1 which is just what we want
     for (nbr = 1, i = 0; i < dnbr; i++) {
         if (dim[i] <= g_OptionBase) error("Dimensions");
-        g_vartbl[vindex].dims[i] = dim[i];
+        VREC(vindex)->dims[i] = dim[i];
         nbr *= (dim[i] + 1 - g_OptionBase);
     }
 
@@ -3468,12 +3468,12 @@ void MIPS16 MMB_HOT_FUNC (*findvar)(unsigned char * p, int action) {
     // First, set the important characteristics of the variable to indicate that the
     // variable is not allocated.  Thus, if GetMemory() fails with "not enough memory",
     // the variable will remain not allocated
-    g_vartbl[ifree].val.s = NULL;
-    g_vartbl[ifree].type = T_BLOCKED;
-    i = *g_vartbl[ifree].name;
-    *g_vartbl[ifree].name = 0;
-    j = g_vartbl[ifree].dims[0];
-    g_vartbl[ifree].dims[0] = 0;
+    VREC(ifree)->val.s = NULL;
+    VREC(ifree)->type = T_BLOCKED;
+    i = *VREC(ifree)->name;
+    *VREC(ifree)->name = 0;
+    j = VREC(ifree)->dims[0];
+    VREC(ifree)->dims[0] = 0;
 
     // Now, grab the memory
     if (vtype & T_STRUCT) {
@@ -3492,8 +3492,8 @@ void MIPS16 MMB_HOT_FUNC (*findvar)(unsigned char * p, int action) {
             mptr = GetMemory(tmp);
     } else {
         tmp = (nbr * (size + 1));
-        if (tmp <= (MAXDIM - 1) * sizeof(g_vartbl[ifree].dims[1]) && j == 0)
-            mptr = (void *)&g_vartbl[ifree].dims[1];
+        if (tmp <= (MAXDIM - 1) * sizeof(VREC(ifree)->dims[1]) && j == 0)
+            mptr = (void *)&VREC(ifree)->dims[1];
         else if (tmp <= 256)
             mptr = GetMemory(STRINGSIZE);
         else
@@ -3503,12 +3503,12 @@ void MIPS16 MMB_HOT_FUNC (*findvar)(unsigned char * p, int action) {
     // If we reached here the memory request was successful, so restore the details of
     // the variable that were saved previously and set the variables pointer to the
     // allocated memory
-    g_vartbl[ifree].type = vtype | (action & (T_IMPLIED | T_CONST));
-    g_vartbl[ifree].namelen = suffix ? NAMELEN_EXPLICIT : 0;
-    *g_vartbl[ifree].name = i;
-    g_vartbl[ifree].dims[0] = j;
-    g_vartbl[ifree].size = size;
-    g_vartbl[ifree].val.s = mptr;
+    VREC(ifree)->type = vtype | (action & (T_IMPLIED | T_CONST));
+    VREC(ifree)->namelen = suffix ? NAMELEN_EXPLICIT : 0;
+    *VREC(ifree)->name = i;
+    VREC(ifree)->dims[0] = j;
+    VREC(ifree)->size = size;
+    VREC(ifree)->val.s = mptr;
     return mptr;
 }
 
@@ -4119,14 +4119,14 @@ void MIPS16 MMB_HOT_FUNC(ClearVars)(int level, bool all) {
         for (i = g_hashlistpointer - 1; i >= 0; i--) {
             if (g_hashlist[i].level >= level) {
                 hashcurrent = g_hashlist[i].hash;
-                if (((g_vartbl[hashcurrent].type & (T_STR | T_STRUCT)) || g_vartbl[hashcurrent].dims[0] != 0) && !(g_vartbl[hashcurrent].type & T_PTR) && ((unsigned char *)g_vartbl[hashcurrent].val.s < MMHeap + heap_memory_size) && ((unsigned char *)g_vartbl[hashcurrent].val.s >= MMHeap)) {
-                    FreeMemorySafe((void **)&g_vartbl[hashcurrent].val.s);
+                if (((VREC(hashcurrent)->type & (T_STR | T_STRUCT)) || VREC(hashcurrent)->dims[0] != 0) && !(VREC(hashcurrent)->type & T_PTR) && ((unsigned char *)VREC(hashcurrent)->val.s < MMHeap + heap_memory_size) && ((unsigned char *)VREC(hashcurrent)->val.s >= MMHeap)) {
+                    FreeMemorySafe((void **)&VREC(hashcurrent)->val.s);
                     // free any memory (if allocated) — T_STRUCT included so struct locals
                     // get their GetMemory-allocated backing buffer released on scope exit
                 }
-                //				MMPrintString("Deleting ");MMPrintString(g_vartbl[g_hashlist[i].hash].name);PIntComma(g_hashlist[i].level);PIntComma(g_hashlist[i].hash);PRet();
+                //				MMPrintString("Deleting ");MMPrintString(VREC(g_hashlist[i].hash)->name);PIntComma(g_hashlist[i].level);PIntComma(g_hashlist[i].hash);PRet();
                 g_hashlist[i].level = -1;
-                memset(&g_vartbl[hashcurrent], 0, sizeof(struct s_vartbl));
+                memset(VREC(hashcurrent), 0, sizeof(struct s_vartbl));
                 g_Localvarcnt--;
                 if (i == top - 1)
                     top--; // still the top of the stack
@@ -4139,22 +4139,22 @@ void MIPS16 MMB_HOT_FUNC(ClearVars)(int level, bool all) {
         g_localtop = top ? g_hashlist[top - 1].hash + 1 : 0;
     } else {
         for (i = 0; i < MAXVARS; i++) {
-            if (((g_vartbl[i].type & (T_STR | T_STRUCT)) || g_vartbl[i].dims[0] != 0) && !(g_vartbl[i].type & T_PTR)) {
-                if ((unsigned char *)g_vartbl[i].val.s >= MMHeap && (unsigned char *)g_vartbl[i].val.s < MMHeap + heap_memory_size) {
-                    FreeMemorySafe((void **)&g_vartbl[i].val.s); // free any memory (if allocated)
+            if (((VREC(i)->type & (T_STR | T_STRUCT)) || VREC(i)->dims[0] != 0) && !(VREC(i)->type & T_PTR)) {
+                if ((unsigned char *)VREC(i)->val.s >= MMHeap && (unsigned char *)VREC(i)->val.s < MMHeap + heap_memory_size) {
+                    FreeMemorySafe((void **)&VREC(i)->val.s); // free any memory (if allocated)
                 }
             }
             /* PSRAM range check — non-PSRAM targets have PSRAMsize==0
              * and PSRAMbase==0 (configuration.h), so the comparison
              * is always false and this branch is a no-op. */
             if (all) {
-                if (((g_vartbl[i].type & (T_STR | T_STRUCT)) || g_vartbl[i].dims[0] != 0) && !(g_vartbl[i].type & T_PTR)) {
-                    if (PSRAMsize && (uintptr_t)g_vartbl[i].val.s >= PSRAMbase && (uintptr_t)g_vartbl[i].val.s < PSRAMbase + PSRAMsize) {
-                        FreeMemorySafe((void **)&g_vartbl[i].val.s); // free any memory (if allocated)
+                if (((VREC(i)->type & (T_STR | T_STRUCT)) || VREC(i)->dims[0] != 0) && !(VREC(i)->type & T_PTR)) {
+                    if (PSRAMsize && (uintptr_t)VREC(i)->val.s >= PSRAMbase && (uintptr_t)VREC(i)->val.s < PSRAMbase + PSRAMsize) {
+                        FreeMemorySafe((void **)&VREC(i)->val.s); // free any memory (if allocated)
                     }
                 }
             }
-            memset(&g_vartbl[i], 0, sizeof(struct s_vartbl));
+            memset(VREC(i), 0, sizeof(struct s_vartbl));
         }
     }
     // then step through the for...next table and remove any loops at the level or greater

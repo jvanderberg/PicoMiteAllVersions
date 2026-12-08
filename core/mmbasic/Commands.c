@@ -112,8 +112,8 @@ void MIPS16 MMB_DISPATCH_FUNC(cmd_inc)(void) {
     getargs(&cmdline, 3, (unsigned char *)",");
     if (argc == 1) {
         p = findvar(argv[0], V_FIND);
-        if (g_vartbl[g_VarIndex].type & T_CONST) error("Cannot change a constant");
-        vtype = TypeMask(g_vartbl[g_VarIndex].type);
+        if (VREC(g_VarIndex)->type & T_CONST) error("Cannot change a constant");
+        vtype = TypeMask(VREC(g_VarIndex)->type);
         if (vtype & T_STR) error("Invalid variable"); // sanity check
         if (vtype & T_NBR)
             (*(MMFLOAT *)p) = (*(MMFLOAT *)p) + 1.0;
@@ -123,10 +123,10 @@ void MIPS16 MMB_DISPATCH_FUNC(cmd_inc)(void) {
             error("Syntax");
     } else {
         p = findvar(argv[0], V_FIND);
-        if (g_vartbl[g_VarIndex].type & T_CONST) error("Cannot change a constant");
-        vtype = TypeMask(g_vartbl[g_VarIndex].type);
+        if (VREC(g_VarIndex)->type & T_CONST) error("Cannot change a constant");
+        vtype = TypeMask(VREC(g_VarIndex)->type);
         if (vtype & T_STR) {
-            int size = g_vartbl[g_VarIndex].size;
+            int size = VREC(g_VarIndex)->size;
             q = getstring(argv[2]);
             if (*p + *q > size) error("String too long");
             Mstrcat(p, q);
@@ -264,7 +264,7 @@ void array_set(unsigned char * tp) {
     getargs(&tp, 3, (unsigned char *)",");
     if (!(argc == 3)) error("Argument count");
     findvar(argv[2], V_FIND | V_EMPTY_OK | V_NOFIND_ERR);
-    t = g_vartbl[g_VarIndex].type;
+    t = VREC(g_VarIndex)->type;
     evaluate(argv[0], &f, &i64, &s, &t, false);
     if (t & T_STR) {
         card1 = parsestringarray(argv[2], &a1str, 2, 0, dims, true, &size);
@@ -302,7 +302,7 @@ void array_add(unsigned char * tp) {
     getargs(&tp, 5, (unsigned char *)",");
     if (!(argc == 5)) error("Argument count");
     findvar(argv[0], V_FIND | V_EMPTY_OK | V_NOFIND_ERR);
-    t = g_vartbl[g_VarIndex].type;
+    t = VREC(g_VarIndex)->type;
     if (t & T_STR) {
         unsigned char size = 0, size2 = 0;
         unsigned char * toadd;
@@ -366,7 +366,7 @@ void array_insert(unsigned char * tp) {
     getargs(&tp, 15, (unsigned char *)",");
     if (argc < 7) error("Argument count");
     findvar(argv[0], V_FIND | V_EMPTY_OK | V_NOFIND_ERR);
-    t = g_vartbl[g_VarIndex].type;
+    t = VREC(g_VarIndex)->type;
     if (t & T_STR) {
         parsestringarray(argv[0], &a1str, 1, 0, dims, false, &size);
     } else {
@@ -438,7 +438,7 @@ void array_slice(unsigned char * tp) {
     getargs(&tp, 15, (unsigned char *)",");
     if (argc < 7) error("Argument count");
     findvar(argv[0], V_FIND | V_EMPTY_OK | V_NOFIND_ERR);
-    t = g_vartbl[g_VarIndex].type;
+    t = VREC(g_VarIndex)->type;
     if (t & T_STR) {
         parsestringarray(argv[0], &a1str, 1, 0, dims, false, &size);
     } else {
@@ -522,14 +522,14 @@ void MIPS16 MMB_HOT_FUNC(cmd_let)(void) {
 
     // create the variable and get the length if it is a string
     p2 = findvar(cmdline, V_FIND);
-    size = g_vartbl[g_VarIndex].size;
-    if (g_vartbl[g_VarIndex].type & T_CONST) error("Cannot change a constant");
+    size = VREC(g_VarIndex)->size;
+    if (VREC(g_VarIndex)->type & T_CONST) error("Cannot change a constant");
 
     // If this was a struct-member LHS (e.g. `pt.x = ...`), the findvar dot-hook
     // returned a pointer into the struct's backing buffer and stashed the member's
     // type in g_StructMemberType.  Use that instead of the enclosing struct's type
     // (which would be T_STRUCT and route to the wrong width below).
-    int lhs_type = g_vartbl[g_VarIndex].type;
+    int lhs_type = VREC(g_VarIndex)->type;
     if (g_StructMemberType != 0) {
         lhs_type = g_StructMemberType;
         size = g_StructMemberSize;
@@ -555,8 +555,8 @@ void MIPS16 MMB_HOT_FUNC(cmd_let)(void) {
         // evaluate() runs, since evaluating the RHS may change g_VarIndex
         // when it walks its own findvar path.
         int dest_struct_idx = (g_StructMemberType != 0)
-                                  ? g_StructMemberSize              // nested member: struct-idx lives in member size
-                                  : (int)g_vartbl[g_VarIndex].size; // scalar / array-elem LHS
+                                  ? g_StructMemberSize           // nested member: struct-idx lives in member size
+                                  : (int)VREC(g_VarIndex)->size; // scalar / array-elem LHS
         if (dest_struct_idx < 0 || dest_struct_idx >= g_structcnt ||
             g_structtbl[dest_struct_idx] == NULL)
             error("Invalid structure type");
@@ -849,7 +849,7 @@ void MIPS16 cmd_list(void) {
             dest[0] = 0;
         }
         for (int i = 0; i < MAXVARS; i++) {
-            if (g_vartbl[i].type & (T_INT | T_STR | T_NBR)) {
+            if (VREC(i)->type & (T_INT | T_STR | T_NBR)) {
                 count++;
             }
         }
@@ -857,41 +857,41 @@ void MIPS16 cmd_list(void) {
         char ** c = GetTempMemory(count * sizeof(*c) + count * (MAXVARLEN + 30));
         for (int i = 0, j = 0; i < MAXVARS; i++) {
             char out[MAXVARLEN + 30];
-            if (g_vartbl[i].type & (T_INT | T_STR | T_NBR)) {
-                if (g_vartbl[i].level == 0)
+            if (VREC(i)->type & (T_INT | T_STR | T_NBR)) {
+                if (VREC(i)->level == 0)
                     strcpy(out, "DIM ");
                 else
                     strcpy(out, "LOCAL ");
-                if (!(g_vartbl[i].namelen & NAMELEN_EXPLICIT)) {
-                    if (g_vartbl[i].type & T_INT) {
+                if (!(VREC(i)->namelen & NAMELEN_EXPLICIT)) {
+                    if (VREC(i)->type & T_INT) {
                         strcat(out, "INTEGER ");
                     }
-                    if (g_vartbl[i].type & T_STR) {
+                    if (VREC(i)->type & T_STR) {
                         strcat(out, "STRING ");
                     }
-                    if (g_vartbl[i].type & T_NBR) {
+                    if (VREC(i)->type & T_NBR) {
                         strcat(out, "FLOAT ");
                     }
                 }
-                strncat(out, (char *)g_vartbl[i].name, MAXVARLEN); // (a 32-character name has no zero)
-                if (g_vartbl[i].type & T_INT) {
-                    if (g_vartbl[i].namelen & NAMELEN_EXPLICIT) strcat(out, "%");
+                strncat(out, (char *)VREC(i)->name, MAXVARLEN); // (a 32-character name has no zero)
+                if (VREC(i)->type & T_INT) {
+                    if (VREC(i)->namelen & NAMELEN_EXPLICIT) strcat(out, "%");
                 }
-                if (g_vartbl[i].type & T_STR) {
-                    if (g_vartbl[i].namelen & NAMELEN_EXPLICIT) strcat(out, "$");
+                if (VREC(i)->type & T_STR) {
+                    if (VREC(i)->namelen & NAMELEN_EXPLICIT) strcat(out, "$");
                 }
-                if (g_vartbl[i].type & T_NBR) {
-                    if (g_vartbl[i].namelen & NAMELEN_EXPLICIT) strcat(out, "!");
+                if (VREC(i)->type & T_NBR) {
+                    if (VREC(i)->namelen & NAMELEN_EXPLICIT) strcat(out, "!");
                 }
-                if (g_vartbl[i].dims[0] > 0) {
+                if (VREC(i)->dims[0] > 0) {
                     strcat(out, "(");
                     for (int k = 0; k < MAXDIM; k++) {
-                        if (g_vartbl[i].dims[k] > 0) {
+                        if (VREC(i)->dims[k] > 0) {
                             char s[20];
-                            IntToStr(s, (int64_t)g_vartbl[i].dims[k], 10);
+                            IntToStr(s, (int64_t)VREC(i)->dims[k], 10);
                             strcat(out, s);
                         }
-                        if (k < MAXDIM - 1 && g_vartbl[i].dims[k + 1] > 0) strcat(out, ",");
+                        if (k < MAXDIM - 1 && VREC(i)->dims[k + 1] > 0) strcat(out, ",");
                     }
                     strcat(out, ")");
                 }
@@ -1319,7 +1319,7 @@ void MIPS16 cmd_erase(void) {
         makeupper((unsigned char *)p);
         for (j = MAXLOCALVARS; j < MAXVARS; j++) {
             s = p;
-            x = (char *)g_vartbl[j].name;
+            x = (char *)VREC(j)->name;
             len = strlen(p);
             while (len > 0 && *s == *x) { // compare the variable to the name that we have
                 len--;
@@ -1328,24 +1328,24 @@ void MIPS16 cmd_erase(void) {
             }
             if (!(len == 0 && (*x == 0 || strlen(p) == MAXVARLEN))) continue;
             // found the variable
-            if (((g_vartbl[j].type & (T_STR | T_STRUCT)) || g_vartbl[j].dims[0] != 0) && !(g_vartbl[j].type & T_PTR)) {
+            if (((VREC(j)->type & (T_STR | T_STRUCT)) || VREC(j)->dims[0] != 0) && !(VREC(j)->type & T_PTR)) {
                 // Struct members live inline inside val.s (a single GetMemory allocation);
                 // freeing the backing buffer releases all T_STR members too.  See
                 // docs/type-struct-port-plan.md Phase 2 for why no per-member walk is needed.
-                FreeMemorySafe((void **)&g_vartbl[j].val.s); // free any memory (if allocated)
-                g_vartbl[j].val.s = NULL;
+                FreeMemorySafe((void **)&VREC(j)->val.s); // free any memory (if allocated)
+                VREC(j)->val.s = NULL;
             }
             k = j + 1;
             if (k == MAXVARS) k = MAXLOCALVARS;
-            if (g_vartbl[k].type) {
-                g_vartbl[j].name[0] = '~';
-                g_vartbl[j].type = T_BLOCKED;
+            if (VREC(k)->type) {
+                VREC(j)->name[0] = '~';
+                VREC(j)->type = T_BLOCKED;
             } else {
-                g_vartbl[j].name[0] = 0;
-                g_vartbl[j].type = T_NOTYPE;
+                VREC(j)->name[0] = 0;
+                VREC(j)->type = T_NOTYPE;
             }
-            g_vartbl[j].dims[0] = 0; // and again
-            g_vartbl[j].level = 0;
+            VREC(j)->dims[0] = 0; // and again
+            VREC(j)->level = 0;
             g_Globalvarcnt--;
             break;
         }
@@ -2095,12 +2095,12 @@ void cmd_input(void) {
         }
         *sp = 0;                       // terminate the string
         tp = findvar(argv[i], V_FIND); // get the variable and save its new value
-        if (g_vartbl[g_VarIndex].type & T_CONST) error("Cannot change a constant");
-        if (g_vartbl[g_VarIndex].type & T_STR) {
-            if (strlen((char *)s) > g_vartbl[g_VarIndex].size) error("String too long");
+        if (VREC(g_VarIndex)->type & T_CONST) error("Cannot change a constant");
+        if (VREC(g_VarIndex)->type & T_STR) {
+            if (strlen((char *)s) > VREC(g_VarIndex)->size) error("String too long");
             strcpy((char *)tp, (char *)s);
             CtoM(tp); // convert to a MMBasic string
-        } else if (g_vartbl[g_VarIndex].type & T_INT) {
+        } else if (VREC(g_VarIndex)->type & T_INT) {
             *((int64_t *)tp) = strtoll((char *)s, (char **)&sp, 10); // convert to an integer
         } else
             *((MMFLOAT *)tp) = (MMFLOAT)atof((char *)s);
@@ -2168,8 +2168,8 @@ void MIPS16 MMB_DISPATCH_FUNC(cmd_for)(void) {
         while (*vname && vname[strlen((char *)vname) - 1] == ' ') vname[strlen((char *)vname) - 1] = 0;
         vlen = strlen((char *)vname);
         vptr = findvar(argv[0], V_FIND); // create the variable
-        if (g_vartbl[g_VarIndex].type & T_CONST) error("Cannot change a constant");
-        vtype = TypeMask(g_vartbl[g_VarIndex].type);
+        if (VREC(g_VarIndex)->type & T_CONST) error("Cannot change a constant");
+        vtype = TypeMask(VREC(g_VarIndex)->type);
         if (vtype & T_STR) error("Invalid variable"); // sanity check
 
         // check if the FOR variable is already in the stack and remove it if it is
@@ -2578,9 +2578,9 @@ void cmd_mid(void) {
     unsigned char * p;
     getargs(&cmdline, 5, (unsigned char *)",");
     findvar(argv[0], V_NOFIND_ERR);
-    if (g_vartbl[g_VarIndex].type & T_CONST) error("Cannot change a constant");
-    if (!(g_vartbl[g_VarIndex].type & T_STR)) error("Not a string");
-    int size = g_vartbl[g_VarIndex].size;
+    if (VREC(g_VarIndex)->type & T_CONST) error("Cannot change a constant");
+    if (!(VREC(g_VarIndex)->type & T_STR)) error("Not a string");
+    int size = VREC(g_VarIndex)->size;
     char * sourcestring = (char *)getstring(argv[0]);
     int start = getint(argv[2], 1, sourcestring[0]);
     int num = 0;
@@ -2603,8 +2603,8 @@ void cmd_mid(void) {
 void cmd_byte(void) {
     getargs(&cmdline, 3, (unsigned char *)",");
     findvar(argv[0], V_NOFIND_ERR);
-    if (g_vartbl[g_VarIndex].type & T_CONST) error("Cannot change a constant");
-    if (!(g_vartbl[g_VarIndex].type & T_STR)) error("Not a string");
+    if (VREC(g_VarIndex)->type & T_CONST) error("Cannot change a constant");
+    if (!(VREC(g_VarIndex)->type & T_STR)) error("Not a string");
     unsigned char * sourcestring = (unsigned char *)getstring(argv[0]);
     int start = getint(argv[2], 1, sourcestring[0]);
     cmdline = GetAssignedValue(cmdline); // the '=' after the closing bracket
@@ -2614,8 +2614,8 @@ void cmd_byte(void) {
 void cmd_bit(void) {
     getargs(&cmdline, 3, (unsigned char *)",");
     uint64_t * source = (uint64_t *)findvar(argv[0], V_NOFIND_ERR);
-    if (g_vartbl[g_VarIndex].type & T_CONST) error("Cannot change a constant");
-    if (!(g_vartbl[g_VarIndex].type & T_INT)) error("Not an integer");
+    if (VREC(g_VarIndex)->type & T_CONST) error("Cannot change a constant");
+    if (!(VREC(g_VarIndex)->type & T_INT)) error("Not an integer");
     uint64_t bit = (uint64_t)1 << (uint64_t)getint(argv[2], 0, 63);
     cmdline = GetAssignedValue(cmdline); // the '=' after the closing bracket
     int value = getint(cmdline, 0, 1);
@@ -3039,11 +3039,11 @@ void MIPS16 cmd_read(void) {
             if (*argv[i] != ',') error("Syntax");
         } else {
             findvar(argv[i], V_FIND | V_EMPTY_OK);
-            if (g_vartbl[g_VarIndex].type & T_CONST) error("Cannot change a constant");
+            if (VREC(g_VarIndex)->type & T_CONST) error("Cannot change a constant");
             card = 1;
             if (emptyarray) { //empty array
                 for (k = 0; k < MAXDIM; k++) {
-                    j = (g_vartbl[g_VarIndex].dims[k] - g_OptionBase + 1);
+                    j = (VREC(g_VarIndex)->dims[k] - g_OptionBase + 1);
                     if (j) card *= j;
                 }
             }
@@ -3060,20 +3060,20 @@ void MIPS16 cmd_read(void) {
         card = 1;
         if (emptyarray) { //empty array
             for (k = 0; k < MAXDIM; k++) {
-                j = (g_vartbl[g_VarIndex].dims[k] - g_OptionBase + 1);
+                j = (VREC(g_VarIndex)->dims[k] - g_OptionBase + 1);
                 if (j) card *= j;
             }
         }
         for (k = 0; k < card; k++) {
             if (k) {
-                if (g_vartbl[g_VarIndex].type & (T_INT | T_NBR))
+                if (VREC(g_VarIndex)->type & (T_INT | T_NBR))
                     ptr += 8;
                 else
-                    ptr += g_vartbl[g_VarIndex].size + 1;
+                    ptr += VREC(g_VarIndex)->size + 1;
                 vtbl[vcnt] = (char *)ptr;
             }
-            vtype[vcnt] = TypeMask(g_vartbl[g_VarIndex].type);
-            vsize[vcnt] = g_vartbl[g_VarIndex].size;
+            vtype[vcnt] = TypeMask(VREC(g_VarIndex)->type);
+            vsize[vcnt] = VREC(g_VarIndex)->size;
             vcnt++;
         }
     }
@@ -3261,13 +3261,13 @@ void MIPS16 cmd_restore(void) {
         } else {
             void * ptr = findvar(cmdline, V_NOFIND_NULL);
             if (ptr) {
-                if (g_vartbl[g_VarIndex].type & T_NBR) {
-                    if (g_vartbl[g_VarIndex].dims[0] > 0) { // Not an array
+                if (VREC(g_VarIndex)->type & T_NBR) {
+                    if (VREC(g_VarIndex)->dims[0] > 0) { // Not an array
                         error("Syntax");
                     }
                     NextDataLine = findline(getinteger(cmdline), true);
-                } else if (g_vartbl[g_VarIndex].type & T_INT) {
-                    if (g_vartbl[g_VarIndex].dims[0] > 0) { // Not an array
+                } else if (VREC(g_VarIndex)->type & T_INT) {
+                    if (VREC(g_VarIndex)->dims[0] > 0) { // Not an array
                         error("Syntax");
                     }
                     NextDataLine = findline(getinteger(cmdline), true);
@@ -3305,10 +3305,10 @@ void cmd_lineinput(void) {
 
     if (argc - i != 1) error("Syntax");
     vp = findvar(argv[i], V_FIND);
-    if (g_vartbl[g_VarIndex].type & T_CONST) error("Cannot change a constant");
-    if (!(g_vartbl[g_VarIndex].type & T_STR)) error("Invalid variable");
+    if (VREC(g_VarIndex)->type & T_CONST) error("Cannot change a constant");
+    if (!(VREC(g_VarIndex)->type & T_STR)) error("Invalid variable");
     MMgetline(fnbr, (char *)inpbuf); // get the input line
-    if (strlen((char *)inpbuf) > g_vartbl[g_VarIndex].size) error("String too long");
+    if (strlen((char *)inpbuf) > VREC(g_VarIndex)->size) error("String too long");
     strcpy((char *)vp, (char *)inpbuf);
     CtoM(vp); // convert to a MMBasic string
 }
@@ -3534,13 +3534,13 @@ void MIPS16 cmd_dim(void) {
             VIndexSave = g_VarIndex;
             if (v == NULL) {                                     // if not found
                 v = findvar(VarName, type | V_FIND | V_DIM_VAR); // create the variable
-                type = TypeMask(g_vartbl[g_VarIndex].type);
+                type = TypeMask(VREC(g_VarIndex)->type);
                 VIndexSave = g_VarIndex;
                 *chPosit = chSave; // restore the char previously removed
-                if (g_vartbl[g_VarIndex].dims[0] == -1) error("Array dimensions");
-                if (g_vartbl[g_VarIndex].dims[0] > 0) {
+                if (VREC(g_VarIndex)->dims[0] == -1) error("Array dimensions");
+                if (VREC(g_VarIndex)->dims[0] > 0) {
                     g_DimUsed = true; // prevent OPTION BASE from being used
-                    v = g_vartbl[g_VarIndex].val.s;
+                    v = VREC(g_VarIndex)->val.s;
                 }
                 while (*p && *p != '\'' && tokenfunction(*p) != op_equal) p++; // search through the line looking for the equals sign
                 if (tokenfunction(*p) == op_equal) {
@@ -3551,18 +3551,18 @@ void MIPS16 cmd_dim(void) {
                     // Walks the struct definition and assigns each member in
                     // declared order; array members consume multiple values.
                     // Struct-array initializers iterate the whole array.
-                    if (g_vartbl[g_VarIndex].type & T_STRUCT) {
+                    if (VREC(g_VarIndex)->type & T_STRUCT) {
                         if (*p != '(') error("Expected '(' for structure initialisation");
 
-                        int struct_idx = (int)g_vartbl[VIndexSave].size;
+                        int struct_idx = (int)VREC(VIndexSave)->size;
                         struct s_structdef * sd = g_structtbl[struct_idx];
                         int struct_size = sd->total_size;
                         unsigned char * struct_ptr = (unsigned char *)v;
 
                         int num_elements = 1;
-                        if (g_vartbl[VIndexSave].dims[0] > 0) {
-                            for (j = 1, k = 0; k < MAXDIM && g_vartbl[VIndexSave].dims[k]; k++)
-                                num_elements *= (g_vartbl[VIndexSave].dims[k] + 1 - g_OptionBase);
+                        if (VREC(VIndexSave)->dims[0] > 0) {
+                            for (j = 1, k = 0; k < MAXDIM && VREC(VIndexSave)->dims[k]; k++)
+                                num_elements *= (VREC(VIndexSave)->dims[k] + 1 - g_OptionBase);
                         }
 
                         p++; // step over opening '('
@@ -3609,15 +3609,15 @@ void MIPS16 cmd_dim(void) {
 
                         skipspace(p);
                         if (*p != ')') error("Expected ')' at end of structure initialisation");
-                    } else if (g_vartbl[g_VarIndex].dims[0] > 0 && *p == '(') {
+                    } else if (VREC(g_VarIndex)->dims[0] > 0 && *p == '(') {
                         // calculate the overall size of the array
-                        for (j = 1, k = 0; k < MAXDIM && g_vartbl[VIndexSave].dims[k]; k++) {
-                            j *= (g_vartbl[VIndexSave].dims[k] + 1 - g_OptionBase);
+                        for (j = 1, k = 0; k < MAXDIM && VREC(VIndexSave)->dims[k]; k++) {
+                            j *= (VREC(VIndexSave)->dims[k] + 1 - g_OptionBase);
                         }
                         do {
                             p++; // step over the opening bracket or terminating comma
-                            p = SetValue(p, type, v, g_vartbl[VIndexSave].size);
-                            if (type & T_STR) v = (char *)v + g_vartbl[VIndexSave].size + 1;
+                            p = SetValue(p, type, v, VREC(VIndexSave)->size);
+                            if (type & T_STR) v = (char *)v + VREC(VIndexSave)->size + 1;
                             if (type & T_NBR) v = (char *)v + sizeof(MMFLOAT);
                             if (type & T_INT) v = (char *)v + sizeof(int64_t);
                             skipspace(p);
@@ -3626,7 +3626,7 @@ void MIPS16 cmd_dim(void) {
                         if (*p != ')') error("Number of initialising values");
                         if (j != 0) error("Number of initialising values");
                     } else
-                        SetValue(p, type, v, g_vartbl[VIndexSave].size);
+                        SetValue(p, type, v, VREC(VIndexSave)->size);
                 }
                 type = ImpliedType;
             } else {
@@ -3639,14 +3639,14 @@ void MIPS16 cmd_dim(void) {
                 tv = findvar(argv[i], typeSave | V_LOCAL | V_NOFIND_NULL); // check if the local variable exists
                 if (tv != NULL) error("$ already declared", argv[i]);
                 tv = findvar(argv[i], typeSave | V_LOCAL | V_FIND | V_DIM_VAR); // create the variable
-                if (g_vartbl[VIndexSave].dims[0] > 0 || (g_vartbl[VIndexSave].type & (T_STR | T_STRUCT))) {
-                    FreeMemorySafe((void **)&tv);                            // we don't need the memory allocated to the local
-                    g_vartbl[g_VarIndex].val.s = g_vartbl[VIndexSave].val.s; // point to the memory of the global variable
+                if (VREC(VIndexSave)->dims[0] > 0 || (VREC(VIndexSave)->type & (T_STR | T_STRUCT))) {
+                    FreeMemorySafe((void **)&tv);                      // we don't need the memory allocated to the local
+                    VREC(g_VarIndex)->val.s = VREC(VIndexSave)->val.s; // point to the memory of the global variable
                 } else
-                    g_vartbl[g_VarIndex].val.ia = &(g_vartbl[VIndexSave].val.i);                          // point to the data of the variable
-                g_vartbl[g_VarIndex].type = g_vartbl[VIndexSave].type | T_PTR;                            // set the type to a pointer
-                g_vartbl[g_VarIndex].size = g_vartbl[VIndexSave].size;                                    // just in case it is a string copy the size
-                for (j = 0; j < MAXDIM; j++) g_vartbl[g_VarIndex].dims[j] = g_vartbl[VIndexSave].dims[j]; // just in case it is an array copy the dimensions
+                    VREC(g_VarIndex)->val.ia = &(VREC(VIndexSave)->val.i);                          // point to the data of the variable
+                VREC(g_VarIndex)->type = VREC(VIndexSave)->type | T_PTR;                            // set the type to a pointer
+                VREC(g_VarIndex)->size = VREC(VIndexSave)->size;                                    // just in case it is a string copy the size
+                for (j = 0; j < MAXDIM; j++) VREC(g_VarIndex)->dims[j] = VREC(VIndexSave)->dims[j]; // just in case it is an array copy the dimensions
             }
         }
     }
@@ -3671,18 +3671,18 @@ void cmd_const(void) {
         type |= V_FIND | V_DIM_VAR | T_CONST | T_IMPLIED;
         if (g_LocalIndex != 0) type |= V_LOCAL; // local if defined in a sub/fun
         findvar(argv[i], type);                 // create the variable
-        if (g_vartbl[g_VarIndex].dims[0] != 0) error("Invalid constant");
-        if (TypeMask(g_vartbl[g_VarIndex].type) != TypeMask(type))
+        if (VREC(g_VarIndex)->dims[0] != 0) error("Invalid constant");
+        if (TypeMask(VREC(g_VarIndex)->type) != TypeMask(type))
             error("Invalid constant");
         else {
-            if (type & T_NBR) g_vartbl[g_VarIndex].val.f = *(MMFLOAT *)v; // and set its value
-            if (type & T_INT) g_vartbl[g_VarIndex].val.i = *(int64_t *)v;
+            if (type & T_NBR) VREC(g_VarIndex)->val.f = *(MMFLOAT *)v; // and set its value
+            if (type & T_INT) VREC(g_VarIndex)->val.i = *(int64_t *)v;
             if (type & T_STR) {
-                if ((unsigned char)*(unsigned char *)v < (MAXDIM - 1) * sizeof(g_vartbl[g_VarIndex].dims[1])) {
-                    FreeMemorySafe((void **)&g_vartbl[g_VarIndex].val.s);
-                    g_vartbl[g_VarIndex].val.s = (void *)&g_vartbl[g_VarIndex].dims[1];
+                if ((unsigned char)*(unsigned char *)v < (MAXDIM - 1) * sizeof(VREC(g_VarIndex)->dims[1])) {
+                    FreeMemorySafe((void **)&VREC(g_VarIndex)->val.s);
+                    VREC(g_VarIndex)->val.s = (void *)&VREC(g_VarIndex)->dims[1];
                 }
-                Mstrcpy((unsigned char *)g_vartbl[g_VarIndex].val.s, (unsigned char *)v);
+                Mstrcpy((unsigned char *)VREC(g_VarIndex)->val.s, (unsigned char *)v);
             }
         }
     }
@@ -3923,21 +3923,21 @@ void MIPS16 cmd_struct(void) {
         skipspace(p);
         src_ptr = findvar(p, V_FIND | V_NOFIND_ERR | V_EMPTY_OK);
         src_idx = g_VarIndex;
-        if (!(g_vartbl[src_idx].type & T_STRUCT))
+        if (!(VREC(src_idx)->type & T_STRUCT))
             error("Source must be a structure variable");
         if (g_StructMemberType != 0)
             error("Cannot copy structure member, use whole structure");
-        src_struct_type = (int)g_vartbl[src_idx].size;
+        src_struct_type = (int)VREC(src_idx)->size;
 
-        if (g_vartbl[src_idx].dims[0] != 0) {
+        if (VREC(src_idx)->dims[0] != 0) {
             unsigned char * paren = (unsigned char *)strchr((char *)p, '(');
             if (paren) {
                 paren++;
                 skipspace(paren);
                 if (*paren == ')') {
                     src_is_array = 1;
-                    for (int d = 0; d < MAXDIM && g_vartbl[src_idx].dims[d] != 0; d++)
-                        src_num_elements *= (g_vartbl[src_idx].dims[d] + 1 - g_OptionBase);
+                    for (int d = 0; d < MAXDIM && VREC(src_idx)->dims[d] != 0; d++)
+                        src_num_elements *= (VREC(src_idx)->dims[d] + 1 - g_OptionBase);
                 }
             }
         }
@@ -3950,21 +3950,21 @@ void MIPS16 cmd_struct(void) {
 
         dst_ptr = findvar(tp, V_FIND | V_NOFIND_ERR | V_EMPTY_OK);
         dst_idx = g_VarIndex;
-        if (!(g_vartbl[dst_idx].type & T_STRUCT))
+        if (!(VREC(dst_idx)->type & T_STRUCT))
             error("Destination must be a structure variable");
         if (g_StructMemberType != 0)
             error("Cannot copy to structure member, use whole structure");
-        dst_struct_type = (int)g_vartbl[dst_idx].size;
+        dst_struct_type = (int)VREC(dst_idx)->size;
 
-        if (g_vartbl[dst_idx].dims[0] != 0) {
+        if (VREC(dst_idx)->dims[0] != 0) {
             unsigned char * paren = (unsigned char *)strchr((char *)tp, '(');
             if (paren) {
                 paren++;
                 skipspace(paren);
                 if (*paren == ')') {
                     dst_is_array = 1;
-                    for (int d = 0; d < MAXDIM && g_vartbl[dst_idx].dims[d] != 0; d++)
-                        dst_num_elements *= (g_vartbl[dst_idx].dims[d] + 1 - g_OptionBase);
+                    for (int d = 0; d < MAXDIM && VREC(dst_idx)->dims[d] != 0; d++)
+                        dst_num_elements *= (VREC(dst_idx)->dims[d] + 1 - g_OptionBase);
                 }
             }
         }
@@ -3989,9 +3989,9 @@ void MIPS16 cmd_struct(void) {
         skipspace(p);
         findvar(p, V_FIND | V_NOFIND_ERR | V_EMPTY_OK);
         arr_idx = g_VarIndex;
-        if (!(g_vartbl[arr_idx].type & T_STRUCT))
+        if (!(VREC(arr_idx)->type & T_STRUCT))
             error("Expected a structure array");
-        if (g_vartbl[arr_idx].dims[0] == 0)
+        if (VREC(arr_idx)->dims[0] == 0)
             error("Expected a structure array");
         if (g_StructMemberType == 0)
             error("Expected structarray().membername syntax");
@@ -4001,12 +4001,12 @@ void MIPS16 cmd_struct(void) {
         if (member_type == T_STRUCT)
             error("Cannot sort by nested structure member");
 
-        struct_type = (int)g_vartbl[arr_idx].size;
+        struct_type = (int)VREC(arr_idx)->size;
         struct_size = g_structtbl[struct_type]->total_size;
 
         num_elements = 1;
-        for (int d = 0; d < MAXDIM && g_vartbl[arr_idx].dims[d] != 0; d++)
-            num_elements *= (g_vartbl[arr_idx].dims[d] + 1 - g_OptionBase);
+        for (int d = 0; d < MAXDIM && VREC(arr_idx)->dims[d] != 0; d++)
+            num_elements *= (VREC(arr_idx)->dims[d] + 1 - g_OptionBase);
 
         tp = skipvar(p, false);
         skipspace(tp);
@@ -4016,7 +4016,7 @@ void MIPS16 cmd_struct(void) {
             flags = (int)getint(tp, 0, 7);
         }
 
-        unsigned char * base_ptr = g_vartbl[arr_idx].val.s;
+        unsigned char * base_ptr = VREC(arr_idx)->val.s;
         unsigned char * temp = GetTempMemory(struct_size);
 
         int reverse = flags & 1;
@@ -4092,16 +4092,16 @@ void MIPS16 cmd_struct(void) {
         skipspace(p);
         var_ptr = findvar(p, V_FIND | V_NOFIND_ERR | V_EMPTY_OK);
         var_idx = g_VarIndex;
-        if (!(g_vartbl[var_idx].type & T_STRUCT))
+        if (!(VREC(var_idx)->type & T_STRUCT))
             error("Expected a structure variable");
         if (g_StructMemberType != 0)
             error("Cannot clear a structure member, use whole structure");
 
-        struct_type = (int)g_vartbl[var_idx].size;
+        struct_type = (int)VREC(var_idx)->size;
         struct_size = g_structtbl[struct_type]->total_size;
-        if (g_vartbl[var_idx].dims[0] != 0) {
-            for (int d = 0; d < MAXDIM && g_vartbl[var_idx].dims[d] != 0; d++)
-                num_elements *= (g_vartbl[var_idx].dims[d] + 1 - g_OptionBase);
+        if (VREC(var_idx)->dims[0] != 0) {
+            for (int d = 0; d < MAXDIM && VREC(var_idx)->dims[d] != 0; d++)
+                num_elements *= (VREC(var_idx)->dims[d] + 1 - g_OptionBase);
         }
         memset(var_ptr, 0, struct_size * num_elements);
     } else if ((p = checkstring(cmdline, (unsigned char *)"PRINT")) != NULL) {
@@ -4115,17 +4115,17 @@ void MIPS16 cmd_struct(void) {
         skipspace(p);
         var_ptr = findvar(p, V_FIND | V_NOFIND_ERR | V_EMPTY_OK);
         var_idx = g_VarIndex;
-        if (!(g_vartbl[var_idx].type & T_STRUCT))
+        if (!(VREC(var_idx)->type & T_STRUCT))
             error("Expected a structure variable");
         if (g_StructMemberType != 0)
             error("Cannot print a structure member, use whole structure");
 
-        struct_type = (int)g_vartbl[var_idx].size;
+        struct_type = (int)VREC(var_idx)->size;
         struct_size = g_structtbl[struct_type]->total_size;
         sd = g_structtbl[struct_type];
 
         int num_elements = 1;
-        int is_array = (g_vartbl[var_idx].dims[0] != 0);
+        int is_array = (VREC(var_idx)->dims[0] != 0);
         int single_element = 0;
 
         unsigned char * paren = (unsigned char *)strchr((char *)p, '(');
@@ -4139,8 +4139,8 @@ void MIPS16 cmd_struct(void) {
         }
 
         if (is_array && !single_element) {
-            for (int d = 0; d < MAXDIM && g_vartbl[var_idx].dims[d] != 0; d++)
-                num_elements *= (g_vartbl[var_idx].dims[d] + 1 - g_OptionBase);
+            for (int d = 0; d < MAXDIM && VREC(var_idx)->dims[d] != 0; d++)
+                num_elements *= (VREC(var_idx)->dims[d] + 1 - g_OptionBase);
         }
 
         MMPrintString((char *)sd->name);
@@ -4278,21 +4278,21 @@ void MIPS16 cmd_struct(void) {
         varname = p;
         var_ptr = findvar(p, V_FIND | V_NOFIND_ERR | V_EMPTY_OK);
         var_idx = g_VarIndex;
-        if (!(g_vartbl[var_idx].type & T_STRUCT))
+        if (!(VREC(var_idx)->type & T_STRUCT))
             error("Expected a structure variable");
         if (g_StructMemberType != 0)
             error("Cannot save a structure member, use whole structure");
 
-        struct_type = (int)g_vartbl[var_idx].size;
+        struct_type = (int)VREC(var_idx)->size;
         struct_size = g_structtbl[struct_type]->total_size;
-        if (g_vartbl[var_idx].dims[0] != 0) {
+        if (VREC(var_idx)->dims[0] != 0) {
             unsigned char * paren = (unsigned char *)strchr((char *)varname, '(');
             if (!paren) error("Array variable requires () or (index)");
             paren++;
             skipspace(paren);
             if (*paren == ')') {
-                for (int d = 0; d < MAXDIM && g_vartbl[var_idx].dims[d] != 0; d++)
-                    num_elements *= (g_vartbl[var_idx].dims[d] + 1 - g_OptionBase);
+                for (int d = 0; d < MAXDIM && VREC(var_idx)->dims[d] != 0; d++)
+                    num_elements *= (VREC(var_idx)->dims[d] + 1 - g_OptionBase);
             }
         }
 
@@ -4323,21 +4323,21 @@ void MIPS16 cmd_struct(void) {
         varname = p;
         var_ptr = findvar(p, V_FIND | V_NOFIND_ERR | V_EMPTY_OK);
         var_idx = g_VarIndex;
-        if (!(g_vartbl[var_idx].type & T_STRUCT))
+        if (!(VREC(var_idx)->type & T_STRUCT))
             error("Expected a structure variable");
         if (g_StructMemberType != 0)
             error("Cannot load into a structure member, use whole structure");
 
-        struct_type = (int)g_vartbl[var_idx].size;
+        struct_type = (int)VREC(var_idx)->size;
         struct_size = g_structtbl[struct_type]->total_size;
-        if (g_vartbl[var_idx].dims[0] != 0) {
+        if (VREC(var_idx)->dims[0] != 0) {
             unsigned char * paren = (unsigned char *)strchr((char *)varname, '(');
             if (!paren) error("Array variable requires () or (index)");
             paren++;
             skipspace(paren);
             if (*paren == ')') {
-                for (int d = 0; d < MAXDIM && g_vartbl[var_idx].dims[d] != 0; d++)
-                    num_elements *= (g_vartbl[var_idx].dims[d] + 1 - g_OptionBase);
+                for (int d = 0; d < MAXDIM && VREC(var_idx)->dims[d] != 0; d++)
+                    num_elements *= (VREC(var_idx)->dims[d] + 1 - g_OptionBase);
             }
         }
 
@@ -4352,11 +4352,11 @@ void MIPS16 cmd_struct(void) {
         skipspace(p);
         src_ptr = findvar(p, V_FIND | V_NOFIND_ERR);
         src_idx = g_VarIndex;
-        if (!(g_vartbl[src_idx].type & T_STRUCT))
+        if (!(VREC(src_idx)->type & T_STRUCT))
             error("First argument must be a structure variable");
         if (g_StructMemberType != 0)
             error("Cannot swap structure member, use whole structure");
-        src_struct_type = (int)g_vartbl[src_idx].size;
+        src_struct_type = (int)VREC(src_idx)->size;
 
         tp = skipvar(p, false);
         skipspace(tp);
@@ -4366,11 +4366,11 @@ void MIPS16 cmd_struct(void) {
 
         dst_ptr = findvar(tp, V_FIND | V_NOFIND_ERR);
         dst_idx = g_VarIndex;
-        if (!(g_vartbl[dst_idx].type & T_STRUCT))
+        if (!(VREC(dst_idx)->type & T_STRUCT))
             error("Second argument must be a structure variable");
         if (g_StructMemberType != 0)
             error("Cannot swap structure member, use whole structure");
-        dst_struct_type = (int)g_vartbl[dst_idx].size;
+        dst_struct_type = (int)VREC(dst_idx)->size;
 
         if (src_struct_type != dst_struct_type)
             error("Structure types must match");
@@ -4390,11 +4390,11 @@ void MIPS16 cmd_struct(void) {
         skipspace(p);
         findvar(p, V_FIND | V_NOFIND_ERR | V_EMPTY_OK);
         src_idx = g_VarIndex;
-        if (!(g_vartbl[src_idx].type & T_STRUCT))
+        if (!(VREC(src_idx)->type & T_STRUCT))
             error("Expected a structure array");
-        if (g_vartbl[src_idx].dims[0] == 0)
+        if (VREC(src_idx)->dims[0] == 0)
             error("Expected a structure array, not a single structure");
-        if (g_vartbl[src_idx].dims[1] != 0)
+        if (VREC(src_idx)->dims[1] != 0)
             error("Only 1-dimensional structure arrays are supported");
         if (g_StructMemberType == 0)
             error("Expected structarray().membername syntax");
@@ -4405,10 +4405,10 @@ void MIPS16 cmd_struct(void) {
         if (member_type == T_STRUCT)
             error("Cannot extract nested structure member");
 
-        struct_type = (int)g_vartbl[src_idx].size;
+        struct_type = (int)VREC(src_idx)->size;
         struct_size = g_structtbl[struct_type]->total_size;
-        src_num_elements = g_vartbl[src_idx].dims[0] + 1 - g_OptionBase;
-        src_base = g_vartbl[src_idx].val.s;
+        src_num_elements = VREC(src_idx)->dims[0] + 1 - g_OptionBase;
+        src_base = VREC(src_idx)->val.s;
 
         tp = skipvar(p, false);
         skipspace(tp);
@@ -4418,22 +4418,22 @@ void MIPS16 cmd_struct(void) {
 
         dst_base = findvar(tp, V_FIND | V_NOFIND_ERR | V_EMPTY_OK);
         dst_idx = g_VarIndex;
-        if (g_vartbl[dst_idx].type & T_STRUCT)
+        if (VREC(dst_idx)->type & T_STRUCT)
             error("Destination must be a simple array, not a structure");
-        if (g_vartbl[dst_idx].dims[0] == 0)
+        if (VREC(dst_idx)->dims[0] == 0)
             error("Destination must be an array");
-        if (g_vartbl[dst_idx].dims[1] != 0)
+        if (VREC(dst_idx)->dims[1] != 0)
             error("Destination must be a 1-dimensional array");
 
-        dst_num_elements = g_vartbl[dst_idx].dims[0] + 1 - g_OptionBase;
+        dst_num_elements = VREC(dst_idx)->dims[0] + 1 - g_OptionBase;
         if (dst_num_elements != src_num_elements)
             error("Arrays must have the same size");
 
-        int dst_type = g_vartbl[dst_idx].type & (T_INT | T_NBR | T_STR);
+        int dst_type = VREC(dst_idx)->type & (T_INT | T_NBR | T_STR);
         if (dst_type != member_type)
             error("Type mismatch: structure member and destination array must have same type");
         if (member_type == T_STR) {
-            int dst_str_size = g_vartbl[dst_idx].size;
+            int dst_str_size = VREC(dst_idx)->size;
             if (dst_str_size != member_size)
                 error("String length mismatch");
         }
@@ -4468,16 +4468,16 @@ void MIPS16 cmd_struct(void) {
         skipspace(p);
         src_base = findvar(p, V_FIND | V_NOFIND_ERR | V_EMPTY_OK);
         src_idx = g_VarIndex;
-        if (g_vartbl[src_idx].type & T_STRUCT)
+        if (VREC(src_idx)->type & T_STRUCT)
             error("Source must be a simple array, not a structure");
-        if (g_vartbl[src_idx].dims[0] == 0)
+        if (VREC(src_idx)->dims[0] == 0)
             error("Source must be an array");
-        if (g_vartbl[src_idx].dims[1] != 0)
+        if (VREC(src_idx)->dims[1] != 0)
             error("Source must be a 1-dimensional array");
 
-        src_num_elements = g_vartbl[src_idx].dims[0] + 1 - g_OptionBase;
-        int src_type = g_vartbl[src_idx].type & (T_INT | T_NBR | T_STR);
-        int src_str_size = g_vartbl[src_idx].size;
+        src_num_elements = VREC(src_idx)->dims[0] + 1 - g_OptionBase;
+        int src_type = VREC(src_idx)->type & (T_INT | T_NBR | T_STR);
+        int src_str_size = VREC(src_idx)->size;
 
         tp = skipvar(p, false);
         skipspace(tp);
@@ -4487,11 +4487,11 @@ void MIPS16 cmd_struct(void) {
 
         dst_base = findvar(tp, V_FIND | V_NOFIND_ERR | V_EMPTY_OK);
         dst_idx = g_VarIndex;
-        if (!(g_vartbl[dst_idx].type & T_STRUCT))
+        if (!(VREC(dst_idx)->type & T_STRUCT))
             error("Expected a structure array");
-        if (g_vartbl[dst_idx].dims[0] == 0)
+        if (VREC(dst_idx)->dims[0] == 0)
             error("Expected a structure array, not a single structure");
-        if (g_vartbl[dst_idx].dims[1] != 0)
+        if (VREC(dst_idx)->dims[1] != 0)
             error("Only 1-dimensional structure arrays are supported");
         if (g_StructMemberType == 0)
             error("Expected structarray().membername syntax");
@@ -4502,10 +4502,10 @@ void MIPS16 cmd_struct(void) {
         if (member_type == T_STRUCT)
             error("Cannot insert into nested structure member");
 
-        struct_type = (int)g_vartbl[dst_idx].size;
+        struct_type = (int)VREC(dst_idx)->size;
         struct_size = g_structtbl[struct_type]->total_size;
-        dst_num_elements = g_vartbl[dst_idx].dims[0] + 1 - g_OptionBase;
-        dst_base = g_vartbl[dst_idx].val.s;
+        dst_num_elements = VREC(dst_idx)->dims[0] + 1 - g_OptionBase;
+        dst_base = VREC(dst_idx)->val.s;
 
         if (src_num_elements != dst_num_elements)
             error("Arrays must have the same size");
@@ -4615,7 +4615,7 @@ static void * redim_erase_var(char * p, bool nofree) {
 
     for (j = MAXLOCALVARS; j < MAXVARS; j++) {
         s = p;
-        x = (char *)g_vartbl[j].name;
+        x = (char *)VREC(j)->name;
         len = strlen(p);
         while (len > 0 && *s == *x) {
             len--;
@@ -4624,23 +4624,23 @@ static void * redim_erase_var(char * p, bool nofree) {
         }
         if (!(len == 0 && (*x == 0 || strlen(p) == MAXVARLEN))) continue;
 
-        if (((g_vartbl[j].type & T_STR) || g_vartbl[j].dims[0] != 0) && !(g_vartbl[j].type & T_PTR)) {
-            addr = g_vartbl[j].val.s;
-            if (!nofree) FreeMemorySafe((void **)&g_vartbl[j].val.s);
-            g_vartbl[j].val.s = NULL;
+        if (((VREC(j)->type & T_STR) || VREC(j)->dims[0] != 0) && !(VREC(j)->type & T_PTR)) {
+            addr = VREC(j)->val.s;
+            if (!nofree) FreeMemorySafe((void **)&VREC(j)->val.s);
+            VREC(j)->val.s = NULL;
         }
 
         int k = j + 1;
         if (k == MAXVARS) k = MAXLOCALVARS;
-        if (g_vartbl[k].type) {
-            g_vartbl[j].name[0] = '~';
-            g_vartbl[j].type = T_BLOCKED;
+        if (VREC(k)->type) {
+            VREC(j)->name[0] = '~';
+            VREC(j)->type = T_BLOCKED;
         } else {
-            g_vartbl[j].name[0] = 0;
-            g_vartbl[j].type = T_NOTYPE;
+            VREC(j)->name[0] = 0;
+            VREC(j)->type = T_NOTYPE;
         }
-        g_vartbl[j].dims[0] = 0;
-        g_vartbl[j].level = 0;
+        VREC(j)->dims[0] = 0;
+        VREC(j)->level = 0;
         g_Globalvarcnt--;
         return addr;
     }
@@ -4664,16 +4664,16 @@ void cmd_redim(void) {
             strcpy((char *)old, (char *)argv[i]); // argv[i] is shorter than a line
             parse_and_strip((char *)old, newdims);
             findvar(old, V_FIND | V_NOFIND_ERR | V_EMPTY_OK);
-            if (g_vartbl[g_VarIndex].type & T_STR)
-                length = g_vartbl[g_VarIndex].size;
-            if (!g_vartbl[g_VarIndex].dims[0])
+            if (VREC(g_VarIndex)->type & T_STR)
+                length = VREC(g_VarIndex)->size;
+            if (!VREC(g_VarIndex)->dims[0])
                 error("$ is not an array", argv[i]);
-            int type = TypeMask(g_vartbl[g_VarIndex].type);
-            if (g_vartbl[g_VarIndex].dims[0] > 0) {
-                oldmemory = g_vartbl[g_VarIndex].val.s;
+            int type = TypeMask(VREC(g_VarIndex)->type);
+            if (VREC(g_VarIndex)->dims[0] > 0) {
+                oldmemory = VREC(g_VarIndex)->val.s;
                 oldsize = MemSize(oldmemory);
                 for (int k = 0; k < MAXDIM; k++)
-                    dims[k] = g_vartbl[g_VarIndex].dims[k];
+                    dims[k] = VREC(g_VarIndex)->dims[k];
                 if (oldsize == 0 && oldmemory != NULL) {
                     /* MemSize returns 0 for pointers outside MMHeap — happens on
                      * host when the old buffer came from the VM's separate
@@ -4693,7 +4693,7 @@ void cmd_redim(void) {
                     else if (type & T_NBR)
                         elem_bytes = sizeof(MMFLOAT);
                     else
-                        elem_bytes = g_vartbl[g_VarIndex].size + 1;
+                        elem_bytes = VREC(g_VarIndex)->size + 1;
                     oldsize = num * elem_bytes;
                 }
                 if (!array_comp(dims, newdims) && preserve)
@@ -4709,7 +4709,7 @@ void cmd_redim(void) {
             } else {
                 findvar(argv[i], type | V_FIND | V_DIM_VAR);
             }
-            newmemory = g_vartbl[g_VarIndex].val.s;
+            newmemory = VREC(g_VarIndex)->val.s;
             newsize = MemSize(newmemory);
             if (preserve) {
                 if (newsize < oldsize) oldsize = newsize;

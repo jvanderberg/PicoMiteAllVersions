@@ -301,15 +301,15 @@ void getargaddress(unsigned char * p, int64_t ** ip, MMFLOAT ** fp, int * n) {
         return;
     }
     ptr = findvar((unsigned char *)pp, V_FIND | V_EMPTY_OK | V_NOFIND_NULL);
-    if (ptr && g_vartbl[g_VarIndex].type & (T_NBR | T_INT)) {
-        if (g_vartbl[g_VarIndex].dims[0] <= 0) { //simple variable
+    if (ptr && VREC(g_VarIndex)->type & (T_NBR | T_INT)) {
+        if (VREC(g_VarIndex)->dims[0] <= 0) { //simple variable
             *n = 1;
             return;
         } else { // array or array element
             if (*n == 0)
-                *n = g_vartbl[g_VarIndex].dims[0] + 1 - g_OptionBase;
+                *n = VREC(g_VarIndex)->dims[0] + 1 - g_OptionBase;
             else
-                *n = (g_vartbl[g_VarIndex].dims[0] + 1 - g_OptionBase) < *n ? (g_vartbl[g_VarIndex].dims[0] + 1 - g_OptionBase) : *n;
+                *n = (VREC(g_VarIndex)->dims[0] + 1 - g_OptionBase) < *n ? (VREC(g_VarIndex)->dims[0] + 1 - g_OptionBase) : *n;
             skipspace(p);
             do {
                 p++;
@@ -324,8 +324,8 @@ void getargaddress(unsigned char * p, int64_t ** ip, MMFLOAT ** fp, int * n) {
                 }
             }
         }
-        if (g_vartbl[g_VarIndex].dims[1] != 0) error("Invalid variable");
-        if (g_vartbl[g_VarIndex].type & T_NBR)
+        if (VREC(g_VarIndex)->dims[1] != 0) error("Invalid variable");
+        if (VREC(g_VarIndex)->type & T_NBR)
             *fp = (MMFLOAT *)ptr;
         else
             *ip = (int64_t *)ptr;

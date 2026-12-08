@@ -30,10 +30,10 @@ void mm_net_tcp_server_parse_read(unsigned char * arg, int max_pcb,
     if (argc != 3) error("Syntax");
     out->pcb = getint(argv[0], 1, max_pcb) - 1;
     ptr = findvar(argv[2], V_FIND | V_EMPTY_OK | V_NOFIND_ERR);
-    if (!(g_vartbl[g_VarIndex].type & T_INT)) error("Argument 2 must be integer array");
-    if (g_vartbl[g_VarIndex].dims[1] != 0) error("Invalid variable");
-    if (g_vartbl[g_VarIndex].dims[0] <= 0) error("Argument 2 must be integer array");
-    out->array_bytes = (g_vartbl[g_VarIndex].dims[0] - g_OptionBase + 1) * 8;
+    if (!(VREC(g_VarIndex)->type & T_INT)) error("Argument 2 must be integer array");
+    if (VREC(g_VarIndex)->dims[1] != 0) error("Invalid variable");
+    if (VREC(g_VarIndex)->dims[0] <= 0) error("Argument 2 must be integer array");
+    out->array_bytes = (VREC(g_VarIndex)->dims[0] - g_OptionBase + 1) * 8;
     out->payload_capacity = out->array_bytes - 8;
     out->dest = (int64_t *)ptr;
     out->dest[0] = 0;

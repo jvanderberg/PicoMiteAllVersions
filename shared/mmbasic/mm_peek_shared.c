@@ -120,7 +120,7 @@ void cmd_poke(void) {
         }
         if ((p = checkstring(argv[0], (unsigned char *)"VAR"))) {
             pp = findvar(p, V_FIND | V_EMPTY_OK | V_NOFIND_ERR);
-            if (g_vartbl[g_VarIndex].type & T_CONST) error("Cannot change a constant");
+            if (VREC(g_VarIndex)->type & T_CONST) error("Cannot change a constant");
             *((char *)pp + (unsigned int)getinteger(argv[2])) = getinteger(argv[4]);
             return;
         }
@@ -167,29 +167,29 @@ void fun_peek(void) {
     if ((p = checkstring(argv[0], (unsigned char *)"BP"))) {
         if (argc != 1) error("Syntax");
         findvar(p, V_FIND | V_NOFIND_ERR);
-        if (!(g_vartbl[g_VarIndex].type & T_INT)) error("Not integer variable");
-        iret = *(unsigned char *)(uintptr_t)g_vartbl[g_VarIndex].val.i;
-        g_vartbl[g_VarIndex].val.i++;
+        if (!(VREC(g_VarIndex)->type & T_INT)) error("Not integer variable");
+        iret = *(unsigned char *)(uintptr_t)VREC(g_VarIndex)->val.i;
+        VREC(g_VarIndex)->val.i++;
         targ = T_INT;
         return;
     }
     if ((p = checkstring(argv[0], (unsigned char *)"WP"))) {
         if (argc != 1) error("Syntax");
         findvar(p, V_FIND | V_NOFIND_ERR);
-        if (!(g_vartbl[g_VarIndex].type & T_INT)) error("Not integer variable");
-        if (g_vartbl[g_VarIndex].val.i & 3) error("Not on word boundary");
-        iret = *(unsigned int *)(uintptr_t)g_vartbl[g_VarIndex].val.i;
-        g_vartbl[g_VarIndex].val.i += 4;
+        if (!(VREC(g_VarIndex)->type & T_INT)) error("Not integer variable");
+        if (VREC(g_VarIndex)->val.i & 3) error("Not on word boundary");
+        iret = *(unsigned int *)(uintptr_t)VREC(g_VarIndex)->val.i;
+        VREC(g_VarIndex)->val.i += 4;
         targ = T_INT;
         return;
     }
     if ((p = checkstring(argv[0], (unsigned char *)"SP"))) {
         if (argc != 1) error("Syntax");
         findvar(p, V_FIND | V_NOFIND_ERR);
-        if (!(g_vartbl[g_VarIndex].type & T_INT)) error("Not integer variable");
-        if (g_vartbl[g_VarIndex].val.i & 1) error("Not on short boundary");
-        iret = *(unsigned short *)(uintptr_t)g_vartbl[g_VarIndex].val.i;
-        g_vartbl[g_VarIndex].val.i += 2;
+        if (!(VREC(g_VarIndex)->type & T_INT)) error("Not integer variable");
+        if (VREC(g_VarIndex)->val.i & 1) error("Not on short boundary");
+        iret = *(unsigned short *)(uintptr_t)VREC(g_VarIndex)->val.i;
+        VREC(g_VarIndex)->val.i += 2;
         targ = T_INT;
         return;
     }
@@ -203,7 +203,7 @@ void fun_peek(void) {
     if ((p = checkstring(argv[0], (unsigned char *)"VARHEADER"))) {
         if (argc != 1) error("Syntax");
         pp = findvar(p, V_FIND | V_EMPTY_OK | V_NOFIND_ERR);
-        iret = (int64_t)(uintptr_t)&g_vartbl[g_VarIndex].name[0];
+        iret = (int64_t)(uintptr_t)&VREC(g_VarIndex)->name[0];
         targ = T_INT;
         return;
     }

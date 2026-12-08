@@ -3818,7 +3818,7 @@ op_dim_local_arr_s: {
      * TYPE / STRUCT field access
      *
      * Compile-time resolved: each opcode carries the VM slot and a byte offset
-     * into g_vartbl[vi].val.s.  sync_mmbasic_to_vm (after the DIM bridge)
+     * into VREC(vi)->val.s.  sync_mmbasic_to_vm (after the DIM bridge)
      * caches the vartbl pointer into vm->arrays[slot].data so we don't call
      * findvar on every access.  If data is NULL the struct wasn't dimensioned
      * (or the bridge hasn't run yet) — that's a programmer error, not a silent

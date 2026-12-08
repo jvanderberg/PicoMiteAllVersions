@@ -569,10 +569,10 @@ void MIPS16 cmd_pio(void) {
         int sm = getint(argv[2], 0, 3);
         nbr = getinteger(argv[4]);
         dd = findvar(argv[6], V_FIND | V_EMPTY_OK | V_NOFIND_ERR);
-        if (((g_vartbl[g_VarIndex].type & T_INT) && g_vartbl[g_VarIndex].dims[0] > 0 && g_vartbl[g_VarIndex].dims[1] == 0)) { // integer array
-            if ((((int64_t *)dd - g_vartbl[g_VarIndex].val.ia) + nbr) > (g_vartbl[g_VarIndex].dims[0] + 1 - g_OptionBase))
+        if (((VREC(g_VarIndex)->type & T_INT) && VREC(g_VarIndex)->dims[0] > 0 && VREC(g_VarIndex)->dims[1] == 0)) { // integer array
+            if ((((int64_t *)dd - VREC(g_VarIndex)->val.ia) + nbr) > (VREC(g_VarIndex)->dims[0] + 1 - g_OptionBase))
                 error("Insufficient array size");
-        } else if ((g_vartbl[g_VarIndex].type & T_INT) && g_vartbl[g_VarIndex].dims[0] == 0 && nbr == 1) {
+        } else if ((VREC(g_VarIndex)->type & T_INT) && VREC(g_VarIndex)->dims[0] == 0 && nbr == 1) {
             // single variable
         } else
             error("Invalid variable");
@@ -1250,10 +1250,10 @@ void MIPS16 cmd_pio(void) {
         int size = getinteger(argv[2]);
         if (!(size == 256 || size == 512 || size == 1024 || size == 2048 || size == 4096 || size == 8192 || size == 16384 || size == 32768)) error("Not power of 2");
         findvar(argv[0], V_FIND | V_NOFIND_ERR);
-        if ((g_vartbl[g_VarIndex].type & T_INT) && g_vartbl[g_VarIndex].dims[0] == 0 && g_vartbl[g_VarIndex].level == 0) {
-            g_vartbl[g_VarIndex].val.s = (unsigned char *)GetAlignedMemory(size);
-            g_vartbl[g_VarIndex].size = 255;
-            g_vartbl[g_VarIndex].dims[0] = size / 8 - 1 + g_OptionBase;
+        if ((VREC(g_VarIndex)->type & T_INT) && VREC(g_VarIndex)->dims[0] == 0 && VREC(g_VarIndex)->level == 0) {
+            VREC(g_VarIndex)->val.s = (unsigned char *)GetAlignedMemory(size);
+            VREC(g_VarIndex)->size = 255;
+            VREC(g_VarIndex)->dims[0] = size / 8 - 1 + g_OptionBase;
         } else
             error("Invalid variable");
         return;

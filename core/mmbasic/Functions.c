@@ -183,7 +183,7 @@ void fun_bound(void) {
     if (which == 0)
         iret = g_OptionBase;
     else
-        iret = g_vartbl[g_VarIndex].dims[which - 1];
+        iret = VREC(g_VarIndex)->dims[which - 1];
     if (iret == -1) iret = 0;
     targ = T_INT;
 }
@@ -459,7 +459,7 @@ void fun_bit(void) {
     uint64_t spos;
     getargs(&ep, 3, (unsigned char *)",");
     s = (uint64_t *)findvar(argv[0], V_NOFIND_ERR);
-    if (!(g_vartbl[g_VarIndex].type & T_INT)) error("Not an integer");
+    if (!(VREC(g_VarIndex)->type & T_INT)) error("Not an integer");
     spos = getint(argv[2], 0, 63); // the mid position
     iret = ((int64_t)(*s & (1ll << spos)) >> spos) & 1ll;
     targ = T_INT;
@@ -478,9 +478,9 @@ void fun_byte(void) {
     int spos;
     getargs(&ep, 3, (unsigned char *)",");
     s = (unsigned char *)findvar(argv[0], V_NOFIND_ERR);
-    if (!(g_vartbl[g_VarIndex].type & T_STR)) error("Not a string");
-    spos = getint(argv[2], 1, g_vartbl[g_VarIndex].size); // the mid position
-    iret = s[spos];                                       // this will last for the life of the command
+    if (!(VREC(g_VarIndex)->type & T_STR)) error("Not a string");
+    spos = getint(argv[2], 1, VREC(g_VarIndex)->size); // the mid position
+    iret = s[spos];                                    // this will last for the life of the command
     targ = T_INT;
 }
 void fun_tilde(void) {
@@ -1025,7 +1025,7 @@ void fun_instr(void) {
         strcpy(p, (char *)getCstring(argv[2 + n]));
         if (argc == 5 + n) {
             temp = findvar(argv[4 + n], V_FIND);
-            if (!(g_vartbl[g_VarIndex].type & T_NBR)) error("Invalid variable");
+            if (!(VREC(g_VarIndex)->type & T_NBR)) error("Invalid variable");
         }
         reti = regcomp(&regex, p, 0);
         if (reti) {
@@ -1486,14 +1486,14 @@ void fun_struct(void) {
 
         member_base = findvar(argv[0], V_FIND | V_NOFIND_ERR | V_EMPTY_OK);
         var_idx = g_VarIndex;
-        if (!(g_vartbl[var_idx].type & T_STRUCT))
+        if (!(VREC(var_idx)->type & T_STRUCT))
             error("Expected a structure array");
-        if (g_vartbl[var_idx].dims[0] == 0)
+        if (VREC(var_idx)->dims[0] == 0)
             error("Expected an array of structures");
         if (g_StructMemberType == 0)
             error("Must specify a member (e.g., array().membername)");
 
-        struct_type = (int)g_vartbl[var_idx].size;
+        struct_type = (int)VREC(var_idx)->size;
         struct_size = g_structtbl[struct_type]->total_size;
         member_offset = g_StructMemberOffset;
         member_size = g_StructMemberSize;
@@ -1502,8 +1502,8 @@ void fun_struct(void) {
         unsigned char * array_base = member_base - member_offset;
 
         num_elements = 1;
-        for (int d = 0; d < MAXDIM && g_vartbl[var_idx].dims[d] != 0; d++)
-            num_elements *= (g_vartbl[var_idx].dims[d] + 1 - g_OptionBase);
+        for (int d = 0; d < MAXDIM && VREC(var_idx)->dims[d] != 0; d++)
+            num_elements *= (VREC(var_idx)->dims[d] + 1 - g_OptionBase);
 
         // Upstream classifies by looking at member_size: > 8 means string.
         // That heuristic doesn't cover 64-bit int vs float, so we walk the
@@ -1540,7 +1540,7 @@ void fun_struct(void) {
                 error("Regex pattern must be a string");
 
             size_var = findvar(argv[6], V_FIND);
-            int size_vtype = g_vartbl[g_VarIndex].type;
+            int size_vtype = VREC(g_VarIndex)->type;
             if (g_StructMemberType != 0) size_vtype = g_StructMemberType;
             if (!(size_vtype & (T_NBR | T_INT)))
                 error("Size variable must be numeric");

@@ -164,14 +164,16 @@ void * ResolveStructMember(unsigned char * struct_ptr, int struct_idx, unsigned 
 
 // Only fires after findvar: struct-member array syntax (e.g. pt.arr(i)) is unsupported in Phase 1.
 // Phase 3 adds array-of-struct-member support and this macro stops rejecting those calls.
-#define CHECK_STRUCT_MEMBER_ARRAY()                                              \
-    do {                                                                         \
-        if ((g_vartbl[g_VarIndex].type & T_STRUCT) && g_StructMemberType != 0 && \
-            g_vartbl[g_VarIndex].dims[0] > 0)                                    \
-            error("Struct member array not yet supported");                      \
+#define CHECK_STRUCT_MEMBER_ARRAY()                                           \
+    do {                                                                      \
+        if ((VREC(g_VarIndex)->type & T_STRUCT) && g_StructMemberType != 0 && \
+            VREC(g_VarIndex)->dims[0] > 0)                                    \
+            error("Struct member array not yet supported");                   \
     } while (0)
 
 extern struct s_vartbl g_vartbl[];
+// the record of variable number i
+#define VREC(i) (&g_vartbl[(i)])
 
 extern int g_varcnt; // number of variables defined (eg, largest index into the variable table)
 //extern int g_Localvarcnt;                              // number of LOCAL variables defined (eg, largest index into the variable table)

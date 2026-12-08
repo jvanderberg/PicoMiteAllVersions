@@ -540,15 +540,15 @@ uint64_t crc64(const uint8_t * array, uint16_t length, const uint64_t polynome,
     if (reverseOut) crc = reverse64(crc);
     return crc;
 }
-/* Widening copy from g_vartbl[].dims into caller's int dims[MAXDIM]. The
+/* Widening copy from a variable's dims into caller's int dims[MAXDIM]. The
  * sizeof() branch is a compile-time constant: on RP2350 (int dims in the
  * var table) the memcpy path survives; on RP2040 (short dims) the loop
  * path does. Dead-code elimination keeps one per target — no #ifdef. */
 static inline void vartbl_copy_dims_to_int(int * dst) {
-    if (sizeof(g_vartbl[0].dims[0]) == sizeof(int)) {
-        memcpy(dst, g_vartbl[g_VarIndex].dims, MAXDIM * sizeof(int));
+    if (sizeof(VREC(0)->dims[0]) == sizeof(int)) {
+        memcpy(dst, VREC(g_VarIndex)->dims, MAXDIM * sizeof(int));
     } else {
-        for (int k = 0; k < MAXDIM; k++) dst[k] = g_vartbl[g_VarIndex].dims[k];
+        for (int k = 0; k < MAXDIM; k++) dst[k] = VREC(g_VarIndex)->dims[k];
     }
 }
 
@@ -557,12 +557,12 @@ int parseintegerarray(unsigned char * tp, int64_t ** a1int, int argno, int dimen
     int i, j;
     int local_dims[MAXDIM];
     ptr1 = findvar(tp, V_FIND | V_EMPTY_OK | V_NOFIND_ERR);
-    if ((g_vartbl[g_VarIndex].type & T_CONST) && ConstantNotAllowed) error("Cannot change a constant");
+    if ((VREC(g_VarIndex)->type & T_CONST) && ConstantNotAllowed) error("Cannot change a constant");
     if (dims == NULL) dims = local_dims;
-    if (g_vartbl[g_VarIndex].type & T_INT) {
+    if (VREC(g_VarIndex)->type & T_INT) {
         vartbl_copy_dims_to_int(dims);
         *a1int = (int64_t *)ptr1;
-        if ((uintptr_t)ptr1 != (uintptr_t)g_vartbl[g_VarIndex].val.s) error("Syntax");
+        if ((uintptr_t)ptr1 != (uintptr_t)VREC(g_VarIndex)->val.s) error("Syntax");
     } else
         error("Argument % must be an integer array", argno);
     int card = 1;
@@ -579,13 +579,13 @@ int parsestringarray(unsigned char * tp, unsigned char ** a1str, int argno, int 
     int i, j;
     int local_dims[MAXDIM];
     ptr1 = findvar(tp, V_FIND | V_EMPTY_OK | V_NOFIND_ERR);
-    if ((g_vartbl[g_VarIndex].type & T_CONST) && ConstantNotAllowed) error("Cannot change a constant");
+    if ((VREC(g_VarIndex)->type & T_CONST) && ConstantNotAllowed) error("Cannot change a constant");
     if (dims == NULL) dims = local_dims;
-    if (g_vartbl[g_VarIndex].type & T_STR) {
+    if (VREC(g_VarIndex)->type & T_STR) {
         vartbl_copy_dims_to_int(dims);
-        *length = g_vartbl[g_VarIndex].size;
+        *length = VREC(g_VarIndex)->size;
         *a1str = (unsigned char *)ptr1;
-        if ((uintptr_t)ptr1 != (uintptr_t)g_vartbl[g_VarIndex].val.s) error("Syntax");
+        if ((uintptr_t)ptr1 != (uintptr_t)VREC(g_VarIndex)->val.s) error("Syntax");
     } else
         error("Argument % must be a string array", argno);
     int card = 1;
@@ -603,15 +603,15 @@ int parsenumberarray(unsigned char * tp, MMFLOAT ** a1float, int64_t ** a1int, i
     int i, j;
     int local_dims[MAXDIM];
     ptr1 = findvar(tp, V_FIND | V_EMPTY_OK | V_NOFIND_ERR);
-    if ((g_vartbl[g_VarIndex].type & T_CONST) && ConstantNotAllowed) error("Cannot change a constant");
+    if ((VREC(g_VarIndex)->type & T_CONST) && ConstantNotAllowed) error("Cannot change a constant");
     if (dims == NULL) dims = local_dims;
-    if (g_vartbl[g_VarIndex].type & (T_INT | T_NBR)) {
+    if (VREC(g_VarIndex)->type & (T_INT | T_NBR)) {
         vartbl_copy_dims_to_int(dims);
-        if (g_vartbl[g_VarIndex].type & T_NBR)
+        if (VREC(g_VarIndex)->type & T_NBR)
             *a1float = (MMFLOAT *)ptr1;
         else
             *a1int = (int64_t *)ptr1;
-        if ((uintptr_t)ptr1 != (uintptr_t)g_vartbl[g_VarIndex].val.s) error("Syntax");
+        if ((uintptr_t)ptr1 != (uintptr_t)VREC(g_VarIndex)->val.s) error("Syntax");
     } else
         error("Argument % must be a numerical array", argno);
     int card = 1;
@@ -628,12 +628,12 @@ int parsefloatrarray(unsigned char * tp, MMFLOAT ** a1float, int argno, int dime
     int i, j;
     int local_dims[MAXDIM];
     ptr1 = findvar(tp, V_FIND | V_EMPTY_OK | V_NOFIND_ERR);
-    if ((g_vartbl[g_VarIndex].type & T_CONST) && ConstantNotAllowed) error("Cannot change a constant");
+    if ((VREC(g_VarIndex)->type & T_CONST) && ConstantNotAllowed) error("Cannot change a constant");
     if (dims == NULL) dims = local_dims;
-    if (g_vartbl[g_VarIndex].type & T_NBR) {
+    if (VREC(g_VarIndex)->type & T_NBR) {
         vartbl_copy_dims_to_int(dims);
         *a1float = (MMFLOAT *)ptr1;
-        if ((uintptr_t)ptr1 != (uintptr_t)g_vartbl[g_VarIndex].val.s) error("Syntax");
+        if ((uintptr_t)ptr1 != (uintptr_t)VREC(g_VarIndex)->val.s) error("Syntax");
     } else
         error("Argument % must be a floating point array", argno);
     int card = 1;
@@ -659,41 +659,41 @@ int parsearrays(unsigned char * tp, MMFLOAT ** a1float, MMFLOAT ** a2float, MMFL
 int parseany(unsigned char * tp, MMFLOAT ** a1float, int64_t ** a1int, unsigned char ** a1str, int * length, bool stringarray) {
     void * ptr1 = findvar(tp, V_FIND | V_EMPTY_OK | V_NOFIND_ERR);
     int arraylength;
-    if (g_vartbl[g_VarIndex].type & T_NBR) {
-        if (g_vartbl[g_VarIndex].dims[1] != 0) error("Invalid variable");
-        if (g_vartbl[g_VarIndex].dims[0] <= 0) { // Not an array
+    if (VREC(g_VarIndex)->type & T_NBR) {
+        if (VREC(g_VarIndex)->dims[1] != 0) error("Invalid variable");
+        if (VREC(g_VarIndex)->dims[0] <= 0) { // Not an array
             error("Argument 1 must be a numerical array");
         }
-        arraylength = g_vartbl[g_VarIndex].dims[0] - g_OptionBase + 1;
+        arraylength = VREC(g_VarIndex)->dims[0] - g_OptionBase + 1;
         if (*length == 0) *length = arraylength;
         if (*length > arraylength) error("Array size");
         *a1float = (MMFLOAT *)ptr1;
-        if ((uintptr_t)ptr1 != (uintptr_t)g_vartbl[g_VarIndex].val.s) error("Syntax");
-    } else if (ptr1 && g_vartbl[g_VarIndex].type & T_INT) {
-        if (g_vartbl[g_VarIndex].dims[1] != 0) error("Invalid variable");
-        if (g_vartbl[g_VarIndex].dims[0] <= 0) { // Not an array
+        if ((uintptr_t)ptr1 != (uintptr_t)VREC(g_VarIndex)->val.s) error("Syntax");
+    } else if (ptr1 && VREC(g_VarIndex)->type & T_INT) {
+        if (VREC(g_VarIndex)->dims[1] != 0) error("Invalid variable");
+        if (VREC(g_VarIndex)->dims[0] <= 0) { // Not an array
             error("Argument 1 must be a numerical array");
         }
-        arraylength = g_vartbl[g_VarIndex].dims[0] - g_OptionBase + 1;
+        arraylength = VREC(g_VarIndex)->dims[0] - g_OptionBase + 1;
         if (*length == 0) *length = arraylength;
         if (*length > arraylength) error("Array size");
         *a1int = (int64_t *)ptr1;
-        if ((uintptr_t)ptr1 != (uintptr_t)g_vartbl[g_VarIndex].val.s) error("Syntax");
-    } else if (ptr1 && g_vartbl[g_VarIndex].type & T_STR && !stringarray) {
+        if ((uintptr_t)ptr1 != (uintptr_t)VREC(g_VarIndex)->val.s) error("Syntax");
+    } else if (ptr1 && VREC(g_VarIndex)->type & T_STR && !stringarray) {
         *a1str = (unsigned char *)ptr1;
         if (*length == 0) *length = **a1str;
         if (**a1str < *length) error("String size");
-    } else if (ptr1 && g_vartbl[g_VarIndex].type & T_STR && stringarray) {
-        if (g_vartbl[g_VarIndex].dims[1] != 0) error("Invalid variable");
-        if (g_vartbl[g_VarIndex].dims[0] <= 0) { // Not an array
+    } else if (ptr1 && VREC(g_VarIndex)->type & T_STR && stringarray) {
+        if (VREC(g_VarIndex)->dims[1] != 0) error("Invalid variable");
+        if (VREC(g_VarIndex)->dims[0] <= 0) { // Not an array
             error("Argument 1 must be a string array");
         }
-        arraylength = g_vartbl[g_VarIndex].dims[0] - g_OptionBase + 1;
+        arraylength = VREC(g_VarIndex)->dims[0] - g_OptionBase + 1;
         if (*length == 0) *length = arraylength;
         if (*length > arraylength) error("Array size");
         *a1str = (unsigned char *)ptr1;
-        if ((uintptr_t)ptr1 != (uintptr_t)g_vartbl[g_VarIndex].val.s) error("Syntax");
-        *length = g_vartbl[g_VarIndex].size;
+        if ((uintptr_t)ptr1 != (uintptr_t)VREC(g_VarIndex)->val.s) error("Syntax");
+        *length = VREC(g_VarIndex)->size;
         return arraylength;
     } else
         error("Syntax");
@@ -724,7 +724,7 @@ unsigned char * parseAES(uint8_t * p, int ivadd, uint8_t * keyx, uint8_t * ivx, 
     unsigned char * inx = (unsigned char *)GetTempMemory(*card2 + 16);
     length = 0;
     card3 = parseany(argv[4], &a3float, &a3int, &a3str, &length, false);
-    aes_outmax = a3str ? g_vartbl[g_VarIndex].size : 255; // a LENGTH string is shorter
+    aes_outmax = a3str ? VREC(g_VarIndex)->size : 255; // a LENGTH string is shorter
     if (card3 != *card2 + ivadd && a3str == NULL) error("Array size mismatch");
     if (argc == 7) {
         length = 0;
@@ -798,7 +798,7 @@ unsigned char * parseB64(uint8_t * p, int64_t ** outint, unsigned char ** outstr
     *card1 = parseany(argv[0], &a1float, &a1int, &a1str, &length, false);
     length = 0;
     *card2 = parseany(argv[2], &a3float, &a3int, &a3str, &length, false);
-    aes_outmax = a3str ? g_vartbl[g_VarIndex].size : 255; // a LENGTH string is shorter
+    aes_outmax = a3str ? VREC(g_VarIndex)->size : 255; // a LENGTH string is shorter
     unsigned char * keyx = (unsigned char *)GetTempMemory(b64e_size(*card1) + 1);
     if (a1int != NULL) {
         for (int i = 0; i < *card1; i++) {
@@ -1722,14 +1722,14 @@ void cmd_math(void) {
             }
             if (argc == 11) {
                 void * ptr1 = findvar(argv[8], V_FIND);
-                if (!(g_vartbl[g_VarIndex].type & (T_NBR | T_INT))) error("Invalid variable");
-                if (g_vartbl[g_VarIndex].type == T_INT)
+                if (!(VREC(g_VarIndex)->type & (T_NBR | T_INT))) error("Invalid variable");
+                if (VREC(g_VarIndex)->type == T_INT)
                     *(int64_t *)ptr1 = (int64_t)inmin;
                 else
                     *(MMFLOAT *)ptr1 = inmin;
                 void * ptr2 = findvar(argv[10], V_FIND);
-                if (!(g_vartbl[g_VarIndex].type & (T_NBR | T_INT))) error("Invalid variable");
-                if (g_vartbl[g_VarIndex].type == T_INT)
+                if (!(VREC(g_VarIndex)->type & (T_NBR | T_INT))) error("Invalid variable");
+                if (VREC(g_VarIndex)->type == T_INT)
                     *(int64_t *)ptr2 = (int64_t)inmax;
                 else
                     *(MMFLOAT *)ptr2 = inmax;
@@ -2411,7 +2411,7 @@ void fun_math(void) {
                     error("Argument 1 must be a 1D numerical array");
                 }
                 temp = findvar(argv[2], V_FIND);
-                if (!(g_vartbl[g_VarIndex].type & T_INT)) error("Invalid variable");
+                if (!(VREC(g_VarIndex)->type & T_INT)) error("Invalid variable");
             }
 
             if (a1float != NULL) {
@@ -2453,7 +2453,7 @@ void fun_math(void) {
                     error("Argument 1 must be a 1D numerical array");
                 }
                 temp = findvar(argv[2], V_FIND);
-                if (!(g_vartbl[g_VarIndex].type & T_INT)) error("Invalid variable");
+                if (!(VREC(g_VarIndex)->type & T_INT)) error("Invalid variable");
             }
             if (a1float != NULL) {
                 for (i = 0; i < card1; i++) {
@@ -2828,11 +2828,11 @@ void cmd_SensorFusion(char * passcmdline) {
         my = getnumber(argv[14]);
         mz = getnumber(argv[16]);
         pitch = findvar(argv[18], V_FIND);
-        if (!(g_vartbl[g_VarIndex].type & T_NBR)) error("Invalid variable");
+        if (!(VREC(g_VarIndex)->type & T_NBR)) error("Invalid variable");
         roll = findvar(argv[20], V_FIND);
-        if (!(g_vartbl[g_VarIndex].type & T_NBR)) error("Invalid variable");
+        if (!(VREC(g_VarIndex)->type & T_NBR)) error("Invalid variable");
         yaw = findvar(argv[22], V_FIND);
-        if (!(g_vartbl[g_VarIndex].type & T_NBR)) error("Invalid variable");
+        if (!(VREC(g_VarIndex)->type & T_NBR)) error("Invalid variable");
         beta = 0.5;
         if (argc == 25) beta = getnumber(argv[24]);
         t = (MMFLOAT)AHRSTimer / 1000.0;
@@ -2866,11 +2866,11 @@ void cmd_SensorFusion(char * passcmdline) {
         my = getnumber(argv[14]);
         mz = getnumber(argv[16]);
         pitch = findvar(argv[18], V_FIND);
-        if (!(g_vartbl[g_VarIndex].type & T_NBR)) error("Invalid variable");
+        if (!(VREC(g_VarIndex)->type & T_NBR)) error("Invalid variable");
         roll = findvar(argv[20], V_FIND);
-        if (!(g_vartbl[g_VarIndex].type & T_NBR)) error("Invalid variable");
+        if (!(VREC(g_VarIndex)->type & T_NBR)) error("Invalid variable");
         yaw = findvar(argv[22], V_FIND);
-        if (!(g_vartbl[g_VarIndex].type & T_NBR)) error("Invalid variable");
+        if (!(VREC(g_VarIndex)->type & T_NBR)) error("Invalid variable");
         Kp = 10.0;
         Ki = 0.0;
         if (argc >= 25) Kp = getnumber(argv[24]);

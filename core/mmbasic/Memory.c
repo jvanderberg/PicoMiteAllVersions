@@ -511,22 +511,22 @@ void MIPS16 cmd_memory(void) {
     CurrentRAM += PSRAMsize;
     // calculate the space allocated to variables on the heap
     for (i = VarCnt = vsize = var = 0; var < MAXVARS; var++) {
-        if (g_vartbl[var].type == T_NOTYPE) continue;
+        if (VREC(var)->type == T_NOTYPE) continue;
         VarCnt++;
         vsize += sizeof(struct s_vartbl);
-        if (g_vartbl[var].val.s == NULL) continue;
-        if (g_vartbl[var].type & T_PTR) continue;
-        nbr = g_vartbl[var].dims[0] + 1 - g_OptionBase;
-        if (g_vartbl[var].dims[0]) {
-            for (j = 1; j < MAXDIM && g_vartbl[var].dims[j]; j++)
-                nbr *= (g_vartbl[var].dims[j] + 1 - g_OptionBase);
-            if (g_vartbl[var].type & T_NBR)
+        if (VREC(var)->val.s == NULL) continue;
+        if (VREC(var)->type & T_PTR) continue;
+        nbr = VREC(var)->dims[0] + 1 - g_OptionBase;
+        if (VREC(var)->dims[0]) {
+            for (j = 1; j < MAXDIM && VREC(var)->dims[j]; j++)
+                nbr *= (VREC(var)->dims[j] + 1 - g_OptionBase);
+            if (VREC(var)->type & T_NBR)
                 i += MRoundUp(nbr * sizeof(MMFLOAT));
-            else if (g_vartbl[var].type & T_INT)
+            else if (VREC(var)->type & T_INT)
                 i += MRoundUp(nbr * sizeof(int64_t));
             else
-                i += MRoundUp(nbr * (g_vartbl[var].size + 1));
-        } else if (g_vartbl[var].type & T_STR)
+                i += MRoundUp(nbr * (VREC(var)->size + 1));
+        } else if (VREC(var)->type & T_STR)
             i += STRINGSIZE;
     }
     VarSize = (vsize + i + 512) / 1024; // this is the memory allocated to variables

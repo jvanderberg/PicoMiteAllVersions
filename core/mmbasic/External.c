@@ -1680,13 +1680,13 @@ void cmd_ir(void) {
         if (argc % 2 == 0 || argc == 0) error("Invalid syntax");
         IrVarType = 0;
         IrDev = findvar(argv[0], V_FIND);
-        if (g_vartbl[g_VarIndex].type & T_CONST) error("Cannot change a constant");
-        if (g_vartbl[g_VarIndex].type & T_STR) error("Invalid variable");
-        if (g_vartbl[g_VarIndex].type & T_NBR) IrVarType |= 0b01;
+        if (VREC(g_VarIndex)->type & T_CONST) error("Cannot change a constant");
+        if (VREC(g_VarIndex)->type & T_STR) error("Invalid variable");
+        if (VREC(g_VarIndex)->type & T_NBR) IrVarType |= 0b01;
         IrCmd = findvar(argv[2], V_FIND);
-        if (g_vartbl[g_VarIndex].type & T_CONST) error("Cannot change a constant");
-        if (g_vartbl[g_VarIndex].type & T_STR) error("Invalid variable");
-        if (g_vartbl[g_VarIndex].type & T_NBR) IrVarType |= 0b10;
+        if (VREC(g_VarIndex)->type & T_CONST) error("Cannot change a constant");
+        if (VREC(g_VarIndex)->type & T_STR) error("Invalid variable");
+        if (VREC(g_VarIndex)->type & T_NBR) IrVarType |= 0b10;
         IntPollArm();
         IrInterrupt = GetIntAddress(argv[4]); // get the interrupt location
         IrInit();
@@ -1906,11 +1906,11 @@ void cmd_keypad(void) {
                 error("Array column count mismatch");
             }
             KeypadVar = findvar(argv[2], V_FIND);
-            if (g_vartbl[g_VarIndex].type & T_CONST) {
+            if (VREC(g_VarIndex)->type & T_CONST) {
                 keypadcols = keypadrows = 0;
                 error("Cannot change a constant");
             }
-            if (!(g_vartbl[g_VarIndex].type & T_NBR)) {
+            if (!(VREC(g_VarIndex)->type & T_NBR)) {
                 keypadcols = keypadrows = 0;
                 error("Integer variable required");
             }
@@ -1947,8 +1947,8 @@ void cmd_keypad(void) {
             if (argc % 2 == 0 || argc < 17) error("Invalid syntax");
             if (KeypadInterrupt != NULL) error("Already open");
             KeypadVar = findvar(argv[0], V_FIND);
-            if (g_vartbl[g_VarIndex].type & T_CONST) error("Cannot change a constant");
-            if (!(g_vartbl[g_VarIndex].type & T_NBR)) error("Floating point variable required");
+            if (VREC(g_VarIndex)->type & T_CONST) error("Cannot change a constant");
+            if (!(VREC(g_VarIndex)->type & T_NBR)) error("Floating point variable required");
             IntPollArm();
             KeypadInterrupt = GetIntAddress(argv[2]); // get the interrupt location
             for (i = 0; i < 8; i++) {
@@ -2190,9 +2190,9 @@ void cmd_DHT22(void) {
 
     // get the two variables
     temp = findvar(argv[2], V_FIND);
-    if (!(g_vartbl[g_VarIndex].type & T_NBR)) error("Invalid variable");
+    if (!(VREC(g_VarIndex)->type & T_NBR)) error("Invalid variable");
     humid = findvar(argv[4], V_FIND);
-    if (!(g_vartbl[g_VarIndex].type & T_NBR)) error("Invalid variable");
+    if (!(VREC(g_VarIndex)->type & T_NBR)) error("Invalid variable");
 
     // get the pin number and set it up
     // get the pin number and set it up
@@ -2590,10 +2590,10 @@ void cmd_device(void) {
         int baudrate = getint(argv[2], 110, 230400);
         unsigned char * string = NULL;
         string = findvar(argv[4], V_FIND);
-        if (!(g_vartbl[g_VarIndex].type & T_STR)) error("Invalid variable");
+        if (!(VREC(g_VarIndex)->type & T_STR)) error("Invalid variable");
         int timeout = getint(argv[6], 1, 100000) * 1000;
         void * status = findvar(argv[8], V_FIND);
-        int type = g_vartbl[g_VarIndex].type;
+        int type = VREC(g_VarIndex)->type;
         if (!(type & (T_NBR | T_INT))) error("Invalid variable");
         if (argc > 9 && *argv[10]) maxchars = getint(argv[10], 1, 255);
         if (argc == 13) termchars = (char *)getstring(argv[12]);

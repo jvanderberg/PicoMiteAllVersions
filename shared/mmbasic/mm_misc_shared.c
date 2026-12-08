@@ -1055,7 +1055,7 @@ void fun_LInstr(void) {
         MMFLOAT * temp = NULL;
         MtoC((unsigned char *)srch);
         temp = findvar(argv[6], V_FIND);
-        if (!(g_vartbl[g_VarIndex].type & T_NBR)) error("Invalid variable");
+        if (!(VREC(g_VarIndex)->type & T_NBR)) error("Invalid variable");
         if (start < 0 || start > src[0]) { // a start outside the string finds nothing, as in the plain form
             iret = 0;
             if (temp) *temp = 0.0;

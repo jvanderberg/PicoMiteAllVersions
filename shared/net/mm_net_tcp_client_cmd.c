@@ -39,7 +39,7 @@ void mm_net_tcp_client_parse_request(unsigned char * arg,
 
 static int64_t * parse_scalar_integer(unsigned char * expr, const char * arg_name) {
     void * ptr = findvar(expr, V_FIND | V_NOFIND_ERR);
-    if (!(g_vartbl[g_VarIndex].type & T_INT) || g_vartbl[g_VarIndex].dims[0] != 0)
+    if (!(VREC(g_VarIndex)->type & T_INT) || VREC(g_VarIndex)->dims[0] != 0)
         error("%s must be an integer", arg_name);
     return (int64_t *)ptr;
 }
