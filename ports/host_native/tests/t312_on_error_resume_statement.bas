@@ -21,8 +21,8 @@ If 0 Then r$ = r$ + "x" Else y = 1 / z : r$ = r$ + "E"
 x = 0 : x = 5 + 1 / z : r$ = r$ + Str$(x)
 v = F(0) + 7
 S 0
-s$ = "keep"
-s$ = Format$(1.5, String$(250, "a") + "%20.3f") : r$ = r$ + s$
+k$ = "keep"
+k$ = Format$(1.5, String$(250, "a") + "%20.3f") : r$ = r$ + k$
 On Error Abort
 If r$ <> "BCDE0fskeep" Then Error "r$ = " + r$
 If v <> 7 Then Error "v =" + Str$(v)

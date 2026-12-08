@@ -1022,47 +1022,6 @@ void port_error_show_lcd_banner(int line_num, const char * source_line, const ch
     host_error_reported = 1;
 }
 
-/* MMBasic.c FindSubFun hash-lookup hook — host has no funtbl hash
- * (rp2350-only). Return 0 to fall through to the linear scan. */
-int port_try_find_subfun_hash(unsigned char * p, int * out_index) {
-    (void)p;
-    (void)out_index;
-    return 0;
-}
-
-/* MMBasic.c PrepareProgram finalize hook — rp2350 rebuilds the
- * funtbl[] hash from subfun[] and runs hashlabels() against
- * ProgMemory + LibMemory. Host has neither, so no-op. */
-void port_prepare_program_finalize_subfun(int ErrAbort) {
-    (void)ErrAbort;
-}
-
-/* MMBasic.c findlabel hash-lookup hook — host has no funtbl label
- * hash (rp2350-only). Return 0 to fall through to the linear scan. */
-int port_try_find_label_hash(unsigned char * labelptr, unsigned char ** out_ptr) {
-    (void)labelptr;
-    (void)out_ptr;
-    return 0;
-}
-
-/* MMBasic.c findvar / sub-fun collision check — rp2350 probes the
- * funtbl[] hash directly. Host has no hash; return 0 so findvar runs
- * its linear subfun[] scan fallback. */
-int port_try_check_var_subfun_collision(const unsigned char * name, int namelen) {
-    (void)name;
-    (void)namelen;
-    return 0;
-}
-
-/* bc_bridge.c subfun-hash hooks — rp2350 maintains a funtbl[] hash
- * alongside subfun[] for O(1) FindSubFun lookups; rp2040 + host use
- * the linear scan, so the hooks are no-ops. Real impl lives in
- * ports/pico_sdk_common/bc_bridge_pico.c. */
-void port_bc_bridge_clear_subfun_hash(void) {}
-void port_bc_bridge_rehash_subfun(unsigned char ** subfun_arr) {
-    (void)subfun_arr;
-}
-
 /* vm_sys_time port hook — host picks up MMBASIC_HOST_DATE /
  * MMBASIC_HOST_TIME env-var overrides (tests pin deterministic values
  * so interpreter-vs-VM output comparison is stable) and falls back to

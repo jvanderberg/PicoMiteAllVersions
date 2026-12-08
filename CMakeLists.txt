@@ -263,7 +263,6 @@ set(PICOMITE_PICO_SDK_HAL_SOURCES
 	ports/pico_sdk_common/clear_runtime_port.c
 	# port_terminal_handle_cls / port_terminal_emit_colour live in
 	# runtime/runtime_terminal_hooks_noop.c — added via target_sources below.
-	ports/pico_sdk_common/funtbl_port.c
 	ports/pico_sdk_common/core1_runtime.c
 	drivers/pico_flash/pico_flash_lfs.c
 )

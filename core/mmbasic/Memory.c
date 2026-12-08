@@ -957,6 +957,7 @@ void InitHeap(bool all) {
     bc_run_forget_stopped(); // a program the VM keeps for CONTINUE is on the heap
     memset(mmap, 0, sizeof(mmap));
     HeapHintsReset();
+    NameIndexForget(); // the index of names was in the heap
     memset(MMHeap, 0, heap_memory_size + 256);
     /* psmap is a 1-word stub on non-PSRAM ports (see drivers/psram_heap/
      * psram_heap_stub.c) so the memset is cheap everywhere. Size comes

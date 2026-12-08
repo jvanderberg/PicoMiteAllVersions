@@ -1702,6 +1702,7 @@ static void psram_context_read(void * dst, uint8_t ** src, size_t n) {
 
 void SaveContext(void) {
     CloseAudio(1);
+    NameIndexFree(); // the index of names belongs to this program: kept out of the snapshot
     /* PSRAM-backed fast save (rp2350 non-WEB). On every other target
 	 * PSRAMsize==0 so this falls through to the LFS save path below.
 	 * The closing } + else + LFS block + final } all collapse to a
@@ -1780,6 +1781,7 @@ void SaveContext(void) {
         lfs_file_write(&lfs, &lfs_file, mmap, sizeof(mmap));
         lfs_file_close(&lfs, &lfs_file);
     }
+    NameIndexRebuild(); // the program carries on
 }
 void RestoreContext(bool keep) {
     CloseAudio(1);
@@ -1851,6 +1853,7 @@ void RestoreContext(bool keep) {
         lfs_file_close(&lfs, &lfs_file);
         if (!keep) lfs_remove(&lfs, "/.vars");
     }
+    NameIndexRebuild(); // the restored heap has none for the program now current
 }
 void MIPS16 do_chain(unsigned char * cmdline) {
     unsigned char *filename = (unsigned char *)"", *cmd_args = (unsigned char *)"";

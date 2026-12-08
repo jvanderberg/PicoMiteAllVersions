@@ -99,17 +99,16 @@ extern "C" {
 #define E_DONE_GETVAL 0b10
 
 extern struct s_vartbl s_vartbl_val;
-struct s_funtbl {
-    char name[MAXVARLEN]; // variable's name
-    uint32_t index;
-};
-
-extern struct s_funtbl funtbl[MAXSUBFUN];
-typedef struct s_vartbl {          // structure of the variable table
-    unsigned char name[MAXVARLEN]; // variable's name
-    unsigned char type;            // its type (T_NUM, T_INT or T_STR)
-    unsigned char level;           // its subroutine or function level (used to track local variables)
-    unsigned char size;            // the number of chars to allocate for each element in a string array
+/* The index of SUBs, FUNCTIONs, labels and line-number targets (MMBasic.c) */
+void NameIndexForget(void);                   // the heap has been cleared (InitHeap)
+void NameIndexFree(void);                     // gone: lookups walk the program
+void NameIndexRebuild(void);                  // SaveContext/RestoreContext replaced the heap
+void NameIndexBuildFor(unsigned char * prog); // the VM's bridge set subfun[] for prog
+typedef struct s_vartbl {                     // structure of the variable table
+    unsigned char name[MAXVARLEN];            // variable's name
+    unsigned char type;                       // its type (T_NUM, T_INT or T_STR)
+    unsigned char level;                      // its subroutine or function level (used to track local variables)
+    unsigned char size;                       // the number of chars to allocate for each element in a string array
     unsigned char namelen;
 #ifdef rp2350
     int __attribute__((aligned(4))) dims[MAXDIM]; // the dimensions. it is an array if the first dimension is NOT zero

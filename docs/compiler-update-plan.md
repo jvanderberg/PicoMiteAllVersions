@@ -275,6 +275,14 @@ Progress:
   - The compiler reads program text as the tokeniser does: 7-bit, control characters as spaces, so a string literal holds the same bytes in both engines.
   - Test `t334`; C11's fidelity test is fixed.
   - Host, best of 3, interleaved A/B: INSTR 33 → 16 ms on the VM and 230 → 212 ms interpreted (the core finds each candidate with `memchr`); a loop of MID$, LEFT$, RIGHT$, UCASE$, INSTR, VAL, STR$ and HEX$ 97–105 → 82–86 ms on the VM, 558–565 → 534–552 ms interpreted. No single function is slower in either engine.
+- [x] **4.5 Name index.** One open-addressed table in the heap (`MMBasic.c`, the `Name*`/`Line*` functions) holds every SUB, FUNCTION, CSUB and label of the library and the program, and each numbered line that a GOTO, GOSUB, RESTORE, IF or ON names by a literal number. `FindSubFun`, `findlabel`, `findline` and `findvar`'s SUB-name check look there, and walk the program as before when there is no index (no memory for it, or the heap was cleared). PrepareProgram builds it, which replaces the pairwise duplicate check; SAVE CONTEXT and RESTORE CONTEXT rebuild it, and the VM's bridge builds it for the program it tokenises. A slot is 8 bytes (12 on 64-bit hosts) and the table is at most half full. `funtbl[]`, `MAXSUBHASH`, `ports/pico_sdk_common/funtbl_port.c`, `bc_bridge_pico.c` and the port hash hooks are gone: every port has the index, so the RP2350 gets its 18 KB of `funtbl` back as RAM. Changes in behaviour, all as upstream:
+  - A variable named like a SUB or FUNCTION is an error ("A sub/fun has the same name"). The old linear check stepped one byte into the token and never matched. The VM does not check this yet (fidelity C21, open, Phase 6).
+  - A label defined twice is an error ("Duplicate label"), and a duplicate name or label is reported at its second definition.
+  - Labels are matched without regard to case, across the library and the program together.
+  - Test `t335`.
+  - Host interpreter, best of 3, interleaved A/B, in a program of 100 SUBs, 100 FUNCTIONs and 100 labels: GOSUB to a label at the end 2672–2898 → 219–224 ms, GOSUB to a line at the end 3019–3050 → 210–212 ms, a FUNCTION call 884–891 → 358–361 ms, a SUB call 892–908 → 309–317 ms (200,000 calls each).
+  - Flash: +2.3 KB on the RP2040 WEB build. The build-only functions are `-Os` (`MIPS16`), and the target list goes into the index as pending slots rather than through `qsort`.
+  - VM gaps this turned up, fixed next: `RESTORE <line>` and a GOTO or GOSUB to a computed line do not compile, and a GOTO to a number that no line has went to the source line of that number.
 
 ## Phase 5 — VM bridge state and interrupts
 

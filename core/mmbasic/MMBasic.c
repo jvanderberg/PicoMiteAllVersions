@@ -76,10 +76,6 @@ static inline CommandToken commandtbl_decode(const unsigned char * p) {
 }
 // these are initialised at startup
 int CommandTableSize, TokenTableSize;
-/* struct s_funtbl funtbl[MAXSUBFUN] is defined on rp2350 in
- * ports/pico_sdk_common/funtbl_port.c (the only target that uses it).
- * Rp2040 + host don't maintain the hash; MMBasic.c never touches
- * funtbl directly any more — all access flows through port hooks. */
 
 /* Port hook: after an error, pick the prompt font. Simple
  * (`gui_font_width > 8 → narrow`) on non-HDMI; HDMI overrides with
@@ -701,13 +697,354 @@ void MIPS16 MMB_HOT_FUNC(ExecuteProgram)(unsigned char * p) {
  Code associated with processing user defined subroutines and functions
 ********************************************************************************************************************************************/
 
+/* ---------------------------------------------------------------------------
+   The name index: every SUB, FUNCTION, CSUB and label of the library and the
+   program by name, and the numbered lines that a GOTO, GOSUB, RESTORE, IF or
+   ON names by a literal number. FindSubFun, findlabel, findline and findvar's
+   check that a new variable is not named like a SUB look here.
+
+   PrepareProgram makes it in the heap: a power of two of slots, at most half
+   full. A slot keeps the top half of the name's FNV-1a hash (in capitals,
+   without a suffix), its length, its kind and where it is; the name itself is
+   read from the definition when the rest matches. With no index (the heap was
+   cleared, or there was no memory for one) the lookups walk the program.
+
+   The kinds of slot: a SUB or CSUB, and a FUNCTION, have their subfun[] index
+   as the target; a label has its line's T_NEWLINE. A line number used as a
+   target has the number as hash16, its module as len (0 the program, 1 the
+   library, LINE_PENDING until the line is found) and its T_LINENBR as the
+   target (0 when both modules have the number, or none has).
+   --------------------------------------------------------------------------- */
+#define NK_SUB 1
+#define NK_FUN 2
+#define NK_LABEL 3
+#define NK_LINE 4
+#define LINE_PENDING 2
+struct s_nameslot {
+    uint16_t hash16;
+    uint8_t len;
+    uint8_t kind; // 0: empty
+    uintptr_t target;
+};
+static struct s_nameslot NameNone[1];        // the index of a program with no names: one empty slot
+static struct s_nameslot * NameIndex = NULL; // in the heap, NameNone, or NULL (none: walk the program)
+static uint32_t NameMask;                    // its slots - 1
+static unsigned char * NameProg;             // the program whose labels and lines it holds
+static unsigned short LnGOTO, LnGOSUB, LnRESTORE, LnON;
+
+// the heap has been cleared: the index went with it
+void NameIndexForget(void) {
+    NameIndex = NULL;
+    NameMask = 0;
+}
+
+void NameIndexFree(void) {
+    if (NameIndex != NULL && NameIndex != NameNone) FreeMemory((unsigned char *)NameIndex);
+    NameIndexForget();
+}
+
+static inline uint32_t NameHash(const unsigned char * nm, int nl) {
+    uint32_t hash = FNV_offset_basis;
+    while (nl--) {
+        hash ^= *nm++;
+        hash *= FNV_prime;
+    }
+    return hash;
+}
+
+// the length of the name at p (its characters up to any suffix)
+static inline int NameLength(const unsigned char * p) {
+    int n = 0;
+    while (isnamechar(p[n])) n++;
+    return n;
+}
+
+// a label's name, from its line's T_NEWLINE (tokenise puts a label first on its
+// line, after any line number); *len is 0 if the line has none
+static const unsigned char * NameOfLabel(const unsigned char * line, int * len) {
+    const unsigned char * q = line + 1;
+    while (*q == ' ') q++;
+    if (*q == T_LINENBR) {
+        q += 3;
+        while (*q == ' ') q++;
+    }
+    *len = (*q == T_LABEL) ? q[1] : 0;
+    return q + 2;
+}
+
+// the spelling of slot s
+static const unsigned char * NameOfSlot(const struct s_nameslot * s, int * len) {
+    if (s->kind == NK_LABEL) return NameOfLabel((const unsigned char *)s->target, len);
+    unsigned char * p = subfun[s->target] + sizeof(CommandToken);
+    skipspace(p);
+    *len = NameLength(p);
+    return p;
+}
+
+// is slot s the name nm (nl characters, in capitals)?
+static inline int NameIs(const struct s_nameslot * s, const unsigned char * nm, int nl, uint32_t hash) {
+    int l;
+    const unsigned char * sv;
+    if (s->hash16 != (uint16_t)(hash >> 16) || s->len != nl) return 0;
+    sv = NameOfSlot(s, &l);
+    if (l != nl) return 0;
+    while (nl--)
+        if (mytoupper(*sv++) != *nm++) return 0;
+    return 1;
+}
+
+// put a name in the index: returns 1 if the same name is there already (a
+// duplicate, left as it was), else 0. SUBs, FUNCTIONs and CSUBs share one set of
+// names; labels have their own, global to the library and the program together.
+static int MIPS16 NameAdd(const unsigned char * nv, int nl, int kind, uintptr_t target) {
+    unsigned char nm[MAXVARLEN];
+    uint32_t i;
+    if (nl <= 0 || nl >= MAXVARLEN) return 0; // (PrepareProgramExt refuses such a name)
+    for (i = 0; i < (uint32_t)nl; i++) nm[i] = mytoupper(nv[i]);
+    uint32_t hash = NameHash(nm, nl);
+    for (i = hash & NameMask; NameIndex[i].kind; i = (i + 1) & NameMask) {
+        if (NameIndex[i].kind != NK_LINE && (NameIndex[i].kind == NK_LABEL) == (kind == NK_LABEL) &&
+            NameIs(&NameIndex[i], nm, nl, hash))
+            return 1; // (a SUB and a FUNCTION may not share a name either)
+    }
+    NameIndex[i].hash16 = (uint16_t)(hash >> 16);
+    NameIndex[i].len = (uint8_t)nl;
+    NameIndex[i].kind = (uint8_t)kind;
+    NameIndex[i].target = target;
+    return 0;
+}
+
+// the first slot of a name of the kinds in kinds (a bit per kind), or NULL
+static struct s_nameslot * NameFind(const unsigned char * nm, int nl, uint32_t hash, int kinds) {
+    for (uint32_t i = hash & NameMask; NameIndex[i].kind; i = (i + 1) & NameMask)
+        if (((kinds >> NameIndex[i].kind) & 1) && NameIs(&NameIndex[i], nm, nl, hash)) return &NameIndex[i];
+    return NULL;
+}
+
+// the labels of one module (from its start p), walked as findlabel walks:
+// counted (add == 0) or added. Returns how many, or -1 for a duplicate label
+// (its line at *dup) if stop; without stop the first of a name is kept.
+// *numbered (if not NULL) counts the module's numbered lines.
+static int MIPS16 NameLabels(unsigned char * p, int add, int stop, unsigned char ** dup, int * numbered) {
+    unsigned char * lastp = p;
+    int n = 0;
+    while (!(p[0] == 0 && p[1] == 0)) {
+        if (p[0] == T_NEWLINE) {
+            lastp = p;
+            p++;
+            continue;
+        }
+        if (p[0] == T_LINENBR) {
+            if (numbered != NULL) (*numbered)++;
+            p += 3;
+            continue;
+        }
+        if (p[0] == T_LABEL) {
+            n++;
+            if (add && NameAdd(p + 2, p[1], NK_LABEL, (uintptr_t)lastp) && stop) {
+                *dup = lastp;
+                return -1;
+            }
+            p += p[1] + 2;
+            continue;
+        }
+        p++;
+    }
+    return n;
+}
+
+static inline uint32_t LineHash(int nbr) {
+    uint32_t hash = (FNV_offset_basis ^ (nbr & 0xff)) * FNV_prime;
+    return (hash ^ ((nbr >> 8) & 0xff)) * FNV_prime;
+}
+
+// the line number at *pp (after spaces), or -1; *pp is left after it
+static int MIPS16 LineTargetAt(unsigned char ** pp) {
+    unsigned char * p = *pp;
+    int n = 0;
+    skipspace(p);
+    if (!isdigit(*p)) {
+        *pp = p;
+        return -1;
+    }
+    while (isdigit(*p)) {
+        if (n <= MAXLINENBR) n = n * 10 + (*p - '0');
+        p++;
+    }
+    *pp = p;
+    return n <= MAXLINENBR ? n : -1;
+}
+
+// the slot of line nbr, or the empty slot where it would go
+static struct s_nameslot * LineSlot(int nbr) {
+    uint32_t i;
+    for (i = LineHash(nbr) & NameMask; NameIndex[i].kind; i = (i + 1) & NameMask)
+        if (NameIndex[i].kind == NK_LINE && NameIndex[i].hash16 == nbr) break;
+    return &NameIndex[i];
+}
+
+// a line-number target: counted (add == 0, a target named twice counts twice)
+// or put in the index to be found
+static void MIPS16 LineTarget(int nbr, int add, int * n) {
+    struct s_nameslot * s;
+    if (!add) {
+        (*n)++;
+        return;
+    }
+    s = LineSlot(nbr);
+    if (s->kind) return;
+    s->hash16 = (uint16_t)nbr;
+    s->len = LINE_PENDING;
+    s->kind = NK_LINE;
+    s->target = 0;
+}
+
+// the line-number targets of one module's statements, as LineTarget takes them.
+// Only literal numbers are seen: findline walks for a target written as an
+// expression.
+static void MIPS16 LineTargets(unsigned char * p, int add, int * n) {
+    while (*p != 0xff) {
+        p = GetNextCommand(p, NULL, NULL);
+        if (*p == 0) break;
+        if (!commandtbl_is_cmd(p)) continue;
+        CommandToken tkn = commandtbl_decode(p);
+        unsigned char * q = p + sizeof(CommandToken);
+        int t;
+        if (tkn == LnGOTO || tkn == LnGOSUB || tkn == LnRESTORE) {
+            if ((t = LineTargetAt(&q)) >= 0) LineTarget(t, add, n);
+        } else if (tkn == cmdIF || tkn == LnON) {
+            while (*q) {
+                if (*q == '"') { // (a string: nothing in it is a target)
+                    q++;
+                    while (*q && *q != '"') q++;
+                    if (*q) q++;
+                    continue;
+                }
+                if (*q == tokenTHEN || *q == tokenELSE || *q == tokenGOTO || *q == tokenGOSUB) {
+                    int onlist = (tkn == LnON && (*q == tokenGOTO || *q == tokenGOSUB));
+                    q++;
+                    skipspace(q);
+                    if (commandtbl_is_cmd(q)) { // THEN GOTO n, ELSE GOSUB n ...
+                        CommandToken c = commandtbl_decode(q);
+                        if (c == LnGOTO || c == LnGOSUB || c == LnRESTORE) q += sizeof(CommandToken);
+                    }
+                    while (1) {
+                        if ((t = LineTargetAt(&q)) >= 0)
+                            LineTarget(t, add, n);
+                        else if (onlist)
+                            while (*q && *q != ',') q++; // (a label in the list)
+                        skipspace(q);
+                        if (!onlist || *q != ',') break;
+                        q++;
+                    }
+                    continue;
+                }
+                q++;
+            }
+        }
+    }
+}
+
+// the numbered lines of one module that are targets, into the index (walked as
+// findline walks): the first of a module's lines of a number; one in each
+// module leaves neither, as findline prefers the module that is running
+static void MIPS16 NameLines(unsigned char * p, int lib) {
+    while (!(p[0] == 0 && p[1] == 0)) {
+        if (p[0] == T_LINENBR) {
+            struct s_nameslot * s = LineSlot((p[1] << 8) | p[2]);
+            if (s->kind) {
+                if (s->len == LINE_PENDING) {
+                    s->len = (uint8_t)lib;
+                    s->target = (uintptr_t)p;
+                } else if (s->len != lib)
+                    s->target = 0;
+            }
+            p += 3;
+            continue;
+        }
+        if (p[0] == T_LABEL) {
+            p += p[1] + 2;
+            continue;
+        }
+        p++;
+    }
+}
+
+// the line numbered nbr from the index, or NULL if it is not there
+static inline unsigned char * LineFind(int nbr) {
+    return (unsigned char *)LineSlot(nbr)->target;
+}
+
+// make the index for subfun[], the labels of the library and of prog, and the
+// numbered lines that are targets. A name or label defined twice is an error if
+// ErrAbort (with no index left behind). With no memory for it there is no index.
+static void MIPS16 NameIndexBuild(unsigned char * prog, int ErrAbort) {
+    int nsubs, n, size, i, numbered = 0;
+    int lib = (Option.LIBRARY_FLASH_SIZE == MAX_PROG_SIZE);
+    unsigned char * dup = NULL;
+    NameIndexFree();
+    NameProg = prog;
+    for (nsubs = 0; nsubs < MAXSUBFUN && subfun[nsubs] != NULL; nsubs++);
+    n = nsubs + (lib ? NameLabels(LibMemory, 0, 0, NULL, &numbered) : 0) + NameLabels(prog, 0, 0, NULL, &numbered);
+    if (numbered) {
+        LnGOTO = GetCommandValue((unsigned char *)"GoTo");
+        LnGOSUB = GetCommandValue((unsigned char *)"GoSub");
+        LnRESTORE = GetCommandValue((unsigned char *)"Restore");
+        LnON = GetCommandValue((unsigned char *)"On");
+        if (lib) LineTargets(LibMemory, 0, &n);
+        LineTargets(prog, 0, &n);
+    }
+    if (n == 0) {
+        NameIndex = NameNone;
+        return;
+    }
+    for (size = 16; size < 2 * n; size <<= 1);
+    if ((NameIndex = (struct s_nameslot *)TryGetMemory(size * sizeof(struct s_nameslot))) == NULL) {
+        NameIndexForget();
+        return;
+    }
+    memset(NameIndex, 0, size * sizeof(struct s_nameslot));
+    NameMask = size - 1;
+    for (i = 0; i < nsubs; i++) {
+        unsigned char * p = subfun[i] + sizeof(CommandToken);
+        skipspace(p);
+        if (NameAdd(p, NameLength(p), commandtbl_decode(subfun[i]) == cmdFUN ? NK_FUN : NK_SUB, i) && ErrAbort) {
+            NameIndexFree();
+            CurrentLinePtr = subfun[i];
+            error("Duplicate name");
+        }
+    }
+    if ((lib && NameLabels(LibMemory, 1, ErrAbort, &dup, NULL) < 0) || NameLabels(prog, 1, ErrAbort, &dup, NULL) < 0) {
+        NameIndexFree();
+        CurrentLinePtr = dup;
+        error("Duplicate label");
+    }
+    if (numbered) {
+        if (lib) LineTargets(LibMemory, 1, NULL);
+        LineTargets(prog, 1, NULL);
+        if (lib) NameLines(LibMemory, 1);
+        NameLines(prog, 0);
+    }
+}
+
+// the index again, for the same program: after SaveContext or RestoreContext
+// has replaced the heap it was in
+void MIPS16 NameIndexRebuild(void) {
+    NameIndexForget();
+    if (NameProg != NULL) NameIndexBuild(NameProg, 0);
+}
+
+// the index for a program the VM has tokenised for its bridge (prog), whose
+// SUBs and FUNCTIONs subfun[] now points at
+void NameIndexBuildFor(unsigned char * prog) {
+    NameIndexBuild(prog, 0);
+}
+
 // Scan through the program loaded in flash and build a table pointing to the definition of all user defined subroutines and functions.
 // This pre processing speeds up the program when using defined subroutines and functions
 // this routine also looks for embedded fonts and adds them to the font table
-extern void port_prepare_program_finalize_subfun(int ErrAbort);
 void MIPS16 PrepareProgram(int ErrAbort) {
-    int i, j, NbrFuncts;
-    unsigned char *p1, *p2;
+    int i, NbrFuncts;
     for (i = FONT_BUILTIN_NBR; i < FONT_TABLE_SIZE - 1; i++)
         FontTable[i] = NULL; // clear the font table
 
@@ -728,35 +1065,9 @@ void MIPS16 PrepareProgram(int ErrAbort) {
         NbrFuncts = PrepareProgramExt(LibMemory, 0, &CFunctionLibrary, ErrAbort);
     PrepareProgramExt(ProgMemory, NbrFuncts, &CFunctionFlash, ErrAbort);
 
-    // rp2350 fills the funtbl[] hash for FindSubFun / findvar / findlabel
-    // fast paths; rp2040 + host keep the linear subfun[] scan.
-    port_prepare_program_finalize_subfun(ErrAbort);
-    if (!ErrAbort) return;
-
-    for (i = 0; i < MAXSUBFUN && subfun[i] != NULL; i++) {
-        for (j = i + 1; j < MAXSUBFUN && subfun[j] != NULL; j++) {
-            CurrentLinePtr = p1 = subfun[i];
-            p1 += sizeof(CommandToken);
-            skipspace(p1);
-            p2 = subfun[j];
-            p2 += sizeof(CommandToken);
-            skipspace(p2);
-            while (1) {
-                if (!isnamechar(*p1) && !isnamechar(*p2)) {
-                    if (ErrAbort) error("Duplicate name");
-                    return;
-                }
-                if (mytoupper(*p1) != mytoupper(*p2)) break;
-                p1++;
-                p2++;
-            }
-        }
-    }
-    //    for(i=0;i<MAXSUBFUN;i++){
-    //    	if(funtbl[i].name[0]!=0){
-    //    		MMPrintString(funtbl[i].name);PIntHC(funtbl[i].index);PIntComma(i);PRet();
-    //    	}
-    //    }
+    // the index of every SUB, FUNCTION, CSUB and label by name, which also
+    // finds a name defined twice
+    NameIndexBuild(ProgMemory, ErrAbort);
 }
 
 // This scans one area (main program or the library area) for user defined subroutines and functions.
@@ -933,14 +1244,20 @@ int MIPS16 PrepareProgramExt(unsigned char * p, int i, unsigned char ** CFunPtr,
 // returns with the index of the sub/function in the table or -1 if not found
 // if type = 0 then look for a sub otherwise a function
 //
-// rp2350 maintains a funtbl[] hash alongside subfun[]; FindSubFun first
-// asks the port hook to try the hash. Rp2040 and host have no hash
-// table, so the hook returns false and we fall through to the linear
-// subfun[] scan.
-extern int port_try_find_subfun_hash(unsigned char * p, int * out_index);
+// The name index answers; without one, subfun[] is searched in turn.
 int MMB_HOT_FUNC(FindSubFun)(unsigned char * p, int type) {
-    int idx;
-    if (port_try_find_subfun_hash(p, &idx)) return idx;
+    if (NameIndex != NULL) {
+        unsigned char name[MAXVARLEN];
+        struct s_nameslot * s;
+        int nl = NameLength(p), i;
+        if (nl == 0 || nl >= MAXVARLEN) return -1;
+        for (i = 0; i < nl; i++) name[i] = mytoupper(p[i]);
+        s = NameFind(name, nl, NameHash(name, nl), (1 << NK_SUB) | (1 << NK_FUN));
+        // it must also be the kind asked for: a SUB or CSUB for a statement
+        // (type 0), a FUNCTION for an expression. A name is never both.
+        if (s == NULL || s->kind != (type ? NK_FUN : NK_SUB)) return -1;
+        return (int)s->target;
+    }
 
     unsigned char *p1, *p2;
     int i;
@@ -2299,6 +2616,8 @@ unsigned char MIPS16 * findline(int nbr, int mustfind) {
     unsigned char * p;
     unsigned char * next;
     int i, j = 0;
+    if (mustfind && NameIndex != NULL && NameProg == ProgMemory && (p = LineFind(nbr)) != NULL)
+        return p; // (a target the index has: see LineTargets)
     p = ProgMemory;
     next = LibMemory;
     if (Option.LIBRARY_FLASH_SIZE == MAX_PROG_SIZE) {
@@ -2353,17 +2672,9 @@ unsigned char MIPS16 * findline(int nbr, int mustfind) {
 }
 // search through program memory looking for a label.
 // returns a pointer to the T_NEWLINE token or throws an error if not found.
-// non cached version.
-//
-// rp2350 has the funtbl[] hash populated by PrepareProgram's finalize
-// port hook — the port_try_find_label_hash hook walks the probe
-// chain.  Rp2040 and host don't maintain the hash, so the hook
-// returns 0 and we fall through to the linear ProgMemory scan.
-extern int port_try_find_label_hash(unsigned char * labelptr, unsigned char ** out_ptr);
+// A label is global: one name, one line, in the library or the program. The
+// name index answers; without one, the library and the program are walked.
 unsigned char MIPS16 * findlabel(unsigned char * labelptr) {
-    unsigned char * result;
-    if (port_try_find_label_hash(labelptr, &result)) return result;
-
     char *p, *lastp = (char *)ProgMemory + 1;
     char * next;
     int i, j = 0;
@@ -2371,6 +2682,17 @@ unsigned char MIPS16 * findlabel(unsigned char * labelptr) {
 
     // first, just exit we have a NULL argument
     if (labelptr == NULL) return NULL;
+
+    if (NameIndex != NULL && NameProg == ProgMemory) {
+        unsigned char name[MAXVARLEN];
+        struct s_nameslot * s;
+        int ll = 1;
+        while (isnamechar(labelptr[ll])) ll++;        // (the first character is already known to start a label)
+        if (ll >= MAXVARLEN) error("Label too long"); // a label is at most 31 characters
+        for (i = 0; i < ll; i++) name[i] = mytoupper(labelptr[i]);
+        if ((s = NameFind(name, ll, NameHash(name, ll), 1 << NK_LABEL)) == NULL) error("Cannot find label");
+        return (unsigned char *)s->target;
+    }
 
     // convert the label to the token format and load into label[]
     // this assumes that the first character has already been verified as a valid label character
@@ -2909,17 +3231,19 @@ void MIPS16 MMB_HOT_FUNC (*findvar)(unsigned char * p, int action) {
         else
             vtype = DefaultType;
     }
-    // now scan the sub/fun table to make sure that there is not a sub/fun with the same name
-    // rp2350 uses the funtbl[] hash probe; rp2040 + host fall through to
-    // the linear subfun[] scan below.
-    extern int port_try_check_var_subfun_collision(const unsigned char * name, int namelen);
-    if (!(action & V_FUNCT) && !port_try_check_var_subfun_collision(name, namelen)) {
+    // now make sure that there is not a sub/fun with the same name: the name
+    // index answers, or without one each entry of subfun[] in turn
+    if (!(action & V_FUNCT) && NameIndex != NULL) {
+        int nl = namelen;
+        while (nl > 0 && !isnamechar(name[nl - 1])) nl--; // (the name without its suffix)
+        if (nl < MAXVARLEN && NameFind(name, nl, NameHash(name, nl), (1 << NK_SUB) | (1 << NK_FUN)) != NULL)
+            error("A sub/fun has the same name: $", name);
+    } else if (!(action & V_FUNCT)) {
         for (i = 0; i < MAXSUBFUN && subfun[i] != NULL; i++) {
-            x = subfun[i]; // point to the command token
-            x++;
-            skipspace(x);                    // point to the identifier
-            s = name;                        // point to the new variable
-            if (*s != toupper(*x)) continue; // quick first test
+            x = subfun[i] + sizeof(CommandToken); // point past the command token
+            skipspace(x);                         // point to the identifier
+            s = name;                             // point to the new variable
+            if (*s != toupper(*x)) continue;      // quick first test
             while (1) {
                 if (!isnamechar(*s) && !isnamechar(*x)) error("A sub/fun has the same name: $", name);
                 if (*s != toupper(*x) || *s == 0 || !isnamechar(*x) || s - name >= MAXVARLEN) break;

@@ -1065,7 +1065,7 @@ void bc_bridge_show_subfun(void);
 void bc_bridge_forget_subfun_buffer(void);
 
 /* Tokenise `source` into a RAM side-buffer and populate subfun[] (and
- * funtbl[] on rp2350) so bridged FindSubFun lookups can resolve
+ * the name index) so bridged FindSubFun lookups can resolve
  * user-defined SUB/FUNCTION names. Call before VM execution; pair with
  * bc_bridge_release_subfun_buffer() after execution completes.
  * Returns 0 on success, non-zero on OOM. */

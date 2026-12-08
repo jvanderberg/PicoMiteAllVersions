@@ -665,30 +665,6 @@ void port_error_show_lcd_banner(int line, const char * src, const char * err) {
     (void)err;
 }
 
-int port_try_find_subfun_hash(unsigned char * p, int * out) {
-    (void)p;
-    (void)out;
-    return 0;
-}
-void port_prepare_program_finalize_subfun(int e) {
-    (void)e;
-}
-int port_try_find_label_hash(unsigned char * l, unsigned char ** o) {
-    (void)l;
-    (void)o;
-    return 0;
-}
-int port_try_check_var_subfun_collision(const unsigned char * n, int len) {
-    (void)n;
-    (void)len;
-    return 0;
-}
-
-void port_bc_bridge_clear_subfun_hash(void) {}
-void port_bc_bridge_rehash_subfun(unsigned char ** a) {
-    (void)a;
-}
-
 /* vm_sys_time port hook — pc386 has no RTC yet (would come from CMOS
  * port 0x70/0x71 in a later stage). Return zero; vm_sys_time falls
  * back to the un-set value. */

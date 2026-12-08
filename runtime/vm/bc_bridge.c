@@ -15,15 +15,6 @@
 #include "bc_alloc.h"
 #include "bc_compile_option.h"
 
-/* Subfun-hash port hooks. rp2350 maintains a funtbl[] hash alongside
- * subfun[] so FindSubFun can resolve bridged SUB / FUNCTION names in
- * O(1). On rp2040 and host the hooks are no-ops (linear subfun[] scan
- * is fine at the smaller program sizes those targets run). Device
- * impl: ports/pico_sdk_common/bc_bridge_pico.c; host stub:
- * ports/host_native/host_runtime.c. */
-extern void port_bc_bridge_clear_subfun_hash(void);
-extern void port_bc_bridge_rehash_subfun(unsigned char ** subfun_arr);
-
 /* ------------------------------------------------------------------ */
 /*  Variable sync: VM globals <-> MMBasic variable table               */
 /* ------------------------------------------------------------------ */
@@ -1070,7 +1061,7 @@ cleanup:
  * When the VM bridges back to the interpreter (bc_bridge_call_cmd /
  * bc_bridge_call_fun) and the bridged statement's expression references
  * a user-defined SUB or FUNCTION, the interpreter's expression evaluator
- * calls FindSubFun() — which walks subfun[] (and funtbl[] on rp2350).
+ * calls FindSubFun() — which looks in the name index made from subfun[].
  *
  * bc_run_source_string_ex compiles the program directly to VM bytecode
  * without routing through PrepareProgram, so subfun[] stays empty and
@@ -1098,7 +1089,7 @@ void bc_bridge_release_subfun_buffer(void) {
         g_bridge_prog_buf = NULL;
     }
     for (int i = 0; i < MAXSUBFUN; i++) subfun[i] = NULL;
-    port_bc_bridge_clear_subfun_hash();
+    NameIndexFree();
 }
 
 /* Points subfun[] at the SUBs and FUNCTIONs in the tokenised program buf. */
@@ -1134,10 +1125,8 @@ static void bridge_scan_subfun(unsigned char * buf) {
         while (*p) p++; /* skip to end-of-element */
     }
 
-    /* Rebuild the rp2350-only funtbl[] hash for FindSubFun's fast
-     * path. Rp2040 + host use the linear subfun[] scan, so the hook
-     * is a no-op there. */
-    port_bc_bridge_rehash_subfun(subfun);
+    /* The name index for the SUBs, FUNCTIONs and labels in buf */
+    NameIndexBuildFor(buf);
 }
 
 int bc_bridge_prepare_subfun(const char * source) {
@@ -1227,7 +1216,7 @@ buf_full:
  * it ends; CONTINUE puts it back. */
 void bc_bridge_hide_subfun(void) {
     for (int i = 0; i < MAXSUBFUN; i++) subfun[i] = NULL;
-    port_bc_bridge_clear_subfun_hash();
+    NameIndexFree();
 }
 
 void bc_bridge_show_subfun(void) {
