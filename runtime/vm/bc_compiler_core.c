@@ -278,6 +278,8 @@ void bc_compiler_init(BCCompiler * cs) {
     cs->sub_first_label = UINT32_MAX;
     cs->current_subfun = -1;
     cs->current_line = 0;
+    cs->default_type = T_NBR;
+    cs->prog_default_type = T_NBR;
     cs->local_count = 0;
     cs->local_meta_count = 0;
     cs->data_count = 0;
@@ -385,10 +387,47 @@ void bc_patch_u32(BCCompiler * cs, uint32_t addr, uint32_t v) {
 /*  Variable slot management (global compile-time slots)              */
 /* ------------------------------------------------------------------ */
 
-uint16_t bc_find_slot(BCCompiler * cs, const char * name, int name_len) {
+/* A variable is known by its name without its type suffix, as the
+ * interpreter stores it: X, X! and X% are one variable. name_len without the
+ * suffix; *suffix is the suffix's type, 0 for none. */
+int bc_name_base(const char * name, int name_len, uint8_t * suffix) {
+    *suffix = name_len > 0 ? bc_type_from_suffix(name[name_len - 1]) : 0;
+    return *suffix ? name_len - 1 : name_len;
+}
+
+/* name's first len characters in upper case, as the interpreter's errors name a variable */
+static const char * bc_upper_name(char out[MAXVARLEN + 1], const char * name, int len) {
+    if (len > MAXVARLEN) len = MAXVARLEN;
+    for (int i = 0; i < len; i++) out[i] = (char)toupper((unsigned char)name[i]);
+    out[len] = 0;
+    return out;
+}
+
+static int bc_name_is(const char * known, const char * base, int base_len) {
+    uint8_t suffix;
+    return bc_name_base(known, (int)strlen(known), &suffix) == base_len && strncasecmp(known, base, base_len) == 0;
+}
+
+uint8_t bc_default_type(const BCCompiler * cs) {
+    return cs->current_subfun >= 0 ? cs->prog_default_type : cs->default_type;
+}
+
+/* The interpreter's rule for a name that finds a variable (findvar): a
+ * suffix must be the variable's type, and a bare name finds a variable of
+ * the default type or one whose type was declared. */
+static void bc_check_name_type(BCCompiler * cs, const char * name, int base_len, uint8_t suffix, uint8_t type,
+                               uint8_t implied) {
+    if (suffix ? type == suffix : (implied || type == bc_default_type(cs))) return;
+    char up[MAXVARLEN + 1];
+    bc_set_error(cs, "%s Different type already declared", bc_upper_name(up, name, base_len));
+}
+
+/* The global a name finds, whatever its type */
+uint16_t bc_find_slot_any_type(BCCompiler * cs, const char * name, int name_len) {
+    uint8_t suffix;
+    int base_len = bc_name_base(name, name_len, &suffix);
     for (uint16_t i = 0; i < cs->slot_count; i++) {
-        if ((int)strlen(cs->slots[i].name) == name_len &&
-            strncasecmp(cs->slots[i].name, name, name_len) == 0) {
+        if (bc_name_is(cs->slots[i].name, name, base_len)) {
             if (cs->current_subfun >= 0) cs->slots[i].sub_use = cs->code_len + 1; // (see bc_add_local)
             return i;
         }
@@ -396,7 +435,30 @@ uint16_t bc_find_slot(BCCompiler * cs, const char * name, int name_len) {
     return 0xFFFF;
 }
 
+uint16_t bc_find_slot(BCCompiler * cs, const char * name, int name_len) {
+    uint16_t i = bc_find_slot_any_type(cs, name, name_len);
+    if (i != 0xFFFF) {
+        uint8_t suffix;
+        int base_len = bc_name_base(name, name_len, &suffix);
+        bc_check_name_type(cs, name, base_len, suffix, cs->slots[i].type, cs->slots[i].implied);
+    }
+    return i;
+}
+
+/* A variable cannot take a SUB's or FUNCTION's name (findvar), except the
+ * value a FUNCTION returns, a local of its own name */
+static int bc_name_is_subfun(BCCompiler * cs, const char * name, int name_len) {
+    uint8_t suffix;
+    int base_len = bc_name_base(name, name_len, &suffix);
+    int sf = bc_find_subfun(cs, name, base_len);
+    if (sf < 0 || sf == cs->current_subfun) return 0;
+    char up[MAXVARLEN + 1];
+    bc_set_error(cs, "A sub/fun has the same name: %s", bc_upper_name(up, name, base_len));
+    return 1;
+}
+
 uint16_t bc_add_slot(BCCompiler * cs, const char * name, int name_len, uint8_t type, int is_array) {
+    if (bc_name_is_subfun(cs, name, name_len)) return 0xFFFF;
     if (cs->slot_count >= BC_MAX_SLOTS) {
         bc_set_error(cs, "Too many variable slots (max %d)", BC_MAX_SLOTS);
         return 0xFFFF;
@@ -412,6 +474,9 @@ uint16_t bc_add_slot(BCCompiler * cs, const char * name, int name_len, uint8_t t
     memset(cs->slots[idx].dims, 0, sizeof(cs->slots[idx].dims));
     cs->slots[idx].struct_idx = -1;
     cs->slots[idx].sub_use = cs->current_subfun >= 0 ? cs->code_len + 1 : 0;
+    cs->slots[idx].implied = 0;
+    cs->slots[idx].dimmed = 0;
+    cs->slots[idx].scalar_use = 0;
     return idx;
 }
 
@@ -426,14 +491,22 @@ int bc_static_slot_name(const char * sub, const char * var, char * out) {
 /*  Local variable management (per SUB/FUNCTION scope)                */
 /* ------------------------------------------------------------------ */
 
-int bc_find_local(BCCompiler * cs, const char * name, int name_len) {
-    for (int i = 0; i < (int)cs->local_count; i++) {
-        if ((int)strlen(cs->locals[i].name) == name_len &&
-            strncasecmp(cs->locals[i].name, name, name_len) == 0) {
-            return i;
-        }
-    }
+int bc_find_local_any_type(BCCompiler * cs, const char * name, int name_len) {
+    uint8_t suffix;
+    int base_len = bc_name_base(name, name_len, &suffix);
+    for (int i = 0; i < (int)cs->local_count; i++)
+        if (bc_name_is(cs->locals[i].name, name, base_len)) return i;
     return -1;
+}
+
+int bc_find_local(BCCompiler * cs, const char * name, int name_len) {
+    int i = bc_find_local_any_type(cs, name, name_len);
+    if (i >= 0) {
+        uint8_t suffix;
+        int base_len = bc_name_base(name, name_len, &suffix);
+        bc_check_name_type(cs, name, base_len, suffix, cs->locals[i].type, cs->locals[i].implied);
+    }
+    return i;
 }
 
 /* A LOCAL or STATIC named like a global that this SUB has already used: the
@@ -444,8 +517,10 @@ int bc_find_local(BCCompiler * cs, const char * name, int name_len) {
 static int bc_local_hides_used_global(BCCompiler * cs, const char * name, int name_len) {
     if (cs->current_subfun < 0) return 0;
     uint32_t entry = cs->subfuns[cs->current_subfun].entry_addr;
+    uint8_t suffix;
+    int base_len = bc_name_base(name, name_len, &suffix);
     for (uint16_t i = 0; i < cs->slot_count; i++) {
-        if ((int)strlen(cs->slots[i].name) != name_len || strncasecmp(cs->slots[i].name, name, name_len) != 0) continue;
+        if (!bc_name_is(cs->slots[i].name, name, base_len)) continue;
         if (cs->slots[i].sub_use == 0 || cs->slots[i].sub_use - 1 < entry) return 0; // not used in this SUB
         uint32_t again = cs->sub_first_label;
         for (int d = 0; d < cs->nest_depth; d++)
@@ -461,6 +536,13 @@ int bc_add_local(BCCompiler * cs, const char * name, int name_len, uint8_t type,
         bc_set_error(cs, "LOCAL %.*s hides used global", name_len, name);
         return -1;
     }
+    if (name_len > 0 && name[0] != '#' && bc_name_is_subfun(cs, name, name_len)) return -1;
+    if (name_len > 0 && name[0] != '#' && bc_find_local_any_type(cs, name, name_len) >= 0) {
+        uint8_t suffix;
+        char up[MAXVARLEN + 1];
+        bc_set_error(cs, "%s Local variable already declared", bc_upper_name(up, name, bc_name_base(name, name_len, &suffix)));
+        return -1;
+    }
     if (cs->local_count >= BC_MAX_LOCALS) {
         bc_set_error(cs, "Too many local variables (max %d)", BC_MAX_LOCALS);
         return -1;
@@ -474,6 +556,7 @@ int bc_add_local(BCCompiler * cs, const char * name, int name_len, uint8_t type,
     cs->locals[idx].is_array = (uint8_t)is_array;
     cs->locals[idx].is_static = 0;
     cs->locals[idx].static_slot = 0;
+    cs->locals[idx].implied = 0;
     return idx;
 }
 
@@ -812,6 +895,20 @@ void bc_resolve_fixups(BCCompiler * cs) {
 /*  Variable emit helpers                                             */
 /* ------------------------------------------------------------------ */
 
+/* A name is a scalar or an array, never both ("Array dimensions", as the
+ * interpreter's findvar says). */
+void bc_slot_scalar_use(BCCompiler * cs, uint16_t slot) {
+    if (slot >= cs->slot_count) return;
+    if (cs->slots[slot].is_array) bc_set_error(cs, "Array dimensions");
+    cs->slots[slot].scalar_use = 1;
+}
+
+void bc_slot_make_array(BCCompiler * cs, uint16_t slot) {
+    if (slot >= cs->slot_count) return;
+    if (cs->slots[slot].scalar_use) bc_set_error(cs, "Array dimensions");
+    cs->slots[slot].is_array = 1;
+}
+
 void bc_emit_load_var(BCCompiler * cs, uint16_t slot, uint8_t type, int is_local) {
     if (is_local) {
         switch (type) {
@@ -843,6 +940,7 @@ void bc_emit_load_var(BCCompiler * cs, uint16_t slot, uint8_t type, int is_local
             bc_set_error(cs, "Unknown type 0x%02X in load global", type);
             return;
         }
+        bc_slot_scalar_use(cs, slot);
     }
     bc_emit_u16(cs, slot);
 }
@@ -878,6 +976,7 @@ void bc_emit_store_var(BCCompiler * cs, uint16_t slot, uint8_t type, int is_loca
             bc_set_error(cs, "Unknown type 0x%02X in store global", type);
             return;
         }
+        bc_slot_scalar_use(cs, slot);
     }
     bc_emit_u16(cs, slot);
 }

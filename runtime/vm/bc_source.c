@@ -141,6 +141,16 @@ static int source_keyword(const char ** pp, const char * kw) {
     return 1;
 }
 
+/* OPTION DEFAULT's type: T_INT, T_NBR, T_STR or T_NOTYPE (NONE), -1 for none of them */
+static int source_option_default_word(const char * p) {
+    source_skip_space(&p);
+    if (source_keyword(&p, "INTEGER")) return T_INT;
+    if (source_keyword(&p, "FLOAT")) return T_NBR;
+    if (source_keyword(&p, "STRING")) return T_STR;
+    if (source_keyword(&p, "NONE")) return T_NOTYPE;
+    return -1;
+}
+
 static int source_line_empty_or_comment(const char * p) {
     source_skip_space(&p);
     return *p == '\0' || *p == '\'' ||
@@ -445,6 +455,7 @@ static int source_get_or_create_subfun(BCCompiler * cs, const char * name,
     memcpy(cs->subfuns[idx].name, name, copy_len);
     cs->subfuns[idx].name[copy_len] = '\0';
     cs->subfuns[idx].return_type = return_type;
+    cs->subfuns[idx].suffix = 0;
     return idx;
 }
 
@@ -513,7 +524,7 @@ static int source_lhs_is_whole_struct(BCCompiler * cs, const char * stmt_line) {
     const char * dot = memchr(name, '.', name_len);
     int baselen = dot ? (int)(dot - name) : name_len;
     if (baselen == 0) return 0;
-    uint16_t slot = bc_find_slot(cs, name, baselen);
+    uint16_t slot = bc_find_slot_any_type(cs, name, baselen);
     if (slot == 0xFFFF) return 0;
     if (cs->slots[slot].type != T_STRUCT) return 0;
 
@@ -981,7 +992,7 @@ static int source_try_emit_struct_field_load(BCSourceFrontend * fe, BCCompiler *
     if (!dot) return 0;
     int baselen = (int)(dot - name);
     if (baselen == 0) return 0;
-    uint16_t slot = bc_find_slot(cs, name, baselen);
+    uint16_t slot = bc_find_slot_any_type(cs, name, baselen);
     if (slot == 0xFFFF) return 0;
     if (cs->slots[slot].type != T_STRUCT) return 0;
 
@@ -1010,7 +1021,7 @@ static int source_try_begin_struct_field_store(BCSourceFrontend * fe, BCCompiler
     if (!dot) return 0;
     int baselen = (int)(dot - name);
     if (baselen == 0) return 0;
-    uint16_t slot = bc_find_slot(cs, name, baselen);
+    uint16_t slot = bc_find_slot_any_type(cs, name, baselen);
     if (slot == 0xFFFF) return 0;
     if (cs->slots[slot].type != T_STRUCT) return 0;
 
@@ -1072,7 +1083,77 @@ static uint16_t source_resolve_global(BCCompiler * cs, const char * name, int na
     uint16_t slot = bc_find_slot(cs, name, name_len);
     if (slot != 0xFFFF) return slot;
     if (!create) return 0xFFFF;
+    if (type == 0) {
+        bc_set_error(cs, "Variable type not specified"); // (OPTION DEFAULT NONE)
+        return 0xFFFF;
+    }
     return bc_add_slot(cs, name, name_len, type, 0);
+}
+
+/* ERASE: its names are no longer declared, and a DIM after it declares them again */
+static void source_note_erase(BCCompiler * cs, const char * p) {
+    while (1) {
+        char name[MAXVARLEN + 1];
+        int name_len = 0;
+        uint8_t suffix = 0;
+        source_skip_space(&p);
+        if (!source_parse_varname(&p, name, &name_len, &suffix)) return;
+        uint16_t slot = bc_find_slot_any_type(cs, name, name_len);
+        if (slot != 0xFFFF) cs->slots[slot].dimmed = 0;
+        source_skip_space(&p);
+        if (*p == '(') {
+            p++;
+            source_skip_space(&p);
+            if (*p == ')') p++;
+            source_skip_space(&p);
+        }
+        if (*p != ',') return;
+        p++;
+    }
+}
+
+/* DIM, CONST and the declaration pass (source_declare_pass) declare a
+ * global. As the interpreter's DIM finds, a name already declared is
+ * "already declared", except that the DIM the pass declared declares it
+ * again when it compiles. A name an earlier line used without declaring it
+ * keeps the type that line was compiled with, so it must be the same. */
+static uint16_t source_declare_global(BCCompiler * cs, const char * name, int name_len, uint8_t type, int implied,
+                                      int is_array, int from_pass) {
+    uint16_t slot = bc_find_slot_any_type(cs, name, name_len);
+    if (slot != 0xFFFF) {
+        BCSlot * s = &cs->slots[slot];
+        if (s->dimmed == 2 && !from_pass) {
+            s->dimmed = 1;
+            return slot;
+        }
+        /* the pass's second DIM of a name follows an ERASE, which the
+         * compile sees; it leaves the name to the compile */
+        if (from_pass) return s->type == type ? slot : 0xFFFF;
+        if (s->dimmed) {
+            bc_set_error(cs, "%.*s already declared", name_len, name);
+            return 0xFFFF;
+        }
+        if (s->type != type) {
+            uint8_t suffix;
+            int base_len = bc_name_base(name, name_len, &suffix);
+            char up[MAXVARLEN + 1];
+            for (int i = 0; i < base_len && i < MAXVARLEN; i++) up[i] = (char)toupper((unsigned char)name[i]);
+            up[base_len < MAXVARLEN ? base_len : MAXVARLEN] = 0;
+            bc_set_error(cs, "%s Different type already declared", up);
+            return 0xFFFF;
+        }
+    } else {
+        if (type == 0) {
+            bc_set_error(cs, "Variable type not specified"); // (OPTION DEFAULT NONE)
+            return 0xFFFF;
+        }
+        slot = bc_add_slot(cs, name, name_len, type, 0);
+        if (slot == 0xFFFF) return slot;
+    }
+    cs->slots[slot].implied = (uint8_t)implied;
+    cs->slots[slot].dimmed = from_pass ? 2 : 1;
+    if (is_array) bc_slot_make_array(cs, slot);
+    return slot;
 }
 
 static uint16_t source_resolve_var(BCCompiler * cs, const char * name, int name_len,
@@ -1100,7 +1181,7 @@ static uint8_t source_default_var_type(BCCompiler * cs, const char * name, int n
         if (loc >= 0) return cs->locals[loc].type;
     }
     uint16_t slot = bc_find_slot(cs, name, name_len);
-    return slot == 0xFFFF ? T_NBR : cs->slots[slot].type;
+    return slot == 0xFFFF ? bc_default_type(cs) : cs->slots[slot].type;
 }
 
 static uint16_t source_alloc_hidden_slot(BCCompiler * cs, uint8_t type) {
@@ -2536,6 +2617,11 @@ static uint8_t source_parse_primary(BCSourceFrontend * fe, BCCompiler * cs, cons
         int sf_idx = bc_find_subfun(cs, name, sf_name_len);
         if (sf_idx >= 0 && cs->subfuns[sf_idx].return_type != 0 &&
             !cs->subfuns[sf_idx].bridged && *after_name == '(') {
+            /* a call names the FUNCTION as its definition does, suffix and all */
+            if (suffix_type != cs->subfuns[sf_idx].suffix) {
+                bc_set_error(cs, "Inconsistent type suffix");
+                return 0;
+            }
             p = after_name;
             int nargs = source_compile_call_args(fe, cs, &p, 1, sf_idx);
             if (cs->has_error) {
@@ -2661,7 +2747,7 @@ static uint8_t source_parse_primary(BCSourceFrontend * fe, BCCompiler * cs, cons
             }
             int is_local = 0;
             uint16_t slot = source_resolve_var(cs, name, name_len, type, 1, &is_local);
-            if (!is_local && slot != 0xFFFF) cs->slots[slot].is_array = 1;
+            if (!is_local && slot != 0xFFFF) bc_slot_make_array(cs, slot);
 
             /* Struct array element field access — `points(i).x` up through
              * `points(i).b(j).c(k)` — the chain walker resolves each `.name`
@@ -3355,7 +3441,7 @@ static void source_compile_assignment(BCSourceFrontend * fe, BCCompiler * cs, co
             *pp = p;
             return;
         }
-        if (!is_local && slot != 0xFFFF) cs->slots[slot].is_array = 1;
+        if (!is_local && slot != 0xFFFF) bc_slot_make_array(cs, slot);
         source_skip_space(&p);
 
         /* Struct array element field store — `points(i).x = ...` through
@@ -4101,7 +4187,11 @@ static void source_compile_const(BCSourceFrontend * fe, BCCompiler * cs, const c
             *pp = p;
             return;
         }
-        uint16_t slot = source_resolve_global(cs, name, name_len, vtype, 1);
+        uint16_t slot = source_declare_global(cs, name, name_len, vtype, 1, 0, 0);
+        if (slot == 0xFFFF) {
+            *pp = p;
+            return;
+        }
 
         /* Constant inlining: if the expression is a simple literal, record
          * the value in the slot and elide the store.  Every subsequent
@@ -4444,13 +4534,12 @@ static void source_compile_dim(BCSourceFrontend * fe, BCCompiler * cs, const cha
                 }
                 int sidx = -1;
                 uint8_t as_type = source_parse_as_type_clause_ex(&walk, &sidx);
-                uint8_t vtype = suffix_type ? suffix_type : (as_type ? as_type : (forced_type ? forced_type : T_NBR));
+                uint8_t vtype = suffix_type ? suffix_type : (as_type ? as_type : (forced_type ? forced_type : bc_default_type(cs)));
+                int implied = as_type != 0 || forced_type != 0;
                 if (vtype == T_STRUCT) {
-                    uint16_t slot = source_resolve_global(cs, name, name_len, vtype, 1);
+                    uint16_t slot = source_declare_global(cs, name, name_len, vtype, 1, is_array, 0);
                     if (slot != 0xFFFF) {
-                        cs->slots[slot].type = T_STRUCT;
                         cs->slots[slot].struct_idx = (int16_t)sidx;
-                        cs->slots[slot].is_array = (uint8_t)is_array;
                         cs->slots[slot].ndims = (uint8_t)arr_ndim;
                     }
                 } else if (is_array) {
@@ -4460,18 +4549,12 @@ static void source_compile_dim(BCSourceFrontend * fe, BCCompiler * cs, const cha
                      * OP_LOAD_ARR_* opcode.  cmd_dim owns the allocation on
                      * the bridge side; here we just claim the slot and tag
                      * it as an array of the right type. */
-                    uint16_t slot = source_resolve_global(cs, name, name_len, vtype, 1);
-                    if (slot != 0xFFFF) {
-                        cs->slots[slot].type = vtype;
-                        cs->slots[slot].is_array = 1;
-                        cs->slots[slot].ndims = (uint8_t)arr_ndim;
-                    }
+                    uint16_t slot = source_declare_global(cs, name, name_len, vtype, implied, 1, 0);
+                    if (slot != 0xFFFF) cs->slots[slot].ndims = (uint8_t)arr_ndim;
                 } else {
                     /* A scalar on the same line takes the line's type, as
-                     * it does in cmd_dim, rather than the default float
-                     * a later first use would give it. */
-                    uint16_t slot = source_resolve_global(cs, name, name_len, vtype, 1);
-                    if (slot != 0xFFFF && !cs->slots[slot].is_array) cs->slots[slot].type = vtype;
+                     * it does in cmd_dim. */
+                    source_declare_global(cs, name, name_len, vtype, implied, 0, 0);
                 }
                 while (*walk && *walk != ',' && *walk != '\n') walk++;
                 if (*walk == ',') walk++;
@@ -4504,7 +4587,8 @@ static void source_compile_dim(BCSourceFrontend * fe, BCCompiler * cs, const cha
             *pp = p;
             return;
         }
-        uint8_t vtype = suffix_type ? suffix_type : (forced_type ? forced_type : T_NBR);
+        uint8_t vtype = suffix_type ? suffix_type : (forced_type ? forced_type : bc_default_type(cs));
+        int implied = forced_type != 0;
         source_skip_space(&p);
 
         if (*p == '(') {
@@ -4526,9 +4610,9 @@ static void source_compile_dim(BCSourceFrontend * fe, BCCompiler * cs, const cha
             p++;
             uint8_t as_type = source_parse_as_type_clause(&p);
             if (as_type && !suffix_type) vtype = as_type;
+            if (as_type) implied = 1;
 
-            uint16_t slot = source_resolve_global(cs, name, name_len, vtype, 1);
-            if (slot != 0xFFFF) cs->slots[slot].is_array = 1;
+            uint16_t slot = source_declare_global(cs, name, name_len, vtype, implied, 1, 0);
             uint8_t dim_op = (vtype == T_INT) ? OP_DIM_ARR_I : (vtype == T_STR) ? OP_DIM_ARR_S
                                                                                 : OP_DIM_ARR_F;
             bc_emit_byte(cs, dim_op);
@@ -4543,7 +4627,8 @@ static void source_compile_dim(BCSourceFrontend * fe, BCCompiler * cs, const cha
         } else {
             uint8_t as_type = source_parse_as_type_clause(&p);
             if (as_type && !suffix_type) vtype = as_type;
-            uint16_t slot = source_resolve_global(cs, name, name_len, vtype, 1);
+            if (as_type) implied = 1;
+            uint16_t slot = source_declare_global(cs, name, name_len, vtype, implied, 0, 0);
 
             source_skip_space(&p);
             if (*p == '=') {
@@ -4668,7 +4753,7 @@ static void source_compile_read(BCSourceFrontend * fe, BCCompiler * cs, const ch
             int ndim = source_parse_array_indices(fe, cs, &p);
             int is_local = 0;
             uint16_t slot = source_resolve_var(cs, name, name_len, vtype, 1, &is_local);
-            if (!is_local && slot != 0xFFFF) cs->slots[slot].is_array = 1;
+            if (!is_local && slot != 0xFFFF) bc_slot_make_array(cs, slot);
             bc_emit_byte(cs, (vtype == T_INT) ? OP_READ_I : (vtype == T_STR) ? OP_READ_S
                                                                              : OP_READ_F);
             source_emit_store_array(cs, slot, vtype, is_local, ndim);
@@ -4895,9 +4980,15 @@ static int source_parse_params(BCCompiler * cs, const char ** pp, int sf_idx) {
 
         uint8_t as_type = source_parse_as_type_clause(&p);
         if (as_type != 0) ptype = as_type;
-        if (ptype == 0) ptype = T_NBR;
+        if (ptype == 0) ptype = cs->prog_default_type;
+        if (ptype == 0) {
+            bc_set_error(cs, "Variable type not specified");
+            *pp = p;
+            return nparams;
+        }
 
-        bc_add_local(cs, name, name_len, ptype, is_array);
+        int loc = bc_add_local(cs, name, name_len, ptype, is_array);
+        if (loc >= 0 && as_type != 0) cs->locals[loc].implied = 1;
         if (nparams < BC_MAX_PARAMS) {
             cs->subfuns[sf_idx].param_types[nparams] = ptype;
             cs->subfuns[sf_idx].param_is_array[nparams] = (uint8_t)is_array;
@@ -5064,10 +5155,10 @@ static int source_arg_is_struct_member(BCCompiler * cs, const char * p) {
     if (baselen <= 0) return 0;
 
     int is_struct = 0;
-    uint16_t slot = bc_find_slot(cs, name, baselen);
+    uint16_t slot = bc_find_slot_any_type(cs, name, baselen);
     if (slot != 0xFFFF && cs->slots[slot].type == T_STRUCT) is_struct = 1;
     if (!is_struct && cs->current_subfun >= 0) {
-        int loc = bc_find_local(cs, name, baselen);
+        int loc = bc_find_local_any_type(cs, name, baselen);
         if (loc >= 0 && cs->locals[loc].type == T_STRUCT) is_struct = 1;
     }
     if (!is_struct) return 0;
@@ -5240,13 +5331,20 @@ static void source_compile_local(BCSourceFrontend * fe, BCCompiler * cs, const c
         uint8_t as_type = source_parse_as_type_clause(&p);
         if (!has_length) has_length = source_compile_local_length(fe, cs, &p);
         if (as_type != 0) vtype = as_type;
-        if (vtype == 0) vtype = forced_type ? forced_type : T_NBR;
+        int implied = as_type != 0 || forced_type != 0;
+        if (vtype == 0) vtype = forced_type ? forced_type : bc_default_type(cs);
+        if (vtype == 0) {
+            bc_set_error(cs, "Variable type not specified"); // (OPTION DEFAULT NONE)
+            *pp = p;
+            return;
+        }
         if (has_length && vtype != T_STR) {
             bc_set_error(cs, "Unexpected text: LENGTH");
             *pp = p;
             return;
         }
         int local_idx = bc_add_local(cs, name, name_len, vtype, is_array);
+        if (local_idx >= 0) cs->locals[local_idx].implied = (uint8_t)implied;
         if (has_length && local_idx >= 0) {
             bc_emit_byte(cs, OP_LOCAL_LENGTH);
             bc_emit_u16(cs, (uint16_t)local_idx);
@@ -5405,7 +5503,13 @@ static void source_compile_static(BCSourceFrontend * fe, BCCompiler * cs, const 
         uint8_t as_type = source_parse_as_type_clause(&p);
         if (!has_length) has_length = source_compile_local_length(fe, cs, &p);
         if (as_type != 0) vtype = as_type;
-        if (vtype == 0) vtype = forced_type ? forced_type : T_NBR;
+        int implied = as_type != 0 || forced_type != 0;
+        if (vtype == 0) vtype = forced_type ? forced_type : bc_default_type(cs);
+        if (vtype == 0) {
+            bc_set_error(cs, "Variable type not specified"); // (OPTION DEFAULT NONE)
+            *pp = p;
+            return;
+        }
         if (has_length && vtype != T_STR) {
             bc_set_error(cs, "Unexpected text: LENGTH");
             *pp = p;
@@ -5419,7 +5523,8 @@ static void source_compile_static(BCSourceFrontend * fe, BCCompiler * cs, const 
             *pp = p;
             return;
         }
-        if (is_array) cs->slots[gslot].is_array = 1;
+        if (is_array) bc_slot_make_array(cs, gslot);
+        cs->slots[gslot].implied = (uint8_t)implied;
         if (has_length) {
             bc_emit_byte(cs, OP_GLOBAL_LENGTH);
             bc_emit_u16(cs, gslot);
@@ -5436,6 +5541,7 @@ static void source_compile_static(BCSourceFrontend * fe, BCCompiler * cs, const 
         if (loc >= 0) {
             cs->locals[loc].is_static = 1;
             cs->locals[loc].static_slot = gslot;
+            cs->locals[loc].implied = (uint8_t)implied;
         }
 
         source_skip_space(&p);
@@ -5581,7 +5687,7 @@ static void source_compile_function(BCSourceFrontend * fe, BCCompiler * cs, cons
     }
     int has_suffix = (ret_type != 0);
     int sf_name_len = has_suffix ? name_len - 1 : name_len;
-    if (ret_type == 0) ret_type = T_NBR;
+    if (ret_type == 0) ret_type = cs->prog_default_type ? cs->prog_default_type : T_NBR;
 
     /* Peek at the param list + `AS <type>` clause WITHOUT committing.  If
      * either the return type or any parameter is `AS <struct>`, skip body
@@ -5637,6 +5743,9 @@ static void source_compile_function(BCSourceFrontend * fe, BCCompiler * cs, cons
         ret_type = as_type;
         cs->subfuns[sf_idx].return_type = ret_type;
         cs->locals[0].type = ret_type;
+        cs->locals[0].implied = 1;
+    } else if (!has_suffix && cs->prog_default_type == 0) {
+        bc_set_error(cs, "Variable type not specified"); // (OPTION DEFAULT NONE)
     }
 
     bc_emit_byte(cs, OP_ENTER_FRAME);
@@ -9092,6 +9201,10 @@ static int source_try_register_label(BCCompiler * cs, const char ** pp) {
 static void source_compile_statement(BCSourceFrontend * fe, BCCompiler * cs, const char * stmt) {
     const char * p = stmt;
     source_skip_space(&p);
+    {
+        const char * q = p;
+        if (source_keyword(&q, "ERASE")) source_note_erase(cs, q);
+    }
 
     /* Phase 7 early-bridge: if the statement touches a user sub/fun with a
      * struct parameter or struct return, bridge the whole line.  Native
@@ -9211,6 +9324,10 @@ static void source_compile_statement(BCSourceFrontend * fe, BCCompiler * cs, con
         const char * op = p;
         source_skip_space(&op);
         if (source_keyword(&op, "ESCAPE")) fe->escape_active = 1;
+        if (source_keyword(&op, "DEFAULT")) {
+            int t = source_option_default_word(op);
+            if (t >= 0 && cs->current_subfun < 0) cs->default_type = (uint8_t)t;
+        }
         size_t len = source_stmt_len_before_comment(stmt);
         if (len >= STRINGSIZE) len = STRINGSIZE - 1;
         char tmp[STRINGSIZE];
@@ -10127,7 +10244,7 @@ static int source_predeclare_params(BCCompiler * cs, const char * p, int sf_idx)
 
         uint8_t as_type = source_parse_as_type_clause(&p);
         if (as_type != 0) ptype = as_type;
-        if (ptype == 0) ptype = T_NBR;
+        if (ptype == 0) ptype = cs->prog_default_type ? cs->prog_default_type : T_NBR; // (NONE: the SUB's compile says so)
 
         if (nparams < BC_MAX_PARAMS) {
             cs->subfuns[sf_idx].param_types[nparams] = ptype;
@@ -10199,7 +10316,7 @@ static void source_predeclare_line(BCCompiler * cs, const char * line, int line_
 
         int has_suffix = (ret_type != 0);
         int sf_name_len = has_suffix ? name_len - 1 : name_len;
-        if (ret_type == 0) ret_type = T_NBR;
+        if (ret_type == 0) ret_type = cs->prog_default_type ? cs->prog_default_type : T_NBR;
 
         /* Phase 6/7: functions whose params or return type involve a struct
          * are interpreter-owned, but still register with .bridged = 1 so
@@ -10214,6 +10331,7 @@ static void source_predeclare_line(BCCompiler * cs, const char * line, int line_
 
         int sf = source_get_or_create_subfun(cs, name_start, sf_name_len, ret_type);
         if (sf >= 0) {
+            cs->subfuns[sf].suffix = has_suffix ? ret_type : 0;
             if (has_struct_param || ret_type == T_STRUCT)
                 cs->subfuns[sf].bridged = 1;
             else
@@ -10413,6 +10531,192 @@ static int source_local_line_has_struct_as(const char * line) {
     return 0;
 }
 
+/* Where the statement at p ends: at a ':' or a comment outside quotes and
+ * brackets, or at the end of the line. */
+static const char * source_decl_statement_end(const char * p) {
+    int depth = 0, in_str = 0;
+    for (; *p; p++) {
+        if (*p == '"')
+            in_str = !in_str;
+        else if (in_str)
+            continue;
+        else if (*p == '(')
+            depth++;
+        else if (*p == ')' && depth > 0)
+            depth--;
+        else if (depth == 0 && (*p == ':' || *p == '\''))
+            break;
+    }
+    return p;
+}
+
+/* p past the brackets, the string or the character it is at */
+static const char * source_decl_skip_item(const char * p) {
+    if (*p == '"') {
+        p++;
+        while (*p && *p != '"') p++;
+        return *p ? p + 1 : p;
+    }
+    if (*p == '(') {
+        int depth = 0;
+        do {
+            if (*p == '"')
+                p = source_decl_skip_item(p) - 1;
+            else if (*p == '(')
+                depth++;
+            else if (*p == ')')
+                depth--;
+            p++;
+        } while (*p && depth > 0);
+        return p;
+    }
+    return p + 1;
+}
+
+/* The names one DIM statement (after DIM, up to end) declares, of type
+ * dflt when nothing gives them one */
+static void source_declare_dim_list(BCCompiler * cs, const char * p, const char * end, uint8_t dflt) {
+    uint8_t forced = 0;
+    source_skip_space(&p);
+    if (source_keyword(&p, "INTEGER"))
+        forced = T_INT;
+    else if (source_keyword(&p, "FLOAT"))
+        forced = T_NBR;
+    else if (source_keyword(&p, "STRING"))
+        forced = T_STR;
+    while (p < end && !cs->has_error) {
+        char name[MAXVARLEN + 1];
+        int name_len = 0;
+        uint8_t suffix = 0;
+        source_skip_space(&p);
+        if (!source_parse_varname(&p, name, &name_len, &suffix)) return;
+        source_skip_space(&p);
+        int is_array = 0, ndims = 0;
+        if (*p == '(') {
+            const char * q = p + 1;
+            source_skip_space(&q);
+            if (*q == ')') return; // (an empty array is a parameter's: DIM says so when it runs)
+            is_array = 1;
+            ndims = 1;
+            int depth = 0;
+            const char * e = source_decl_skip_item(p);
+            for (q = p + 1; q < e - 1; q++) {
+                if (*q == '"')
+                    q = source_decl_skip_item(q) - 1;
+                else if (*q == '(')
+                    depth++;
+                else if (*q == ')')
+                    depth--;
+                else if (*q == ',' && depth == 0)
+                    ndims++;
+            }
+            p = e;
+        }
+        /* the AS clause, before or after a LENGTH */
+        uint8_t as_type = 0;
+        int sidx = -1;
+        while (p < end && *p != ',' && *p != '=') {
+            source_skip_space(&p);
+            const char * q = p;
+            if (source_keyword(&q, "AS")) {
+                as_type = source_parse_as_type_clause_ex(&p, &sidx);
+                if (!as_type) p = q;
+                continue;
+            }
+            p = source_decl_skip_item(p);
+        }
+        uint8_t type = suffix ? suffix : as_type ? as_type
+                                     : forced    ? forced
+                                                 : dflt;
+        uint16_t slot = source_declare_global(cs, name, name_len, type, as_type != 0 || forced != 0, is_array, 1);
+        if (slot != 0xFFFF && type == T_STRUCT) {
+            cs->slots[slot].struct_idx = (int16_t)sidx;
+            cs->slots[slot].ndims = (uint8_t)ndims;
+        }
+        /* past any initial value, to the next name */
+        while (p < end && *p != ',') p = source_decl_skip_item(p);
+        if (p < end) p++;
+    }
+}
+
+/* Before the program compiles, in one pass over it:
+ *  - The main program's DIMs declare their globals. A SUB or FUNCTION
+ *    earlier in the source runs after them, and compiles its uses of them
+ *    with the type they declare.
+ *  - The program's OPTION DEFAULT is found. SUBs and FUNCTIONs run after it:
+ *    their parameters, return types and the variables they make take its
+ *    type. One that sets another type, or is in a SUB or FUNCTION, cannot
+ *    be compiled. */
+static void source_declare_pass(BCCompiler * cs, const char * source) {
+    int physical_line = 1;
+    int line_no = 1;
+    unsigned char continuation = 0;
+    const char * src = source;
+    char line[STRINGSIZE + 1];
+    int in_asm = 0, in_type = 0, in_sub = 0, seen_default = 0;
+    uint8_t dflt = T_NBR;
+
+    while (!cs->has_error &&
+           source_read_logical_line(&src, line, sizeof(line), &physical_line, &line_no, &continuation, NULL)) {
+        cs->current_line = (uint16_t)line_no;
+        const char * p = line;
+        source_skip_space(&p);
+        if (isdigit((unsigned char)*p)) {
+            while (isdigit((unsigned char)*p)) p++;
+            source_skip_space(&p);
+        }
+        if (in_asm) {
+            if (strncasecmp(p, "'!ENDASM", 8) == 0) in_asm = 0;
+            continue;
+        }
+        if (strncasecmp(p, "'!ASM", 5) == 0 && !isnamechar((unsigned char)p[5])) {
+            in_asm = 1;
+            continue;
+        }
+        while (*p && !cs->has_error) {
+            source_skip_space(&p);
+            if (source_line_empty_or_comment(p)) break;
+            const char * end = source_decl_statement_end(p);
+            const char * q = p;
+            if (in_type) {
+                if (source_keyword(&q, "END")) {
+                    source_skip_space(&q);
+                    if (source_keyword(&q, "TYPE")) in_type = 0;
+                }
+            } else if (source_keyword(&q, "TYPE") || source_keyword(&q, "SUB") || source_keyword(&q, "FUNCTION")) {
+                source_skip_space(&q);
+                if (isnamestart((unsigned char)*q)) {
+                    if (toupper((unsigned char)*p) == 'T')
+                        in_type = 1;
+                    else
+                        in_sub = 1;
+                }
+            } else if (source_keyword(&q, "END")) {
+                source_skip_space(&q);
+                if (source_keyword(&q, "SUB") || source_keyword(&q, "FUNCTION")) in_sub = 0;
+            } else if (source_keyword(&q, "OPTION")) {
+                source_skip_space(&q);
+                int t = source_keyword(&q, "DEFAULT") ? source_option_default_word(q) : -1;
+                if (t >= 0) {
+                    if (in_sub || (seen_default && t != cs->prog_default_type)) {
+                        bc_set_error(cs, "OPTION DEFAULT changes the default type");
+                        break;
+                    }
+                    seen_default = 1;
+                    cs->prog_default_type = (uint8_t)t;
+                    dflt = (uint8_t)t;
+                }
+            } else if (!in_sub && source_keyword(&q, "DIM")) {
+                source_declare_dim_list(cs, q, end, dflt);
+            }
+            p = end;
+            if (*p != ':') break;
+            p++;
+        }
+    }
+    if (!cs->has_error) cs->current_line = 0;
+}
+
 static void source_predeclare_subfuns(BCCompiler * cs, const char * source) {
     int physical_line = 1;
     int line_no = 1;
@@ -10566,6 +10870,7 @@ static int bc_compile_source_body(BCCompiler * cs, const char * source, const ch
      * `SUB foo(p As Point)` as interpreter-owned before the main compile
      * pass reaches either the TYPE block or the SUB body. */
     source_prescan_types(cs, source);
+    source_declare_pass(cs, source);
     source_predeclare_subfuns(cs, source);
     cs->stmt_markers = (uint8_t)source_program_needs_line_markers(source);
     fe.uses_struct_extract_insert = source_program_uses_struct_extract_insert(source);

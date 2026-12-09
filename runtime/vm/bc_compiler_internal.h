@@ -49,6 +49,12 @@ static inline void bc_set_error(BCCompiler * cs, const char * fmt, ...) {
     va_end(ap);
 }
 
+/* Names: without their type suffix, and the default type (bc_compiler_core.c) */
+int bc_name_base(const char * name, int name_len, uint8_t * suffix);
+uint8_t bc_default_type(const BCCompiler * cs);
+void bc_slot_scalar_use(BCCompiler * cs, uint16_t slot);
+void bc_slot_make_array(BCCompiler * cs, uint16_t slot);
+
 /* Emit a LOAD for a variable (handles local vs global, scalar vs array) */
 void bc_emit_load_var(BCCompiler * cs, uint16_t slot, uint8_t type, int is_local);
 void bc_emit_store_var(BCCompiler * cs, uint16_t slot, uint8_t type, int is_local);
@@ -64,6 +70,7 @@ void bc_nest_pop(BCCompiler * cs);
 
 /* Find a local variable in the current SUB/FUNCTION scope, returns offset or -1 */
 int bc_find_local(BCCompiler * cs, const char * name, int name_len);
+int bc_find_local_any_type(BCCompiler * cs, const char * name, int name_len); /* (whatever its type) */
 int bc_add_local(BCCompiler * cs, const char * name, int name_len, uint8_t type, int is_array);
 
 /* Add a fixup for a forward reference */

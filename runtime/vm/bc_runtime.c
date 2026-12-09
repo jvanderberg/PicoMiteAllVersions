@@ -289,9 +289,17 @@ static unsigned char * bc_next_program_line(unsigned char * p) {
     return NULL;
 }
 
+/* The line of the program in ProgMemory a compile error is on, for FRUN's
+ * error, once */
+static unsigned int g_compile_error_line;
+
 unsigned char * bc_vm_error_line_ptr(void) {
-    if (!g_program_vm || g_program_vm->current_line == 0) return NULL;
-    unsigned int want = g_program_vm->current_line, line = 0;
+    unsigned int want = g_compile_error_line, line = 0;
+    g_compile_error_line = 0;
+    if (want == 0) {
+        if (!g_program_vm || g_program_vm->current_line == 0) return NULL;
+        want = g_program_vm->current_line;
+    }
     for (unsigned char * p = bc_next_program_line(ProgMemory); p; p = bc_next_program_line(p + 1))
         if (++line == want) return p;
     return NULL;
@@ -428,9 +436,12 @@ static int bc_run_core(const char * source, const char * source_name, int flags,
         if (fail) {
             g_compile_line = cs->error_line;
             snprintf(msg, sizeof(msg), "%s", cs->error_msg);
+        } else if (from_program) {
+            /* reported as the interpreter reports an error, on its line */
+            g_compile_error_line = cs->error_line;
+            snprintf(msg, sizeof(msg), "%s", cs->error_msg);
         } else
-            snprintf(msg, sizeof(msg), "VM source compile error at line %d: %.100s",
-                     cs->error_line, cs->error_msg);
+            snprintf(msg, sizeof(msg), "Line %d: %.100s", cs->error_line, cs->error_msg);
         bc_compiler_free(cs);
         if (bc_compile_owns(source)) {
             bc_compile_release_all();

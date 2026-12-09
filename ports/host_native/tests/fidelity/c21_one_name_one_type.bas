@@ -1,5 +1,5 @@
 ' GAP: C21 the VM lets one name hold variables of different types
-' STATUS: open
+' STATUS: fixed
 ' FIX: compiler-update-plan.md Phase 6
 ' EXPECT_BOTH_ERROR: Different type already declared
 ' The interpreter keeps one variable per name: X and X% are the same name,

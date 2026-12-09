@@ -43,7 +43,7 @@ probe() {
     printf 'End\n%s\nL1:\n' "$1" > "$WORK/p.bas"
     local out
     out=$("$BIN" "$WORK/p.bas" --vm-disasm --timeout-ms 2000 2>&1 | grep -v VMRUN | tr -d '\r' || true)
-    if grep -q "VM source compile error" <<< "$out"; then
+    if grep -Eq "Error : Line [0-9]+:" <<< "$out"; then
         if grep -q "Unsupported VM command" <<< "$out"; then echo unsupported; else echo native; fi
     elif awk '/LINE +2$/ { f = 1; next } f { print; exit }' <<< "$out" | grep -q "(0x80)"; then
         echo bridged

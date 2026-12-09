@@ -1,5 +1,5 @@
 ' GAP: C21 the VM lets a variable take the name of a SUB or FUNCTION
-' STATUS: open
+' STATUS: fixed
 ' FIX: compiler-update-plan.md Phase 6
 ' EXPECT_BOTH_ERROR: A sub/fun has the same name
 ' A SUB, a FUNCTION and a variable share one set of names, without their

@@ -598,6 +598,9 @@ typedef struct {
     double const_fval;  /* float value if is_const && type==T_NBR */
     int16_t struct_idx; /* g_structtbl index if type == T_STRUCT, else -1 */
     uint32_t sub_use;   /* 1 + the code offset of its latest use in a SUB or FUNCTION, 0 for none */
+    uint8_t implied;    /* its type came from AS, DIM INTEGER/FLOAT/STRING or CONST: the bare name finds it */
+    uint8_t dimmed;     /* 1: declared by a DIM the program compiled; 2: by one the declaration pass found */
+    uint8_t scalar_use; /* used as a scalar, so it cannot become an array */
 } BCSlot;
 
 /*
@@ -612,6 +615,7 @@ typedef struct {
     uint8_t param_is_byval[BC_MAX_PARAMS]; /* 1 if param is BYVAL (force pass by value) */
     uint8_t return_type;                   /* 0 for SUB, T_INT/T_NBR/T_STR for FUNCTION */
     uint8_t bridged;                       /* 1 = owned by interpreter, call via OP_BRIDGE_CMD */
+    uint8_t suffix;                        /* the type of the suffix its definition's name has, 0 for none */
     uint16_t nlocals;                      /* total local slots (params + LOCAL vars) */
     uint16_t line;                         /* the SUB/FUNCTION line, for errors */
 } BCSubFun;
@@ -761,6 +765,7 @@ typedef struct {
     uint8_t is_array : 1;
     uint8_t is_static : 1; /* 1 if this name aliases a persistent global slot */
     uint16_t static_slot;  /* the global slot to use when is_static */
+    uint8_t implied;       /* its type came from AS (or INTEGER/FLOAT/STRING after LOCAL): the bare name finds it */
 } BCLocalVar;
 
 /*
@@ -826,6 +831,11 @@ typedef struct {
     /* Current context */
     int current_subfun; /* -1 if not in SUB/FUNCTION */
     uint16_t current_line;
+    /* The type a name without a suffix gets (OPTION DEFAULT): in the main
+     * program from where its OPTION DEFAULT is, and in a SUB or FUNCTION,
+     * which runs after it, the program's (T_NOTYPE for NONE). */
+    uint8_t default_type;
+    uint8_t prog_default_type;
 
     /* Local variable tracking (allocated: BC_MAX_LOCALS entries) */
     BCLocalVar * locals;
@@ -1133,6 +1143,7 @@ unsigned char * bc_bridge_get_prog_buf(void);
 
 /* Helpers */
 uint16_t bc_find_slot(BCCompiler * cs, const char * name, int name_len);
+uint16_t bc_find_slot_any_type(BCCompiler * cs, const char * name, int name_len);
 int bc_static_slot_name(const char * sub, const char * var, char * out);
 uint16_t bc_add_slot(BCCompiler * cs, const char * name, int name_len, uint8_t type, int is_array);
 int bc_find_subfun(BCCompiler * cs, const char * name, int name_len);

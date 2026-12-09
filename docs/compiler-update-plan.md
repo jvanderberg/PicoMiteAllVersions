@@ -330,7 +330,13 @@ Remove sync for globals so falling back costs little (C13). The prerequisite is 
 
 - [ ] **Globals live in the interpreter's records.** At compile/start time each VM global slot is bound to `&VREC(vi)->val` (`BCValue` and the record's value field are both 8-byte unions). Global numbers, strings, arrays and structs need no copying across a bridge. Handle strings with LENGTH, short strings stored in `dims`, type rules and OPTION EXPLICIT. Fast-loop register write-back (`bc_vm.c:4872ff, 5280`) still applies.
 - [ ] **Locals stay in VM slots** for speed (Fibonacci gains ~25×). A bridged statement syncs **only the locals it references**: the compiler records that set per bridge site, replacing the all-slot walk.
-- [ ] **One name, one type (C21):** VM globals and locals are keyed by the name without its suffix, as the interpreter's records are, and a second type under one name is "Different type already declared".
+- [x] **One name, one type (C21):** the compiler knows a variable by its name without its suffix, as the interpreter's records are, and follows findvar's rules (`bc_find_slot`, `bc_find_local`):
+  - A suffix must be the variable's type, and a bare name finds a variable of the default type or one declared with a type (`AS`, `DIM INTEGER`, `CONST`); otherwise "Different type already declared".
+  - A name is a scalar or an array, not both ("Array dimensions"). A DIM of a declared name is "already declared" until an ERASE, and a LOCAL that repeats a parameter or LOCAL is "Local variable already declared". A variable cannot take a SUB's or FUNCTION's name, and a FUNCTION is called with its definition's suffix ("Inconsistent type suffix").
+  - `OPTION DEFAULT` gives a bare name its type: in the main program from its OPTION DEFAULT on, and in SUBs and FUNCTIONs (parameters, return values, the variables they make) the program's. One that sets a second type, or is inside a SUB, does not compile; under `NONE` a variable without a type does not compile ("Variable type not specified").
+  - A declaration pass declares the main program's DIMs before the compile, so a SUB earlier in the source, which runs after them, compiles its uses with the declared type (`Dim x As Integer` after a SUB that prints x printed 2.6 for 3).
+  - A compile error under FRUN of the program in memory is reported as the interpreter reports one, on its line; FRUN of a file says `Line N: message` (the old prefix cut messages short at MM.ErrMsg$'s 63 characters).
+  - Tests `t346`, `t347`; `c21_one_name_one_type` and `c21_var_named_like_sub` are fixed.
 - [ ] **Point the bridge at `ProgMemory`** (or the RUN image) instead of keeping a second tokenised copy (C13, `bc_bridge.c:897`). This saves program-size RAM on the RP2040.
 - [ ] Re-measure the benchmarks; bridging cost per statement recorded.
 
