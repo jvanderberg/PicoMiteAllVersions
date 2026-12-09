@@ -165,11 +165,11 @@ static void source_statement_end(BCCompiler * cs, const char * p) {
 
 static void source_insert_byte(BCCompiler * cs, uint32_t pos, uint8_t b) {
     if (cs->code_len >= BC_MAX_CODE) {
-        bc_set_error(cs, "Bytecode overflow (%d bytes)", BC_MAX_CODE);
+        bc_set_limit_error(cs, "Bytecode overflow (%d bytes)", BC_MAX_CODE);
         return;
     }
     if (pos > cs->code_len) {
-        bc_set_error(cs, "Internal source compiler error");
+        bc_set_limit_error(cs, "Internal source compiler error");
         return;
     }
     memmove(&cs->code[pos + 1], &cs->code[pos], cs->code_len - pos);
@@ -180,7 +180,7 @@ static void source_insert_byte(BCCompiler * cs, uint32_t pos, uint8_t b) {
 static void source_delete_bytes(BCCompiler * cs, uint32_t pos, uint32_t count) {
     if (count == 0) return;
     if (pos + count > cs->code_len) {
-        bc_set_error(cs, "Internal source compiler error");
+        bc_set_limit_error(cs, "Internal source compiler error");
         return;
     }
     memmove(&cs->code[pos], &cs->code[pos + count], cs->code_len - (pos + count));
@@ -447,7 +447,7 @@ static int source_get_or_create_subfun(BCCompiler * cs, const char * name,
         return idx;
     }
     if (cs->subfun_count >= BC_MAX_SUBFUNS) {
-        bc_set_error(cs, "Too many SUB/FUNCTION definitions");
+        bc_set_limit_error(cs, "Too many SUB/FUNCTION definitions");
         return -1;
     }
     idx = cs->subfun_count++;
@@ -4245,11 +4245,32 @@ static int source_peek_dim_struct_type(const char * p) {
     return -1;
 }
 
-// Tokenize a DIM/other statement through MMBasic's tokeniser and emit a
-// BRIDGE_CMD with the resulting bytes.  Used to route DIM-of-struct through
-// the interpreter's cmd_dim so struct memory is allocated in the interpreter's variables (and
-// the post-bridge sync picks it up for subsequent VM field accesses).
-static void source_emit_bridge_for_stmt(BCCompiler * cs, const char * stmt) {
+/* Tokenise inpbuf into tknbuf as the interpreter does. An error the
+ * tokeniser raises is caught, and its message left in msg. */
+static int source_tokenise_quietly(char * msg, size_t msg_len) {
+    jmp_buf saved_err_next;
+    char saved_errmsg[MAXERRMSG];
+    const int saved_skip = OptionErrorSkip, saved_errno = MMerrno;
+    volatile int ok = 0;
+    memcpy(saved_err_next, ErrNext, sizeof(jmp_buf));
+    memcpy(saved_errmsg, MMErrMsg, MAXERRMSG);
+    OptionErrorSkip = 1; /* error() goes back to ErrNext without a word */
+    if (setjmp(ErrNext) == 0) {
+        tokenise(1);
+        ok = 1;
+    } else {
+        snprintf(msg, msg_len, "%s", MMErrMsg);
+    }
+    OptionErrorSkip = saved_skip;
+    MMerrno = saved_errno;
+    memcpy(MMErrMsg, saved_errmsg, MAXERRMSG);
+    memcpy(ErrNext, saved_err_next, sizeof(jmp_buf));
+    return ok;
+}
+
+/* Emit a BRIDGE_CMD that runs stmt in the interpreter. Returns 0, with the
+ * reason in msg, when the interpreter's tokeniser does not take it. */
+static int source_try_bridge_stmt(BCCompiler * cs, const char * stmt, char * msg, size_t msg_len) {
     unsigned char saved_inpbuf[STRINGSIZE];
     unsigned char saved_tknbuf[STRINGSIZE];
     memcpy(saved_inpbuf, inpbuf, STRINGSIZE);
@@ -4260,29 +4281,39 @@ static void source_emit_bridge_for_stmt(BCCompiler * cs, const char * stmt) {
     memcpy(inpbuf, stmt, slen);
     inpbuf[slen] = 0;
 
-    tokenise(1);
-
-    unsigned char * tp = tknbuf;
-    while (*tp) {
-        if (*tp == T_LINENBR) {
-            tp += 3;
-            continue;
+    int ok = source_tokenise_quietly(msg, msg_len);
+    if (ok) {
+        unsigned char * tp = tknbuf;
+        while (*tp) {
+            if (*tp == T_LINENBR) {
+                tp += 3;
+                continue;
+            }
+            tp++;
         }
-        tp++;
-    }
-    uint16_t tok_len = (uint16_t)(tp - tknbuf);
-
-    if (tok_len < 2) {
-        bc_set_error(cs, "Unable to tokenise DIM statement");
-    } else {
-        bc_note_bridge_site(cs);
-        bc_emit_byte(cs, OP_BRIDGE_CMD);
-        bc_emit_u16(cs, tok_len);
-        for (uint16_t i = 0; i < tok_len; i++) bc_emit_byte(cs, tknbuf[i]);
+        uint16_t tok_len = (uint16_t)(tp - tknbuf);
+        if (tok_len < 2) {
+            snprintf(msg, msg_len, "Unable to tokenise statement");
+            ok = 0;
+        } else {
+            bc_note_bridge_site(cs);
+            bc_emit_byte(cs, OP_BRIDGE_CMD);
+            bc_emit_u16(cs, tok_len);
+            for (uint16_t i = 0; i < tok_len; i++) bc_emit_byte(cs, tknbuf[i]);
+        }
     }
 
     memcpy(inpbuf, saved_inpbuf, STRINGSIZE);
     memcpy(tknbuf, saved_tknbuf, STRINGSIZE);
+    return ok;
+}
+
+// Tokenize a statement through MMBasic's tokeniser and emit a BRIDGE_CMD
+// with the resulting bytes, for a statement the interpreter runs (DIM of a
+// struct, OPTION, …).
+static void source_emit_bridge_for_stmt(BCCompiler * cs, const char * stmt) {
+    char msg[MAXERRMSG];
+    if (!source_try_bridge_stmt(cs, stmt, msg, sizeof(msg))) bc_set_error(cs, "%s", msg);
 }
 
 static int source_stmt_contains_ctrlval_call(const char * stmt) {
@@ -4668,7 +4699,7 @@ static void source_compile_data(BCSourceFrontend * fe, BCCompiler * cs, const ch
         source_skip_space(&p);
         if (*p == '\0' || *p == '\'') break;
         if (cs->data_count >= BC_MAX_DATA_ITEMS) {
-            bc_set_error(cs, "Too many DATA items");
+            bc_set_limit_error(cs, "Too many DATA items");
             break;
         }
 
@@ -4835,7 +4866,7 @@ static void source_compile_inc(BCSourceFrontend * fe, BCCompiler * cs, const cha
             return;
         }
         if (ndim_store != ndim_load) {
-            bc_set_error(cs, "Internal: INC array index mismatch");
+            bc_set_limit_error(cs, "Internal: INC array index mismatch");
             *pp = p;
             return;
         }
@@ -6059,7 +6090,7 @@ static int source_convert_fast_loop(BCCompiler * cs, uint32_t loop_start,
 #if defined(BC_FAST_OOM_SOFT) && BC_FAST_OOM_SOFT
         return 1;
 #else
-        bc_set_error(cs, "'!FAST: out of memory");
+        bc_set_limit_error(cs, "'!FAST: out of memory");
         return 0;
 #endif
     }
@@ -6687,7 +6718,10 @@ static int source_convert_fast_loop(BCCompiler * cs, uint32_t loop_start,
 
         /* --- Unsupported — fail conversion --- */
         default:
-            bc_set_error(cs, "'!FAST: unsupported opcode 0x%02X at line %d", op, fc.last_line);
+            if (op >= OP_BRIDGE_CMD && op <= OP_BRIDGE_FUN_S)
+                bc_set_error(cs, "'!FAST: line %d is run by the interpreter", fc.last_line);
+            else
+                bc_set_error(cs, "'!FAST: unsupported opcode 0x%02X at line %d", op, fc.last_line);
             FC_FAIL;
         }
     }
@@ -6724,7 +6758,7 @@ static int source_convert_fast_loop(BCCompiler * cs, uint32_t loop_start,
     fc_emit(&fc, ROP_EXIT);
 
     if (fc.max_regs > MAX_FAST_REGS) {
-        bc_set_error(cs, "'!FAST: too many registers needed (%d > %d)", fc.max_regs, MAX_FAST_REGS);
+        bc_set_limit_error(cs, "'!FAST: too many registers needed (%d > %d)", fc.max_regs, MAX_FAST_REGS);
         FC_FAIL;
     }
 
@@ -6968,7 +7002,7 @@ static void source_assemble_block(BCSourceFrontend * fe, BCCompiler * cs) {
     /* Heap-allocate: AsmCtx is large */
     AsmCtx * ctx = (AsmCtx *)BC_COMPILER_ALLOC(sizeof(AsmCtx));
     if (!ctx) {
-        bc_set_error(cs, "'!ASM: out of memory");
+        bc_set_limit_error(cs, "'!ASM: out of memory");
         return;
     }
     memset(ctx, 0, sizeof(*ctx));
@@ -7141,7 +7175,7 @@ static void source_assemble_block(BCSourceFrontend * fe, BCCompiler * cs) {
             /* Add to array map */
             if (ctx->narrays >= 16) {
                 cs->current_line = fe->asm_line_nos[ln];
-                bc_set_error(cs, "'!ASM: too many arrays (max 16)");
+                bc_set_limit_error(cs, "'!ASM: too many arrays (max 16)");
                 goto asm_cleanup;
             }
             ctx->arrays[ctx->narrays].is_local = (uint8_t)is_local;
@@ -7192,7 +7226,7 @@ static void source_assemble_block(BCSourceFrontend * fe, BCCompiler * cs) {
                 int idx = asm_find_label(ctx, lname);
                 if (idx < 0) {
                     cs->current_line = fe->asm_line_nos[ln];
-                    bc_set_error(cs, "'!ASM: too many labels");
+                    bc_set_limit_error(cs, "'!ASM: too many labels");
                     goto asm_cleanup;
                 }
                 if (ctx->labels[idx].defined) {
@@ -7298,7 +7332,7 @@ static void source_assemble_block(BCSourceFrontend * fe, BCCompiler * cs) {
                 label_indices[i] = asm_find_label(ctx, operands[i]);
                 if (label_indices[i] < 0) {
                     cs->current_line = fe->asm_line_nos[ln];
-                    bc_set_error(cs, "'!ASM: too many labels");
+                    bc_set_limit_error(cs, "'!ASM: too many labels");
                     goto asm_cleanup;
                 }
             } else if (op_is_label[i] == -1) {
@@ -7655,7 +7689,7 @@ static void source_assemble_block(BCSourceFrontend * fe, BCCompiler * cs) {
 
     /* Check register limit */
     if (ctx->max_regs > MAX_FAST_REGS) {
-        bc_set_error(cs, "'!ASM: too many registers (%d > %d)", ctx->max_regs, MAX_FAST_REGS);
+        bc_set_limit_error(cs, "'!ASM: too many registers (%d > %d)", ctx->max_regs, MAX_FAST_REGS);
         goto asm_cleanup;
     }
 
@@ -7759,6 +7793,7 @@ static void source_compile_loop(BCSourceFrontend * fe, BCCompiler * cs, const ch
             if (!source_convert_fast_loop(cs, loop_start, cs->code_len) && !do_fast) {
                 /* Auto-optimization failed — silently keep normal bytecode */
                 cs->has_error = 0;
+                cs->error_hard = 0;
                 cs->error_msg[0] = '\0';
             }
         }
@@ -7786,6 +7821,7 @@ static void source_compile_loop(BCSourceFrontend * fe, BCCompiler * cs, const ch
     if (!cs->has_error) {
         if (!source_convert_fast_loop(cs, loop_start, cs->code_len) && !do_fast) {
             cs->has_error = 0;
+            cs->error_hard = 0;
             cs->error_msg[0] = '\0';
         }
     }
@@ -8903,6 +8939,113 @@ static void source_emit_stmt_marker(BCCompiler * cs) {
 /* A `:`-separated list of statements. The interpreter counts the first one
  * as a statement of its own for ON ERROR SKIP when count_first is set (a
  * single-line IF's THEN statement without an ELSE, and its ELSE statement). */
+/* What a statement's compile adds to the compiler, to take it back. Every
+ * table a plain statement writes to is appended to. */
+typedef struct {
+    uint32_t code_len, const_pool_len, stmt_link;
+    uint16_t const_count, slot_count, next_hidden_slot, subfun_count, fixup_count, linemap_count;
+    uint16_t labelmap_count, local_count, local_meta_count, data_count, bsite_pending_count;
+    int nest_depth;
+    const char * rhs_start;
+    uint8_t rhs_type;
+    int ctrlval_hint;
+} SourceCheckpoint;
+
+static void source_checkpoint(const BCCompiler * cs, SourceCheckpoint * ck) {
+    ck->code_len = cs->code_len;
+    ck->const_pool_len = cs->const_pool_len;
+    ck->stmt_link = cs->stmt_link;
+    ck->const_count = cs->const_count;
+    ck->slot_count = cs->slot_count;
+    ck->next_hidden_slot = cs->next_hidden_slot;
+    ck->subfun_count = cs->subfun_count;
+    ck->fixup_count = cs->fixup_count;
+    ck->linemap_count = cs->linemap_count;
+    ck->labelmap_count = cs->labelmap_count;
+    ck->local_count = cs->local_count;
+    ck->local_meta_count = cs->local_meta_count;
+    ck->data_count = cs->data_count;
+    ck->bsite_pending_count = cs->bsite_pending_count;
+    ck->nest_depth = cs->nest_depth;
+    ck->rhs_start = source_rhs_start;
+    ck->rhs_type = source_rhs_type;
+    ck->ctrlval_hint = source_ctrlval_numeric_hint;
+}
+
+static void source_rollback(BCCompiler * cs, const SourceCheckpoint * ck) {
+    cs->code_len = ck->code_len;
+    cs->const_pool_len = ck->const_pool_len;
+    cs->stmt_link = ck->stmt_link;
+    cs->const_count = ck->const_count;
+    cs->slot_count = ck->slot_count;
+    cs->next_hidden_slot = ck->next_hidden_slot;
+    cs->subfun_count = ck->subfun_count;
+    cs->fixup_count = ck->fixup_count;
+    cs->linemap_count = ck->linemap_count;
+    cs->labelmap_count = ck->labelmap_count;
+    cs->local_count = ck->local_count;
+    cs->local_meta_count = ck->local_meta_count;
+    cs->data_count = ck->data_count;
+    cs->bsite_pending_count = ck->bsite_pending_count;
+    cs->nest_depth = ck->nest_depth;
+    source_rhs_start = ck->rhs_start;
+    source_rhs_type = ck->rhs_type;
+    source_ctrlval_numeric_hint = ck->ctrlval_hint;
+    cs->has_error = 0;
+    cs->error_hard = 0;
+    cs->error_msg[0] = '\0';
+}
+
+/* Statements that are always compiled: control flow (C10), declarations,
+ * and the ones whose state the VM keeps (DATA, READ, RESTORE, ON, RUN,
+ * CHAIN, STOP). An error in one of them is the program's. */
+static int source_stmt_may_bridge(const BCSourceFrontend * fe, const char * stmt) {
+    static const char * const native[] = {
+        "IF", "ELSEIF", "ELSE", "ENDIF", "END", "FOR", "NEXT", "DO", "LOOP", "WHILE", "WEND",
+        "EXIT", "SELECT", "CASE", "SUB", "FUNCTION", "CSUB", "DEFINEFONT", "GOTO", "GOSUB",
+        "RETURN", "IRETURN", "ON", "DIM", "LOCAL", "STATIC", "CONST", "TYPE", "ERASE", "DATA",
+        "READ", "RESTORE", "RUN", "CHAIN", "STOP", "CONTINUE", "OPTION"};
+    if (fe->in_type_block || fe->asm_active) return 0;
+    int in_str = 0;
+    for (const char * q = stmt; *q; q++) {
+        if (*q == '"') in_str = !in_str;
+        if (!in_str && *q == ':') return 0; /* more than one statement */
+    }
+    for (size_t i = 0; i < sizeof(native) / sizeof(native[0]); i++) {
+        const char * p = stmt;
+        source_skip_space(&p);
+        if (source_keyword(&p, native[i])) return 0;
+    }
+    return 1;
+}
+
+/* Compile one statement. One the compiler cannot compile, for a reason the
+ * interpreter only finds when the statement runs (a form the compiler does
+ * not know, a type error), is run by the interpreter instead: a statement
+ * that never runs does not stop the program. */
+static void source_compile_stmt(BCSourceFrontend * fe, BCCompiler * cs, const char * stmt) {
+    if (cs->has_error || !source_stmt_may_bridge(fe, stmt)) {
+        source_compile_statement(fe, cs, stmt);
+        return;
+    }
+    SourceCheckpoint ck;
+    source_checkpoint(cs, &ck);
+    source_compile_statement(fe, cs, stmt);
+    if (!cs->has_error || cs->error_hard) return;
+
+    char error_msg[sizeof(cs->error_msg)];
+    const int error_line = cs->error_line;
+    memcpy(error_msg, cs->error_msg, sizeof(error_msg));
+    source_rollback(cs, &ck);
+    char msg[MAXERRMSG];
+    if (!source_try_bridge_stmt(cs, stmt, msg, sizeof(msg))) {
+        source_rollback(cs, &ck);
+        cs->has_error = 1;
+        cs->error_line = error_line;
+        memcpy(cs->error_msg, error_msg, sizeof(error_msg));
+    }
+}
+
 static void source_compile_statement_list(BCSourceFrontend * fe, BCCompiler * cs, const char * text,
                                           int count_first) {
     const char * p = text;
@@ -8932,7 +9075,7 @@ static void source_compile_statement_list(BCSourceFrontend * fe, BCCompiler * cs
         if (len > STRINGSIZE) len = STRINGSIZE;
         memcpy(stmt, start, len);
         stmt[len] = '\0';
-        source_compile_statement(fe, cs, stmt);
+        source_compile_stmt(fe, cs, stmt);
 
         if (*p == ':') {
             p++;
@@ -9088,7 +9231,7 @@ static void source_compile_elseif(BCSourceFrontend * fe, BCCompiler * cs, const 
         return;
     }
 
-    source_compile_statement(fe, cs, then_start);
+    source_compile_stmt(fe, cs, then_start);
     *pp = then_start + strlen(then_start);
 }
 
@@ -9389,7 +9532,7 @@ static void source_compile_statement(BCSourceFrontend * fe, BCCompiler * cs, con
             return;
         }
         if (g_structcnt >= MAX_STRUCT_TYPES) {
-            bc_set_error(cs, "Too many structure types");
+            bc_set_limit_error(cs, "Too many structure types");
             return;
         }
         struct s_structdef * sd = (struct s_structdef *)GetMemory(sizeof(struct s_structdef));
@@ -10137,7 +10280,7 @@ static void source_compile_line(BCSourceFrontend * fe, BCCompiler * cs, const ch
         if (*cp == '\'' && strncasecmp(cp, "'!ASM", 5) == 0 &&
             (cp[5] == '\0' || cp[5] == ' ' || cp[5] == '\t' || cp[5] == '\r' || cp[5] == '\n')) {
             if (source_asm_buf_alloc(fe) != 0) {
-                bc_set_error(cs, "Not enough memory for '!ASM buffer");
+                bc_set_limit_error(cs, "Not enough memory for '!ASM buffer");
                 return;
             }
             fe->asm_active = 1;
@@ -10187,7 +10330,7 @@ static void source_compile_line(BCSourceFrontend * fe, BCCompiler * cs, const ch
         memcpy(stmt, start, len);
         stmt[len] = '\0';
         bc_crash_checkpoint(BC_CK_LINE_STMT_CALL, "line: compile_statement");
-        source_compile_statement(fe, cs, stmt);
+        source_compile_stmt(fe, cs, stmt);
         bc_crash_checkpoint(BC_CK_LINE_STMT_DONE, "line: stmt returned");
 
         if (*p == ':') {

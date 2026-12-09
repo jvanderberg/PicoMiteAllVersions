@@ -366,11 +366,18 @@ Exit: a statement that falls back costs about as much as interpreting it, plus t
 
 ## Phase 7 — Per-statement fallback
 
-- [ ] **Compiler checkpoint and rollback** per statement: `code_len`, fixups, constants, slots, nesting, labels, line map, error flag. On a bridgeable error, roll back and emit a bridge record for the statement instead.
-- [ ] **Classify the 276 error sites:**
+- [x] **Compiler checkpoint and rollback** per statement: `code_len`, fixups, constants, slots, nesting, labels, line map, error flag. On a bridgeable error, roll back and emit a bridge record for the statement instead.
+  - `source_compile_stmt` takes a `SourceCheckpoint` of the counts of every table a statement appends to (code, constants and their pool, slots and hidden slots, SUBs, fixups, line map, labels, locals, local metadata, DATA, pending bridge sites, nesting depth, the statement link) and of the expression parser's statics, compiles the statement, and on a bridgeable error puts them back and bridges the statement. A slot the statement only used keeps its `sub_use` and `scalar_use`: the bridged statement uses the name the same way.
+  - The statement is tokenised with the interpreter's error() caught (`source_tokenise_quietly`); when the tokeniser refuses it too, the compile error stands.
+- [x] **Classify the 276 error sites:**
   - **Bridgeable:** unsupported command or function forms, and static type errors. The interpreter only raises those when the line runs, so a line that never runs mustn't fail the compile.
   - **Hard errors:** nesting and control structure (NEXT without FOR), `'!ASM`/`'!FAST` pragmas.
   - **Whole-program fallback:** capacity limits (code, slots, SUBs) under `OPTION COMPILE`; a hard error under `FRUN`.
+  - By statement: control flow (IF, FOR, DO, SELECT, SUB, FUNCTION, GOTO, GOSUB, RETURN, EXIT, ON, …), declarations (DIM, LOCAL, STATIC, CONST, TYPE, ERASE), the statements whose state the VM keeps (DATA, READ, RESTORE, RUN, CHAIN, STOP, CONTINUE), OPTION, and anything in a TYPE or `'!ASM` block are always compiled (`source_stmt_may_bridge`), as is a statement holding more than one (ELSEIF … THEN a : b). Their errors are hard.
+  - The compiler's limits (`Bytecode overflow`, `Too many …`, table and pool sizes, `Nesting too deep`, internal errors, `'!ASM`/`'!FAST` resources) are set with `bc_set_limit_error` and are hard wherever they arise.
+  - Every other error is bridgeable. A `'!FAST` loop holding a bridged statement is refused: `'!FAST: line N is run by the interpreter`.
+  - Under OPTION COMPILE, t242, t254 and t292 run on the VM (342 of 346, from 339); the four left are DIM, GOTO and STATIC errors and a SUB name the interpreter refuses at load. Of the benchmark corpus only `solar_eclipse` does not compile: its 1994 lines exceed the line map (C14).
+  - Tests `t350`, `t351`; `PRINT +` compiles to a bridge and fails when run (`run_immediate_tests.sh`).
 - [ ] **Expression-level bridge:** an uncompilable expression inside a compiled statement (an IF/WHILE condition, an argument) is evaluated by the interpreter's `evaluate()`, typed by context. The statement itself stays compiled.
 - [ ] **Control flow stays native.** GOTO, GOSUB, RETURN, EXIT, IRETURN and block statements are always compiled (C10). If one can't be compiled, that's a hard error or a whole-program fallback, never a statement bridge.
 - [ ] **Coverage counters:** compiled vs bridged statements, executed counts, and the first bridge reason per line, for `MM.INFO(COMPILE)` and a `--vm-report` host flag.

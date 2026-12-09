@@ -359,6 +359,7 @@ void bc_compiler_init(BCCompiler * cs) {
     cs->error_line = 0;
     cs->error_msg[0] = '\0';
     cs->has_error = 0;
+    cs->error_hard = 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -367,7 +368,7 @@ void bc_compiler_init(BCCompiler * cs) {
 
 void bc_emit_byte(BCCompiler * cs, uint8_t b) {
     if (cs->code_len >= BC_MAX_CODE) {
-        bc_set_error(cs, "Bytecode overflow (%d bytes)", BC_MAX_CODE);
+        bc_set_limit_error(cs, "Bytecode overflow (%d bytes)", BC_MAX_CODE);
         return;
     }
     cs->code[cs->code_len++] = b;
@@ -375,7 +376,7 @@ void bc_emit_byte(BCCompiler * cs, uint8_t b) {
 
 void bc_emit_u16(BCCompiler * cs, uint16_t v) {
     if (cs->code_len + 2 > BC_MAX_CODE) {
-        bc_set_error(cs, "Bytecode overflow (%d bytes)", BC_MAX_CODE);
+        bc_set_limit_error(cs, "Bytecode overflow (%d bytes)", BC_MAX_CODE);
         return;
     }
     memcpy(&cs->code[cs->code_len], &v, 2);
@@ -384,7 +385,7 @@ void bc_emit_u16(BCCompiler * cs, uint16_t v) {
 
 void bc_emit_i16(BCCompiler * cs, int16_t v) {
     if (cs->code_len + 2 > BC_MAX_CODE) {
-        bc_set_error(cs, "Bytecode overflow (%d bytes)", BC_MAX_CODE);
+        bc_set_limit_error(cs, "Bytecode overflow (%d bytes)", BC_MAX_CODE);
         return;
     }
     memcpy(&cs->code[cs->code_len], &v, 2);
@@ -393,7 +394,7 @@ void bc_emit_i16(BCCompiler * cs, int16_t v) {
 
 void bc_emit_u32(BCCompiler * cs, uint32_t v) {
     if (cs->code_len + 4 > BC_MAX_CODE) {
-        bc_set_error(cs, "Bytecode overflow (%d bytes)", BC_MAX_CODE);
+        bc_set_limit_error(cs, "Bytecode overflow (%d bytes)", BC_MAX_CODE);
         return;
     }
     memcpy(&cs->code[cs->code_len], &v, 4);
@@ -403,7 +404,7 @@ void bc_emit_u32(BCCompiler * cs, uint32_t v) {
 void bc_emit_ptr(BCCompiler * cs, const void * ptr) {
     uintptr_t v = (uintptr_t)ptr;
     if (cs->code_len + (uint32_t)sizeof(v) > BC_MAX_CODE) {
-        bc_set_error(cs, "Bytecode overflow (%d bytes)", BC_MAX_CODE);
+        bc_set_limit_error(cs, "Bytecode overflow (%d bytes)", BC_MAX_CODE);
         return;
     }
     memcpy(&cs->code[cs->code_len], &v, sizeof(v));
@@ -412,7 +413,7 @@ void bc_emit_ptr(BCCompiler * cs, const void * ptr) {
 
 void bc_emit_i64(BCCompiler * cs, int64_t v) {
     if (cs->code_len + 8 > BC_MAX_CODE) {
-        bc_set_error(cs, "Bytecode overflow (%d bytes)", BC_MAX_CODE);
+        bc_set_limit_error(cs, "Bytecode overflow (%d bytes)", BC_MAX_CODE);
         return;
     }
     memcpy(&cs->code[cs->code_len], &v, 8);
@@ -421,7 +422,7 @@ void bc_emit_i64(BCCompiler * cs, int64_t v) {
 
 void bc_emit_f64(BCCompiler * cs, MMFLOAT v) {
     if (cs->code_len + (uint32_t)sizeof(MMFLOAT) > BC_MAX_CODE) {
-        bc_set_error(cs, "Bytecode overflow (%d bytes)", BC_MAX_CODE);
+        bc_set_limit_error(cs, "Bytecode overflow (%d bytes)", BC_MAX_CODE);
         return;
     }
     memcpy(&cs->code[cs->code_len], &v, sizeof(MMFLOAT));
@@ -533,7 +534,7 @@ static int bc_name_is_subfun(BCCompiler * cs, const char * name, int name_len) {
 uint16_t bc_add_slot(BCCompiler * cs, const char * name, int name_len, uint8_t type, int is_array) {
     if (bc_name_is_subfun(cs, name, name_len)) return 0xFFFF;
     if (cs->slot_count >= BC_MAX_SLOTS) {
-        bc_set_error(cs, "Too many variable slots (max %d)", BC_MAX_SLOTS);
+        bc_set_limit_error(cs, "Too many variable slots (max %d)", BC_MAX_SLOTS);
         return 0xFFFF;
     }
     uint16_t idx = cs->slot_count++;
@@ -617,7 +618,7 @@ int bc_add_local(BCCompiler * cs, const char * name, int name_len, uint8_t type,
         return -1;
     }
     if (cs->local_count >= BC_MAX_LOCALS) {
-        bc_set_error(cs, "Too many local variables (max %d)", BC_MAX_LOCALS);
+        bc_set_limit_error(cs, "Too many local variables (max %d)", BC_MAX_LOCALS);
         return -1;
     }
     int idx = (int)cs->local_count++;
@@ -639,7 +640,7 @@ int bc_commit_locals(BCCompiler * cs, int sf_idx) {
         return -1;
     }
     if ((uint32_t)cs->local_meta_count + (uint32_t)cs->local_count > BC_MAX_LOCAL_META) {
-        bc_set_error(cs, "Too many local metadata entries (max %d)", BC_MAX_LOCAL_META);
+        bc_set_limit_error(cs, "Too many local metadata entries (max %d)", BC_MAX_LOCAL_META);
         return -1;
     }
     cs->subfun_locals_base[sf_idx] = cs->local_meta_count;
@@ -664,14 +665,14 @@ uint16_t bc_add_constant_string(BCCompiler * cs, const uint8_t * data, int len) 
     }
 
     if (cs->const_count >= BC_MAX_CONSTANTS) {
-        bc_set_error(cs, "Too many string constants (max %d)", BC_MAX_CONSTANTS);
+        bc_set_limit_error(cs, "Too many string constants (max %d)", BC_MAX_CONSTANTS);
         return 0xFFFF;
     }
 
     int copy_len = len;
     if (copy_len > STRINGSIZE - 1) copy_len = STRINGSIZE - 1;
     if (cs->const_pool_len + (uint32_t)copy_len + 1 > BC_MAX_CONST_BYTES) {
-        bc_set_error(cs, "String constant pool full (max %d bytes)", BC_MAX_CONST_BYTES);
+        bc_set_limit_error(cs, "String constant pool full (max %d bytes)", BC_MAX_CONST_BYTES);
         return 0xFFFF;
     }
 
@@ -705,7 +706,7 @@ int bc_find_subfun(BCCompiler * cs, const char * name, int name_len) {
 int bc_add_linemap_entry(BCCompiler * cs, uint16_t lineno, uint32_t offset, int numbered) {
     if (numbered && cs->current_subfun >= 0 && offset < cs->sub_first_label) cs->sub_first_label = offset; // a GOTO target
     if (cs->linemap_count >= BC_MAX_LINEMAP) {
-        bc_set_error(cs, "Too many line map entries (max %d)", BC_MAX_LINEMAP);
+        bc_set_limit_error(cs, "Too many line map entries (max %d)", BC_MAX_LINEMAP);
         return -1;
     }
     BCLineMap * m = &cs->linemap[cs->linemap_count++];
@@ -746,7 +747,7 @@ int bc_add_labelmap_entry(BCCompiler * cs, const char * name, uint32_t offset) {
         return -1;
     }
     if (cs->labelmap_count >= BC_MAX_LABELS) {
-        bc_set_error(cs, "Too many labels (max %d)", BC_MAX_LABELS);
+        bc_set_limit_error(cs, "Too many labels (max %d)", BC_MAX_LABELS);
         return -1;
     }
     BCLabelMap * L = &cs->labelmap[cs->labelmap_count];
@@ -771,7 +772,7 @@ uint32_t bc_labelmap_lookup(const BCCompiler * cs, const char * name) {
 
 void bc_nest_push(BCCompiler * cs, BCNestType type) {
     if (cs->nest_depth >= BC_MAX_NEST) {
-        bc_set_error(cs, "Nesting too deep (max %d)", BC_MAX_NEST);
+        bc_set_limit_error(cs, "Nesting too deep (max %d)", BC_MAX_NEST);
         return;
     }
     BCNestEntry * e = &cs->nest_stack[cs->nest_depth];
@@ -809,7 +810,7 @@ void bc_nest_pop(BCCompiler * cs) {
 void bc_add_fixup_line(BCCompiler * cs, uint32_t patch_addr, int target_line,
                        uint8_t size, uint8_t is_relative) {
     if (cs->fixup_count >= BC_MAX_FIXUPS) {
-        bc_set_error(cs, "Too many fixups (max %d)", BC_MAX_FIXUPS);
+        bc_set_limit_error(cs, "Too many fixups (max %d)", BC_MAX_FIXUPS);
         return;
     }
     BCFixup * f = &cs->fixups[cs->fixup_count++];
@@ -824,7 +825,7 @@ void bc_add_fixup_line(BCCompiler * cs, uint32_t patch_addr, int target_line,
 void bc_add_fixup_label(BCCompiler * cs, uint32_t patch_addr, const char * name,
                         uint8_t size, uint8_t is_relative) {
     if (cs->fixup_count >= BC_MAX_FIXUPS) {
-        bc_set_error(cs, "Too many fixups (max %d)", BC_MAX_FIXUPS);
+        bc_set_limit_error(cs, "Too many fixups (max %d)", BC_MAX_FIXUPS);
         return;
     }
     /* Stash the label name in the labelmap as a placeholder offset
@@ -833,7 +834,7 @@ void bc_add_fixup_label(BCCompiler * cs, uint32_t patch_addr, const char * name,
     int idx = bc_labelmap_index(cs, name);
     if (idx < 0) {
         if (cs->labelmap_count >= BC_MAX_LABELS) {
-            bc_set_error(cs, "Too many labels (max %d)", BC_MAX_LABELS);
+            bc_set_limit_error(cs, "Too many labels (max %d)", BC_MAX_LABELS);
             return;
         }
         idx = cs->labelmap_count++;
@@ -856,13 +857,13 @@ void bc_add_fixup_label(BCCompiler * cs, uint32_t patch_addr, const char * name,
 
 void bc_add_fixup_label_data_index(BCCompiler * cs, uint32_t patch_addr, const char * name) {
     if (cs->fixup_count >= BC_MAX_FIXUPS) {
-        bc_set_error(cs, "Too many fixups (max %d)", BC_MAX_FIXUPS);
+        bc_set_limit_error(cs, "Too many fixups (max %d)", BC_MAX_FIXUPS);
         return;
     }
     int idx = bc_labelmap_index(cs, name);
     if (idx < 0) {
         if (cs->labelmap_count >= BC_MAX_LABELS) {
-            bc_set_error(cs, "Too many labels (max %d)", BC_MAX_LABELS);
+            bc_set_limit_error(cs, "Too many labels (max %d)", BC_MAX_LABELS);
             return;
         }
         idx = cs->labelmap_count++;

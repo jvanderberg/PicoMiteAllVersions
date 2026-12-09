@@ -878,6 +878,7 @@ typedef struct {
     int error_line;
     char error_msg[128];
     int has_error;
+    uint8_t error_hard; /* the error is a limit of the compiler's (bc_set_limit_error) */
 } BCCompiler;
 
 /*

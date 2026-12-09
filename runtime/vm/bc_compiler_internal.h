@@ -49,6 +49,19 @@ static inline void bc_set_error(BCCompiler * cs, const char * fmt, ...) {
     va_end(ap);
 }
 
+/* An error that is a limit of the compiler's own (code, tables, nesting,
+ * memory), not of the statement: the statement is not bridged instead. */
+static inline void bc_set_limit_error(BCCompiler * cs, const char * fmt, ...) {
+    if (cs->has_error) return;
+    cs->has_error = 1;
+    cs->error_hard = 1;
+    cs->error_line = cs->current_line;
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(cs->error_msg, sizeof(cs->error_msg), fmt, ap);
+    va_end(ap);
+}
+
 /* Names: without their type suffix, and the default type (bc_compiler_core.c) */
 int bc_name_base(const char * name, int name_len, uint8_t * suffix);
 uint8_t bc_default_type(const BCCompiler * cs);
