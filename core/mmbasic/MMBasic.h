@@ -345,7 +345,7 @@ extern unsigned char * GetIntAddress(unsigned char * p);
 extern void MMPrintString(char * s);
 
 // void error(unsigned char *msg) ;
-void error(char * msg, ...);
+__attribute__((noreturn)) void error(char * msg, ...);
 void InitBasic(void);
 int FloatToInt32(MMFLOAT);
 int64_t FloatToInt64(MMFLOAT x);

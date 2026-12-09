@@ -24,7 +24,7 @@
 
 extern jmp_buf mark;
 
-void error(char * msg, ...);
+__attribute__((noreturn)) void error(char * msg, ...);
 void Mstrcpy(unsigned char * dest, unsigned char * src);
 int Mstrcmp(unsigned char * s1, unsigned char * s2);
 int64_t FloatToInt64(MMFLOAT x);

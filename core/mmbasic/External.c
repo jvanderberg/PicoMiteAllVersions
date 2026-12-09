@@ -2703,6 +2703,15 @@ static void PORT_RAM_FUNC(ADCBufferSwapped)(void) {
 }
 /*  @endcond */
 
+/* The pin slot of ADC channel ch (0..3): GP26..29 on RP2040 and RP2350A
+ * (rp2350a is true on both), GP40..43 on RP2350B. */
+static int adc_channel_slot(int ch) {
+    static const uint8_t slots[2][4] = {{31, 32, 34, 44}, {55, 56, 57, 58}};
+    int slot = slots[rp2350a ? 0 : 1][ch];
+    if (slot > NBRPINS) error("Invalid configuration");
+    return slot;
+}
+
 void cmd_adc(void) {
     unsigned char * tp;
     tp = checkstring(cmdline, (unsigned char *)"OPEN");
@@ -2713,49 +2722,12 @@ void cmd_adc(void) {
         int nbr = getint(argv[2], 1, HAL_PORT_ADC_CHANNEL_MAX);
         frequency = (float)getnumber(argv[0]) * nbr;
         if (!hal_adc_clock_valid(frequency)) error("Invalid frequency");
-        /* ADC pin reserve. rp2350a==true on RP2040 / RP2040-WEB /
-         * RP2350A: channels live on pin slots 31/32/34(/44). RP2350B
-         * (rp2350a==false): channels on slots 55/56/57/58. nbr is
-         * already clamped to HAL_PORT_ADC_CHANNEL_MAX above, so WEB
-         * never reaches the 4th channel. */
-        if (rp2350a) {
-            if (!(ExtCurrentConfig[31] == EXT_ANA_IN || ExtCurrentConfig[31] == EXT_NOT_CONFIG)) error("Pin GP26 is not off or an ADC input");
-            if (ExtCurrentConfig[31] == EXT_NOT_CONFIG) ExtCfg(31, EXT_ANA_IN, 0);
-            ExtCfg(31, EXT_COM_RESERVED, 0);
-            if (nbr >= 2) {
-                if (!(ExtCurrentConfig[32] == EXT_ANA_IN || ExtCurrentConfig[32] == EXT_NOT_CONFIG)) error("Pin GP27 is not off or an ADC input");
-                if (ExtCurrentConfig[32] == EXT_NOT_CONFIG) ExtCfg(32, EXT_ANA_IN, 0);
-                ExtCfg(32, EXT_COM_RESERVED, 0);
-            }
-            if (nbr >= 3) {
-                if (!(ExtCurrentConfig[34] == EXT_ANA_IN || ExtCurrentConfig[34] == EXT_NOT_CONFIG)) error("Pin GP28 is not off or an ADC input");
-                if (ExtCurrentConfig[34] == EXT_NOT_CONFIG) ExtCfg(34, EXT_ANA_IN, 0);
-                ExtCfg(34, EXT_COM_RESERVED, 0);
-            }
-            if (nbr >= 4) {
-                if (!(ExtCurrentConfig[44] == EXT_ANA_IN || ExtCurrentConfig[44] == EXT_NOT_CONFIG)) error("Pin GP29 is not off or an ADC input");
-                if (ExtCurrentConfig[44] == EXT_NOT_CONFIG) ExtCfg(44, EXT_ANA_IN, 0);
-                ExtCfg(44, EXT_COM_RESERVED, 0);
-            }
-        } else {
-            if (!(ExtCurrentConfig[55] == EXT_ANA_IN || ExtCurrentConfig[55] == EXT_NOT_CONFIG)) error("Pin GP40 is not off or an ADC input");
-            if (ExtCurrentConfig[55] == EXT_NOT_CONFIG) ExtCfg(55, EXT_ANA_IN, 0);
-            ExtCfg(55, EXT_COM_RESERVED, 0);
-            if (nbr >= 2) {
-                if (!(ExtCurrentConfig[56] == EXT_ANA_IN || ExtCurrentConfig[56] == EXT_NOT_CONFIG)) error("Pin GP41 is not off or an ADC input");
-                if (ExtCurrentConfig[56] == EXT_NOT_CONFIG) ExtCfg(56, EXT_ANA_IN, 0);
-                ExtCfg(56, EXT_COM_RESERVED, 0);
-            }
-            if (nbr >= 3) {
-                if (!(ExtCurrentConfig[57] == EXT_ANA_IN || ExtCurrentConfig[57] == EXT_NOT_CONFIG)) error("Pin GP42 is not off or an ADC input");
-                if (ExtCurrentConfig[57] == EXT_NOT_CONFIG) ExtCfg(57, EXT_ANA_IN, 0);
-                ExtCfg(57, EXT_COM_RESERVED, 0);
-            }
-            if (nbr >= 4) {
-                if (!(ExtCurrentConfig[58] == EXT_ANA_IN || ExtCurrentConfig[58] == EXT_NOT_CONFIG)) error("Pin GP43 is not off or an ADC input");
-                if (ExtCurrentConfig[58] == EXT_NOT_CONFIG) ExtCfg(58, EXT_ANA_IN, 0);
-                ExtCfg(58, EXT_COM_RESERVED, 0);
-            }
+        for (int ch = 0; ch < nbr; ch++) {
+            int slot = adc_channel_slot(ch);
+            if (!(ExtCurrentConfig[slot] == EXT_ANA_IN || ExtCurrentConfig[slot] == EXT_NOT_CONFIG))
+                error("Pin GP% is not off or an ADC input", (rp2350a ? 26 : 40) + ch);
+            if (ExtCurrentConfig[slot] == EXT_NOT_CONFIG) ExtCfg(slot, EXT_ANA_IN, 0);
+            ExtCfg(slot, EXT_COM_RESERVED, 0);
         }
         if (argc == 5) {
             IntPollArm();
@@ -2890,21 +2862,7 @@ void cmd_adc(void) {
     if (tp) {
         if (!ADCopen) error("Not open");
         hal_adc_capture_end();
-        /* rp2350a==true matches both RP2040 (always true) and RP2350A
-         * (30-pin variant): ADC channels live on GP26..29 == pin slots
-         * 31/32/34/44. RP2350B exposes the same channels via GP40..43
-         * == slots 55/56/57/58. */
-        if (rp2350a) {
-            ExtCfg(31, EXT_NOT_CONFIG, 0);
-            if (ADCopen >= 2) ExtCfg(32, EXT_NOT_CONFIG, 0);
-            if (ADCopen >= 3) ExtCfg(34, EXT_NOT_CONFIG, 0);
-            if (ADCopen >= 4) ExtCfg(44, EXT_NOT_CONFIG, 0);
-        } else {
-            ExtCfg(55, EXT_NOT_CONFIG, 0);
-            if (ADCopen >= 2) ExtCfg(56, EXT_NOT_CONFIG, 0);
-            if (ADCopen >= 3) ExtCfg(57, EXT_NOT_CONFIG, 0);
-            if (ADCopen >= 4) ExtCfg(58, EXT_NOT_CONFIG, 0);
-        }
+        for (int ch = 0; ch < ADCopen; ch++) ExtCfg(adc_channel_slot(ch), EXT_NOT_CONFIG, 0);
         ADCopen = 0;
         ADCDualBuffering = false;
         dmarunning = false;

@@ -34,7 +34,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
 #if !defined(INCLUDE_COMMAND_TABLE) && !defined(INCLUDE_TOKEN_TABLE)
 
 #define RADCONV (MMFLOAT)57.2957795130823229 // Used when converting degrees -> radians and vice versa
-#define Rad(a) (((MMFLOAT)a) / RADCONV)
+#define Rad(a) (((MMFLOAT)(a)) / RADCONV)
 
 /* Trig shared by the interpreter and the VM; they honour OPTION ANGLE. */
 MMFLOAT mm_sin(MMFLOAT t);

@@ -205,9 +205,17 @@ static uint8_t g_compile_status = BC_COMPILE_STATUS_NONE;
 static int g_compile_line;        /* > 0: the reason is a compile error on this line */
 static char g_compile_reason[40]; /* kept short: every device build carries it */
 
+/* src into dst (len bytes), cut short to fit */
+static void bc_copy_cut(char * dst, size_t len, const char * src) {
+    size_t n = strlen(src);
+    if (n >= len) n = len - 1;
+    memcpy(dst, src, n);
+    dst[n] = 0;
+}
+
 static void bc_compile_status_set(BCCompileStatus status, const char * reason) {
     g_compile_status = (uint8_t)status;
-    snprintf(g_compile_reason, sizeof(g_compile_reason), "%s", reason ? reason : "");
+    bc_copy_cut(g_compile_reason, sizeof(g_compile_reason), reason ? reason : "");
 }
 
 /* A failure before the program starts. FRUN (fail == NULL) raises it as an
@@ -215,7 +223,7 @@ static void bc_compile_status_set(BCCompileStatus status, const char * reason) {
  * interpreter instead. */
 static int bc_run_fail(char * fail, size_t fail_len, const char * msg) {
     if (!fail) error("$", msg);
-    snprintf(fail, fail_len, "%s", msg);
+    bc_copy_cut(fail, fail_len, msg);
     return -1;
 }
 

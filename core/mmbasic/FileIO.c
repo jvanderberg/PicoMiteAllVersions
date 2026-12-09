@@ -1548,7 +1548,6 @@ void MIPS16 cmd_save(void) {
     }
     if ((p = checkstring(cmdline, (unsigned char *)"COMPRESSED IMAGE")) != NULL) {
         if (!(ReadBuffer == ReadBuffer16 || ReadBuffer == ReadBuffer2)) error("Invalid for this display");
-        unsigned int nbr;
         int i, x, y, w, h, filesize;
         union colourmap {
             char rgbbytes[4];
@@ -1674,7 +1673,6 @@ void MIPS16 cmd_save(void) {
     }
     if ((p = checkstring(cmdline, (unsigned char *)"IMAGE")) != NULL) {
         if (ReadBuffer == ReadBuffer16 || ReadBuffer == ReadBuffer2) {
-            unsigned int nbr;
             int i, x, y, w, h, filesize;
             union colourmap {
                 char rgbbytes[4];
@@ -1778,7 +1776,6 @@ void MIPS16 cmd_save(void) {
             return;
         }
 
-        unsigned int nbr;
         int i, x, y, w, h, filesize;
         unsigned char bmpfileheader[14] = {'B', 'M', 0, 0, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0};
         unsigned char bmpinfoheader[40] = {40, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 24, 0};
@@ -2537,7 +2534,6 @@ void MIPS16 cmd_copy(void) {
         argv[0] += waste;
         *argv[0] = '"';
         FatFSFileSystem = t - 1;
-        int i;
         //        uint32_t currentdate;
         char * p;
         //        char ts[FF_MAX_LFN] = {0};
@@ -2548,7 +2544,7 @@ void MIPS16 cmd_copy(void) {
         memset(&djd, 0, sizeof(DIR));
         memset(&fnod, 0, sizeof(FILINFO));
         p = (char *)getFstring(argv[0]);
-        i = splitfilepath(p, q, pp);
+        splitfilepath(p, q, pp);
         if (pp[0] == 0)
             strcpy(pp, "*");
         if (CurrentLinePtr)
@@ -2890,7 +2886,7 @@ void MIPS16 cmd_files(void) {
         ClearRuntime(true);
     }
     SetFont(oldfont);
-    int i, c, dirs = 0, fcnt = 0, sortorder = 0;
+    int c, dirs = 0, fcnt = 0, sortorder = 0;
     static int ListCnt = 2;
     char * p;
     char ts[FF_MAX_LFN] = {0};
@@ -2906,7 +2902,7 @@ void MIPS16 cmd_files(void) {
         if (!(argc == 1 || argc == 3))
             error("Syntax");
         p = (char *)getFstring(argv[0]);
-        i = splitfilepath(p, q, pp);
+        splitfilepath(p, q, pp);
         if (argc == 3) {
             if (checkstring(argv[2], (unsigned char *)"NAME"))
                 sortorder = 0;
