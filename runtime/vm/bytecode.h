@@ -168,6 +168,7 @@ typedef enum {
     OP_PRINT_FLT = 0x89,     /* flags:8 */
     OP_PRINT_STR = 0x8A,     /* flags:8 */
     OP_PRINT_NEWLINE = 0x8B, /* — emit CR/LF */
+    OP_SHADOW = 0x8D,        /* kind:16 len:16 tokenized_expr... — OPTION COMPILE SHADOW: check the value on top */
     OP_PRINT_TAB = 0x8C,     /* — emit tab */
 
     /* DIM arrays */
@@ -673,6 +674,9 @@ typedef struct {
 /* The fun_idx of a BRIDGE_FUN that evaluates its arguments as one expression,
  * for an expression the compiler cannot compile inside a compiled statement. */
 #define BC_BRIDGE_EVAL 0xFFFF
+/* OP_SHADOW's kind: the type of the value it checks (T_INT, T_NBR or T_STR),
+ * with BC_SHADOW_COND for a condition, whose truth is what is compared. */
+#define BC_SHADOW_COND 0x100
 typedef struct {
     uint16_t offset;
     uint16_t subfun;
@@ -881,7 +885,10 @@ typedef struct {
     int error_line;
     char error_msg[128];
     int has_error;
-    uint8_t error_hard; /* the error is a limit of the compiler's (bc_set_limit_error) */
+    uint8_t error_hard;     /* the error is a limit of the compiler's (bc_set_limit_error) */
+    uint32_t cmp_end;       /* where the last numeric compare op ends: a jump emitted there may fuse with it */
+    uint8_t shadow;         /* OPTION COMPILE SHADOW: emit OP_SHADOW checks */
+    uint16_t shadow_impure; /* calls compiled whose value or effect a second evaluation would change */
 
     /* Coverage: the statements compiled, those holding a bridge of their
      * own, the bridges emitted, and the first bridged statement's line and
@@ -1154,6 +1161,7 @@ void bc_run_immediate(const char * line);
 /* Bridge */
 void bc_bridge_call_cmd(BCVMState * vm, const uint8_t * tok, uint16_t len);
 void bc_bridge_call_fun(BCVMState * vm, uint16_t fun_idx, const uint8_t * args, uint16_t arg_len, uint8_t ret_type);
+void bc_bridge_shadow(BCVMState * vm, uint16_t kind, const uint8_t * text, uint16_t len);
 void bc_bridge_reset_sync(void);
 void bc_bridge_publish(BCVMState * vm);
 void bc_bridge_bind(BCVMState * vm);
@@ -1198,6 +1206,7 @@ uint16_t bc_add_constant_string(BCCompiler * cs, const uint8_t * data, int len);
 int bc_add_linemap_entry(BCCompiler * cs, uint16_t lineno, uint32_t offset, int numbered);
 int bc_commit_locals(BCCompiler * cs, int sf_idx);
 void bc_note_bridge_site(BCCompiler * cs);
+void bc_note_text_site(BCCompiler * cs);
 uint32_t bc_linemap_lookup(BCCompiler * cs, uint16_t lineno);
 
 /* Output capture API (for FTEST comparison) */
@@ -1220,14 +1229,17 @@ void bc_patch_u32(BCCompiler * cs, uint32_t addr, uint32_t v);
 
 /* Debug / diagnostic tools */
 extern int bc_debug_enabled; /* set to 1 to dump the disassembly on VM run */
-/* Host debugging aids (bc_disasm.c); NULL where the port doesn't link them. */
-extern void (*bc_debug_disasm_hook)(BCCompiler * cs);
-/* Coverage report hooks (NULL unless a host installs them): a statement
- * compiled with a bridge, with why; and a bridge run on a line. */
-extern void (*bc_report_bridge_hook)(int line, const char * why);
-extern void (*bc_report_run_hook)(int line);
+/* Host debugging aids, installed by a host through bc_debug_hooks (NULL on
+ * every other build); each one may be NULL. */
+typedef struct {
+    void (*disasm)(BCCompiler * cs);                        /* list the compiled program (bc_disasm.c) */
+    void (*state)(BCVMState * vm);                          /* dump the VM on an error with no program line */
+    void (*report_bridge)(int line, const char * why);      /* coverage: a statement compiled with a bridge */
+    void (*report_run)(int line);                           /* coverage: a bridge run on a line */
+    void (*shadow_skew)(uint16_t kind, BCValue * compiled); /* change the value an OP_SHADOW checks */
+} BCDebugHooks;
+extern const BCDebugHooks * bc_debug_hooks;
 void bc_compile_coverage(int * stmts, int * bridged);
-extern void (*bc_debug_state_hook)(BCVMState * vm);
 extern int bc_opt_level; /* host/device frontend optimization level (default 1) */
 void bc_disassemble(BCCompiler * cs);
 

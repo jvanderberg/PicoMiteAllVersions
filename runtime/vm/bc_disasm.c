@@ -3,7 +3,7 @@
  *
  * Host debugging aids: mmbasic_test --vm-disasm lists the compiled program,
  * and a VM error with no program line to report dumps the VM state. The host
- * installs them through bc_debug_disasm_hook / bc_debug_state_hook; device
+ * installs them through bc_debug_hooks (disasm, state); device
  * builds don't link this file.
  */
 
@@ -501,6 +501,8 @@ static const char * opcode_name(uint8_t op) {
         return "BRIDGE_FUN_F";
     case OP_BRIDGE_FUN_S:
         return "BRIDGE_FUN_S";
+    case OP_SHADOW:
+        return "SHADOW";
 
     case OP_LINE:
         return "LINE";
@@ -976,6 +978,18 @@ void bc_disassemble(BCCompiler * cs) {
             else
                 dbg_print("  %04X: %-16s fun=%u args=%u bytes\r\n", start, name, (unsigned)fun_idx,
                           (unsigned)arg_len);
+            break;
+        }
+
+        /* SHADOW: kind:16 len:16 tokenized_expr... */
+        case OP_SHADOW: {
+            uint16_t kind = rd16(code + pc);
+            uint16_t len = rd16(code + pc + 2);
+            pc += 4 + len;
+            dbg_print("  %04X: %-16s %s%s %u bytes\r\n", start, name, (kind & BC_SHADOW_COND) ? "condition " : "",
+                      (kind & 0xFF) == T_STR ? "string" : (kind & 0xFF) == T_INT ? "integer"
+                                                                                 : "float",
+                      (unsigned)len);
             break;
         }
 

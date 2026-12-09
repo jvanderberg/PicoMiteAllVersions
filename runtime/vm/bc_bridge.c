@@ -709,7 +709,11 @@ static int sync_vm_locals_to_mmbasic(BCVMState * vm, int * local_map, const uint
         memcpy(namebuf, meta->name, nlen);
         namebuf[nlen] = 0;
 
-        int action = V_FIND | V_DIM_VAR | V_LOCAL | V_EMPTY_OK | meta->type;
+        /* a name without a suffix has the type it was declared AS: findvar
+         * takes the type from the action only with T_IMPLIED */
+        const char last = nlen > 0 ? meta->name[nlen - 1] : 0;
+        const int suffixed = last == '%' || last == '!' || last == '$';
+        int action = V_FIND | V_DIM_VAR | V_LOCAL | V_EMPTY_OK | meta->type | (suffixed ? 0 : T_IMPLIED);
         if (sf->return_type != 0 && i == 0) {
             action |= V_FUNCT;
         }
@@ -902,7 +906,7 @@ void bc_bridge_call_cmd(BCVMState * vm, const uint8_t * tok, uint16_t len) {
 
     bc_bridge_last_vm_line = (int)vm->current_line;
     bridge_note_stmt(tok, len);
-    if (bc_report_run_hook) bc_report_run_hook((int)vm->current_line);
+    if (bc_debug_hooks && bc_debug_hooks->report_run) bc_debug_hooks->report_run((int)vm->current_line);
 
     {
         /* The VM's variables are declared from its side: mirror them into
@@ -1014,7 +1018,17 @@ void bc_bridge_call_cmd(BCVMState * vm, const uint8_t * tok, uint16_t len) {
  * Sets up the interpreter's function-call globals (ep, targ) and calls
  * the function handler, then pushes the result onto the VM stack.
  */
+static void bridge_call_fun(BCVMState * vm, uint16_t fun_idx, const uint8_t * args, uint16_t arg_len,
+                            uint8_t ret_type, int report);
+
 void bc_bridge_call_fun(BCVMState * vm, uint16_t fun_idx, const uint8_t * args, uint16_t arg_len, uint8_t ret_type) {
+    bridge_call_fun(vm, fun_idx, args, arg_len, ret_type, 1);
+}
+
+/* report: a bridge the program runs, for the coverage report (not
+ * bc_bridge_shadow's check) */
+static void bridge_call_fun(BCVMState * vm, uint16_t fun_idx, const uint8_t * args, uint16_t arg_len,
+                            uint8_t ret_type, int report) {
     if (fun_idx != BC_BRIDGE_EVAL && fun_idx >= (unsigned)TokenTableSize - 1) {
         bc_vm_error(vm, "Bridge: invalid function index %d", fun_idx);
         return;
@@ -1033,7 +1047,7 @@ void bc_bridge_call_fun(BCVMState * vm, uint16_t fun_idx, const uint8_t * args, 
 
     bc_bridge_last_vm_line = (int)vm->current_line;
     bridge_note_stmt(NULL, 0);
-    if (bc_report_run_hook) bc_report_run_hook((int)vm->current_line);
+    if (report && bc_debug_hooks && bc_debug_hooks->report_run) bc_debug_hooks->report_run((int)vm->current_line);
 
     /* Sync VM variables to MMBasic table */
     {
@@ -1366,6 +1380,9 @@ int bc_bridge_site_scan(const BCCompiler * cs, uint16_t offset, int sf, uint16_t
     if (*op == OP_BRIDGE_CMD) {
         memcpy(&len, op + 1, 2);
         p = op + 3;
+    } else if (*op == OP_SHADOW) {
+        memcpy(&len, op + 3, 2);
+        p = op + 5;
     } else {
         uint16_t fi;
         memcpy(&fi, op + 1, 2);
@@ -1412,4 +1429,62 @@ int bc_bridge_site_scan(const BCCompiler * cs, uint16_t offset, int sf, uint16_t
         }
     }
     return n;
+}
+
+/* The text of a value under OPTION COMPILE SHADOW, for its message. */
+static void bridge_shadow_text(char * out, size_t len, uint8_t type, const BCValue * v) {
+    if (type == T_STR) {
+        int n = v->s ? v->s[0] : 0;
+        if (n > (int)len - 3) n = (int)len - 3;
+        out[0] = '"';
+        if (n > 0) memcpy(out + 1, v->s + 1, (size_t)n);
+        out[n + 1] = '"';
+        out[n + 2] = 0;
+    } else if (type == T_NBR) {
+        FloatToStr(out, v->f, 0, STR_AUTO_PRECISION, ' ');
+    } else {
+        IntToStr(out, v->i, 10);
+    }
+}
+
+/*
+ * bc_bridge_shadow — OPTION COMPILE SHADOW's check of the value on top of
+ * the VM's stack: the interpreter evaluates text, the expression it was
+ * compiled from, and the program stops with an error at the first bit that
+ * differs. kind is the value's type, with BC_SHADOW_COND for a condition,
+ * where only its truth is compared. The stack is left as it was.
+ */
+void __attribute__((noinline)) bc_bridge_shadow(BCVMState * vm, uint16_t kind, const uint8_t * text, uint16_t len) {
+    const uint8_t type = (uint8_t)(kind & 0xFF);
+    const int cond = (kind & BC_SHADOW_COND) != 0;
+    BCValue compiled = vm->stack[vm->sp];
+    uint8_t str[STRINGSIZE]; /* the compiled string: the evaluation may reuse its buffer */
+    if (type == T_STR) {
+        int n = compiled.s ? compiled.s[0] : 0;
+        str[0] = (uint8_t)n;
+        if (n) memcpy(str + 1, compiled.s + 1, (size_t)n);
+        compiled.s = str;
+    }
+    if (bc_debug_hooks && bc_debug_hooks->shadow_skew) bc_debug_hooks->shadow_skew(kind, &compiled);
+
+    bridge_call_fun(vm, BC_BRIDGE_EVAL, text, len, cond ? T_NBR : type, 0);
+    BCValue interp = vm->stack[vm->sp];
+    vm->sp--;
+
+    char a[48], b[48];
+    if (cond) {
+        int c = type == T_NBR ? compiled.f != 0 : compiled.i != 0;
+        int t = interp.f != 0;
+        if (c == t) return;
+        bc_vm_error(vm, "SHADOW: condition compiled %d, text %d", c, t);
+        return;
+    }
+    if (type == T_STR) {
+        if (interp.s[0] == compiled.s[0] && memcmp(interp.s + 1, compiled.s + 1, compiled.s[0]) == 0) return;
+    } else if (memcmp(&interp, &compiled, sizeof(BCValue)) == 0) {
+        return;
+    }
+    bridge_shadow_text(a, sizeof(a), type, &compiled);
+    bridge_shadow_text(b, sizeof(b), type, &interp);
+    bc_vm_error(vm, "SHADOW: compiled %s, text %s", a, b);
 }

@@ -196,7 +196,7 @@ static int bc_keep_bridge_sites(BCCompiler * cs) {
     for (int k = cs->bsite_pending_count - 1; k >= 0; k--) {
         BCBridgePending * b = &cs->bsite_pending[k];
         uint8_t op = b->offset < cs->code_len ? cs->code[b->offset] : 0;
-        if (op < OP_BRIDGE_CMD || op > OP_BRIDGE_FUN_S) continue;
+        if ((op < OP_BRIDGE_CMD || op > OP_BRIDGE_FUN_S) && op != OP_SHADOW) continue;
         int dup = 0;
         for (int j = k + 1; j < cs->bsite_pending_count && !dup; j++) dup = cs->bsite_pending[j].offset == b->offset;
         if (dup) {
@@ -219,7 +219,7 @@ static int bc_keep_bridge_sites(BCCompiler * cs) {
     for (uint16_t k = 0; k < cs->bsite_pending_count; k++) {
         BCBridgePending * b = &cs->bsite_pending[k];
         uint8_t op = b->offset < cs->code_len ? cs->code[b->offset] : 0;
-        if (b->subfun == 0xFFFF || op < OP_BRIDGE_CMD || op > OP_BRIDGE_FUN_S) continue;
+        if (b->subfun == 0xFFFF || ((op < OP_BRIDGE_CMD || op > OP_BRIDGE_FUN_S) && op != OP_SHADOW)) continue;
         int c = bc_bridge_site_scan(cs, b->offset, b->subfun, names, VM_MAX_LOCALS);
         BCBridgeSite e = {b->offset, at, c < 0 ? BC_BRIDGE_ALL_LOCALS : (uint16_t)c};
         if (c > 0) {
@@ -239,6 +239,13 @@ static int bc_keep_bridge_sites(BCCompiler * cs) {
 /* Called as a bridged statement is emitted, at its first byte. */
 void bc_note_bridge_site(BCCompiler * cs) {
     cs->bridges++;
+    bc_note_text_site(cs);
+}
+
+/* Called as an op whose text the interpreter runs (a bridge, OP_SHADOW) is
+ * emitted, at its first byte: in a SUB or FUNCTION, it is given the locals
+ * its text names. */
+void bc_note_text_site(BCCompiler * cs) {
     if (cs->current_subfun < 0 || cs->bsite_pending_count >= BC_MAX_BRIDGE_SITES) return; // (given all the locals)
     BCBridgePending * b = &cs->bsite_pending[cs->bsite_pending_count++];
     b->offset = (uint16_t)cs->code_len;
@@ -361,6 +368,9 @@ void bc_compiler_init(BCCompiler * cs) {
     cs->error_msg[0] = '\0';
     cs->has_error = 0;
     cs->error_hard = 0;
+    cs->cmp_end = UINT32_MAX;
+    cs->shadow = 0;
+    cs->shadow_impure = 0;
     cs->stmt_count = cs->stmt_bridged = cs->bridges = cs->bridge_line = 0;
     cs->bridge_why[0] = '\0';
 }

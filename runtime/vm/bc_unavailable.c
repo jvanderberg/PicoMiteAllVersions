@@ -54,7 +54,7 @@ int bc_run_continue(void) {
 void bc_run_forget_stopped(void) {}
 
 void bc_compile_status(char * out, size_t len) {
-    snprintf(out, len, "%s", Option.Compile == 1 ? "TEXT: no compiler in this build" : "OFF");
+    snprintf(out, len, "%s", Option.Compile != OPTION_COMPILE_OFF ? "TEXT: no compiler in this build" : "OFF");
 }
 
 int bc_compile_mminfo(unsigned char * ep) {

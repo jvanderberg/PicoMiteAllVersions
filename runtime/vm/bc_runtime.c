@@ -419,6 +419,7 @@ static int bc_run_core(const char * source, const char * source_name, int flags,
                               (unsigned)bc_alloc_bytes_capacity());
 
     bc_compiler_init(cs);
+    cs->shadow = !is_immediate && Option.Compile == OPTION_COMPILE_SHADOW;
 
     /* bc_bridge_prepare_subfun is called AFTER compact (below), at the
      * lowest-pressure moment in the FRUN pipeline — compile-only arrays
@@ -460,8 +461,8 @@ static int bc_run_core(const char * source, const char * source_name, int flags,
                (unsigned)cs->code_len, (unsigned)cs->const_count, (unsigned)cs->slot_count,
                (unsigned)cs->subfun_count, (unsigned)cs->data_count, (unsigned)cs->local_meta_count);
     /* host's --vm-disasm sets bc_debug_enabled and the hook */
-    if (bc_debug_enabled && bc_debug_disasm_hook)
-        bc_debug_disasm_hook(cs);
+    if (bc_debug_enabled && bc_debug_hooks && bc_debug_hooks->disasm)
+        bc_debug_hooks->disasm(cs);
     bc_run_diag_note_vm_stage(BC_RUN_VM_COMPILE_OK,
                               (unsigned)bc_alloc_bytes_used_peek(),
                               (unsigned)bc_alloc_bytes_high_water_peek(),
@@ -825,7 +826,7 @@ static char * bc_list_program_memory(void) {
 int bc_run_compiled_program(void) {
     char why[112];
     g_compile_line = 0;
-    if (Option.Compile != 1) {
+    if (Option.Compile != OPTION_COMPILE_ON && Option.Compile != OPTION_COMPILE_SHADOW) {
         bc_compile_status_set(BC_COMPILE_STATUS_OFF, NULL);
         return 0;
     }
@@ -868,7 +869,10 @@ void bc_compile_status(char * out, size_t len) {
         snprintf(out, len, "OFF");
         break;
     default:
-        snprintf(out, len, "%s", Option.Compile == 1 ? "ON" : "OFF");
+        snprintf(out, len, "%s",
+                 Option.Compile == OPTION_COMPILE_ON       ? "ON"
+                 : Option.Compile == OPTION_COMPILE_SHADOW ? "SHADOW"
+                                                           : "OFF");
         break;
     }
 }

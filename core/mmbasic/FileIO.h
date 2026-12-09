@@ -111,6 +111,13 @@ extern void positionfile(int fnbr, int idx);
  *   MaxCtrls             — GUICONTROLS widget table cap
  *   HDMIclock/HDMId0..d2 — HDMI clock + 3 data PIO pair indices
  */
+/* Option.Compile: RUN interprets the program (OFF), compiles it for the VM
+ * (ON), or compiles it with each computed value checked against the
+ * interpreter (SHADOW). */
+#define OPTION_COMPILE_OFF 0
+#define OPTION_COMPILE_ON 1
+#define OPTION_COMPILE_SHADOW 2
+
 struct option_s {
     int Magic;
     char Autorun;
@@ -191,7 +198,7 @@ struct option_s {
     uint8_t HDMId0;
     uint8_t HDMId1;
     uint8_t HDMId2;
-    unsigned char Compile;   // OPTION COMPILE: 1 = RUN compiles the program for the VM
+    unsigned char Compile;   // OPTION COMPILE: OPTION_COMPILE_OFF, _ON or _SHADOW
     unsigned char spare3[2]; //104
     unsigned int FlashSize;  //108
     unsigned char SD_CS;

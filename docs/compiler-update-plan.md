@@ -387,7 +387,7 @@ Exit: a statement that falls back costs about as much as interpreting it, plus t
 - [x] **Coverage counters:** compiled vs bridged statements, executed counts, and the first bridge reason per line, for `MM.INFO(COMPILE)` and a `--vm-report` host flag.
   - The compiler counts the statements it compiles and those holding a bridge of their own (`stmt_count`, `stmt_bridged`; a single-line IF counts the statements in it, not itself), and keeps the first bridged statement's line and reason: the compile error it fell back on, the interpreter function or command it calls, or "expression". Asking `MM.INFO(COMPILE)` is not counted.
   - `MM.INFO(COMPILE)` is `VM` when every statement is compiled, else `VM: 66% compiled, line 6: Bin2str$`.
-  - `mmbasic_test file.bas --vm-report` runs the VM, then lists the totals and each bridged statement's line and reason with how often a bridge ran on it (`bc_report_bridge_hook`, `bc_report_run_hook`, NULL on every other build).
+  - `mmbasic_test file.bas --vm-report` runs the VM, then lists the totals and each bridged statement's line and reason with how often a bridge ran on it (`bc_debug_hooks->report_bridge`, `->report_run`; `bc_debug_hooks` is NULL on every other build).
   - Test `c11_coverage`. `c02` and `c09` test for the `VM` prefix; `c06` falls back on a limit (more LOCALs in a SUB than the compiler holds), now that an unknown form is bridged.
 - Also fixed:
   - FRUN in a program the VM runs started a nested run on the C stack each time: a program that FRUNs itself crashed the host. It is a request, as RUN and CHAIN are: the VM leaves its program and what started it runs FRUN's (`BC_REQUEST_FRUN`, `bc_frun_file`). FRUN in an interpreted program ends it, as RUN does; it went on with the next statement. Test `t354`.
@@ -399,9 +399,21 @@ Status: every test program compiles but those whose error is the test's point (a
 
 ## Phase 8 — SHADOW on device
 
-- [ ] `OPTION COMPILE SHADOW`: wherever the VM computes a value (assignment right-hand side, IF/ELSEIF/DO/LOOP condition, drawing arguments), re-evaluate it with the interpreter and stop at the first bit that differs: `SHADOW: compiled 3.5, text 3.25`.
-- [ ] Skip checking where the interpreter would repeat a side effect: statements calling a user FUNCTION, `RND`, `TIMER`, `INKEY$`, `KEYDOWN(`, `MATH(RAND)` or `MM.INFO(`, as upstream does.
-- [ ] Depends on Phase 6 (the interpreter must see the same globals) and Phase 7 (the expression bridge is the re-evaluation path).
+- [x] `OPTION COMPILE SHADOW`: wherever the VM computes a value (assignment right-hand side, IF/ELSEIF/DO/LOOP condition, drawing arguments), re-evaluate it with the interpreter and stop at the first bit that differs: `SHADOW: compiled 3.5, text 3.25`.
+  - `Option.Compile` is `OPTION_COMPILE_OFF`, `_ON` or `_SHADOW` (0, 1, 2; `FileIO.h`). SHADOW compiles like ON, for RUN and FRUN, with `cs->shadow` set; `OPTION LIST` shows it and `MM.INFO(COMPILE)` reads `SHADOW` until a program runs.
+  - The checked values: an assignment's right-hand side (a scalar, an array element, a structure member), converted to the target's type first; IF, ELSEIF, DO, LOOP and WHILE conditions, by truth; FOR's start, limit and step, as the loop variable's type; INC's amount; each argument of BOX, RBOX, ARC, TRIANGLE, CIRCLE, LINE, PIXEL and TEXT.
+  - `OP_SHADOW kind:16 len:16 tokens`, emitted after the value with the text it was compiled from, tokenised as the expression bridge's is (`source_emit_expr_text`). It is a bridge site, so in a SUB it gets the locals its text names, without counting as a bridge for coverage. `bc_bridge_shadow` evaluates the text through `bc_bridge_call_fun(BC_BRIDGE_EVAL)` and compares bits (strings byte by byte, conditions by truth): `SHADOW: compiled 4, text 3`, `SHADOW: compiled "abc!", text "abc"`, `SHADOW: condition compiled 0, text 1`. It is an ordinary error, on the statement's line.
+  - Not checked: a literal; a value in an explicit `'!FAST` loop, which becomes register code (a loop the compiler would convert on its own stays bytecode under SHADOW).
+- [x] Skip checking where the interpreter would repeat a side effect: statements calling a user FUNCTION, `RND`, `TIMER`, `INKEY$`, `KEYDOWN(`, `MATH(RAND)` or `MM.INFO(`, as upstream does.
+  - `cs->shadow_impure` counts the calls compiled whose second evaluation would differ or act again: a FUNCTION, RND, TIMER, INKEY$, KEYDOWN, PIN, DATE$, TIME$, any MM.INFO, and MULSHR, which only the VM has. A value holding one, or any bridge (MATH(RAND) is one), is not checked.
+- [x] Depends on Phase 6 (the interpreter must see the same globals) and Phase 7 (the expression bridge is the re-evaluation path).
+- Host: `mmbasic_test f.bas --run-shadow` runs RUN under SHADOW; `--shadow-skew` changes each checked value first, to see a difference reported. The default compare run adds a fourth leg, SHADOW, whose output and status must equal the compiled RUN's, so every test in `tests/` is also checked under SHADOW. Tests `c12_shadow`, `c13_shadow_reports`; `c08` accepts SHADOW.
+- Found by SHADOW and fixed:
+  - A statement bridged in a SUB saw an unsuffixed `AS INTEGER` or `AS STRING` local or parameter as the default type (float): the sync made it without `T_IMPLIED`, so findvar ignored the type asked for, and the interpreter read the integer's bits as a float near 0. `total = a + b + Area(q)` gave 4617315517961601024. Test `t356`.
+- Also fixed:
+  - The jump peephole fused a compare with the jump after it by the last byte emitted alone. A condition the interpreter evaluates ends in its text, and `If Area(a) > LIMIT Then` ends in `T`, `OP_LE_F`'s value: the byte was deleted ("Expression syntax"). A compare fuses only when it is the last op emitted (`cs->cmp_end`). Test `t352`.
+
+Exit: every test program runs under SHADOW with no difference reported (390 in compare mode, the rest by `--run-shadow`); the benchmark corpus runs as under ON. `solar_eclipse` does not compile under either (its checks overflow the code under SHADOW).
 
 ## Phase 9 — Performance follow-ups
 

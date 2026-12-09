@@ -481,7 +481,8 @@ void bc_vm_error(BCVMState * vm, const char * msg, ...) {
 
     /* error() reports the program line the way the interpreter does. A
      * line run at the prompt has none: the host may dump the VM state. */
-    if (!OptionErrorSkip && !bc_vm_error_line_ptr() && bc_debug_state_hook) bc_debug_state_hook(vm);
+    if (!OptionErrorSkip && !bc_vm_error_line_ptr() && bc_debug_hooks && bc_debug_hooks->state)
+        bc_debug_hooks->state(vm);
     error("$", buf);
 }
 
@@ -2203,6 +2204,7 @@ void bc_vm_execute(BCVMState * vm) {
         [OP_BRIDGE_FUN_I] = &&op_bridge_fun_i,
         [OP_BRIDGE_FUN_F] = &&op_bridge_fun_f,
         [OP_BRIDGE_FUN_S] = &&op_bridge_fun_s,
+        [OP_SHADOW] = &&op_shadow,
 
         /* Housekeeping */
         [OP_LINE] = &&op_line,
@@ -4948,6 +4950,15 @@ op_bridge_fun_s: {
     const uint8_t * args = vm->pc;
     vm->pc += arg_len;
     bc_bridge_call_fun(vm, fun_idx, args, arg_len, T_STR);
+    DISPATCH();
+}
+
+op_shadow: {
+    uint16_t kind = READ_U16();
+    uint16_t text_len = READ_U16();
+    const uint8_t * text = vm->pc;
+    vm->pc += text_len;
+    bc_bridge_shadow(vm, kind, text, text_len);
     DISPATCH();
 }
 

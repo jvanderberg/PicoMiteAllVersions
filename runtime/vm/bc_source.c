@@ -110,6 +110,24 @@ static int source_parse_array_indices(BCSourceFrontend * fe, BCCompiler * cs, co
 static void source_emit_bridge_for_stmt(BCCompiler * cs, const char * stmt);
 static void source_bridge_because_fun(int tok_idx);
 static uint8_t source_parse_condition(BCSourceFrontend * fe, BCCompiler * cs, const char ** pp);
+/* Where the text of a value starts, and what the compiler had counted
+ * there: see source_shadow_wanted. */
+typedef struct {
+    const char * text;
+    uint32_t code;
+    uint16_t bridges, impure;
+} SourceShadowMark;
+static inline void source_shadow_mark(const BCCompiler * cs, const char * text, SourceShadowMark * m) {
+    m->text = text;
+    m->code = cs->code_len;
+    m->bridges = cs->bridges;
+    m->impure = cs->shadow_impure;
+}
+static int source_shadow_wanted(const BCSourceFrontend * fe, const BCCompiler * cs, const SourceShadowMark * m);
+static void source_shadow_check(const BCSourceFrontend * fe, BCCompiler * cs, const SourceShadowMark * m,
+                                const char * end, uint16_t kind);
+static uint8_t source_shadow_value(const BCSourceFrontend * fe, BCCompiler * cs, const SourceShadowMark * m,
+                                   const char * end, uint8_t etype, uint8_t want);
 static uint8_t source_parse_expression_bridged(BCSourceFrontend * fe, BCCompiler * cs, const char ** pp,
                                                const char * end, uint8_t want);
 static void source_emit_int_conversion(BCCompiler * cs, uint8_t type);
@@ -182,6 +200,7 @@ static void source_insert_byte(BCCompiler * cs, uint32_t pos, uint8_t b) {
     memmove(&cs->code[pos + 1], &cs->code[pos], cs->code_len - pos);
     cs->code[pos] = b;
     cs->code_len++;
+    if (cs->cmp_end != UINT32_MAX && pos < cs->cmp_end) cs->cmp_end++;
 }
 
 static void source_delete_bytes(BCCompiler * cs, uint32_t pos, uint32_t count) {
@@ -192,6 +211,14 @@ static void source_delete_bytes(BCCompiler * cs, uint32_t pos, uint32_t count) {
     }
     memmove(&cs->code[pos], &cs->code[pos + count], cs->code_len - (pos + count));
     cs->code_len -= count;
+    if (cs->cmp_end != UINT32_MAX && pos < cs->cmp_end)
+        cs->cmp_end = pos + count <= cs->cmp_end ? cs->cmp_end - count : UINT32_MAX;
+}
+
+/* Drops the code from len on. */
+static void source_truncate_code(BCCompiler * cs, uint32_t len) {
+    cs->code_len = len;
+    if (cs->cmp_end != UINT32_MAX && cs->cmp_end > len) cs->cmp_end = UINT32_MAX;
 }
 
 static int source_power_of_two_bits_i64(int64_t v) {
@@ -339,6 +366,14 @@ static int source_try_fuse_mov_assignment(BCCompiler * cs, uint32_t expr_start,
     return 1;
 }
 
+/* A numeric compare op. A jump emitted straight after it may fuse with it:
+ * only then, since the last byte of anything else (an operand, a bridged
+ * expression's text) may have a compare op's value. */
+static void source_emit_cmp_op(BCCompiler * cs, uint8_t op) {
+    bc_emit_byte(cs, op);
+    cs->cmp_end = cs->code_len;
+}
+
 static uint8_t source_jcmp_relation(uint8_t compare_op, uint8_t branch_op, uint8_t * jcmp_op) {
     if (branch_op != OP_JZ && branch_op != OP_JNZ) return 0;
     switch (compare_op) {
@@ -386,9 +421,10 @@ static uint8_t source_jcmp_relation(uint8_t compare_op, uint8_t branch_op, uint8
 static uint32_t source_emit_jmp_placeholder(BCCompiler * cs, uint8_t opcode) {
     uint8_t rel;
     uint8_t jcmp_op;
-    if (bc_opt_level >= 1 && cs->code_len > 0 &&
+    if (bc_opt_level >= 1 && cs->code_len > 0 && cs->code_len == cs->cmp_end &&
         (rel = source_jcmp_relation(cs->code[cs->code_len - 1], opcode, &jcmp_op)) != 0) {
         source_delete_bytes(cs, cs->code_len - 1, 1);
+        cs->cmp_end = UINT32_MAX;
         if (cs->has_error) return 0;
         bc_emit_byte(cs, jcmp_op);
         bc_emit_byte(cs, rel);
@@ -409,9 +445,10 @@ static void source_patch_jmp_here(BCCompiler * cs, uint32_t patch_addr) {
 static void source_emit_rel_jump(BCCompiler * cs, uint8_t opcode, uint32_t target_addr) {
     uint8_t rel;
     uint8_t jcmp_op;
-    if (bc_opt_level >= 1 && cs->code_len > 0 &&
+    if (bc_opt_level >= 1 && cs->code_len > 0 && cs->code_len == cs->cmp_end &&
         (rel = source_jcmp_relation(cs->code[cs->code_len - 1], opcode, &jcmp_op)) != 0) {
         source_delete_bytes(cs, cs->code_len - 1, 1);
+        cs->cmp_end = UINT32_MAX;
         if (cs->has_error) return;
         bc_emit_byte(cs, jcmp_op);
         bc_emit_byte(cs, rel);
@@ -1978,6 +2015,7 @@ static uint8_t source_parse_primary(BCSourceFrontend * fe, BCCompiler * cs, cons
 
     if (strncasecmp(p, "MM.INFO", 7) == 0) {
         const char * q = p + 7;
+        cs->shadow_impure++;
         source_skip_space(&q);
         if (*q != '(') {
             bc_set_error(cs, "Expected '(' after MM.INFO");
@@ -2146,24 +2184,28 @@ static uint8_t source_parse_primary(BCSourceFrontend * fe, BCCompiler * cs, cons
         const char * after_name = p;
         source_skip_space(&after_name);
         if (source_name_eq(name, name_len, "INKEY$")) {
+            cs->shadow_impure++;
             bc_emit_byte(cs, OP_STR_INKEY);
             *pp = p;
             return T_STR;
         }
 
         if (source_name_eq(name, name_len, "DATE$")) {
+            cs->shadow_impure++;
             source_emit_syscall_noaux(cs, BC_SYS_DATE_STR, 0);
             *pp = p;
             return T_STR;
         }
 
         if (source_name_eq(name, name_len, "TIME$")) {
+            cs->shadow_impure++;
             source_emit_syscall_noaux(cs, BC_SYS_TIME_STR, 0);
             *pp = p;
             return T_STR;
         }
 
         if (source_name_eq(name, name_len, "TIMER")) {
+            cs->shadow_impure++;
             bc_emit_byte(cs, OP_TIMER);
             *pp = p;
             return T_NBR;
@@ -2176,6 +2218,7 @@ static uint8_t source_parse_primary(BCSourceFrontend * fe, BCCompiler * cs, cons
         }
 
         if (source_name_eq(name, name_len, "RND")) {
+            cs->shadow_impure++;
             /* Interpreter's fun_rnd ignores its argument (Functions.c:950):
              * Rnd, Rnd(), Rnd(n) all produce a fresh random in [0,1).
              * Parse the optional arg for shape, then discard with DROP. */
@@ -2365,6 +2408,7 @@ static uint8_t source_parse_primary(BCSourceFrontend * fe, BCCompiler * cs, cons
         }
 
         if (source_name_eq(name, name_len, "KEYDOWN") && *after_name == '(') {
+            cs->shadow_impure++;
             p = after_name + 1;
             uint8_t arg_type = source_parse_expression(fe, cs, &p);
             source_emit_int_conversion(cs, arg_type);
@@ -2379,6 +2423,7 @@ static uint8_t source_parse_primary(BCSourceFrontend * fe, BCCompiler * cs, cons
         }
 
         if (source_name_eq(name, name_len, "PIN") && *after_name == '(') {
+            cs->shadow_impure++;
             p = after_name + 1;
             source_compile_pin_operand(fe, cs, &p);
             if (!source_expect_char(cs, &p, ')', "Expected ')' after PIN")) return 0;
@@ -2401,6 +2446,7 @@ static uint8_t source_parse_primary(BCSourceFrontend * fe, BCCompiler * cs, cons
         }
 
         if (source_name_eq(name, name_len, "MULSHR") && *after_name == '(') {
+            cs->shadow_impure++; /* (only the VM has it) */
             uint32_t a_start, a_end, b_start, b_end;
             p = after_name + 1;
             a_start = cs->code_len;
@@ -2566,7 +2612,7 @@ static uint8_t source_parse_primary(BCSourceFrontend * fe, BCCompiler * cs, cons
             if (cond_type == T_NBR) {
                 bc_emit_byte(cs, OP_PUSH_FLT);
                 bc_emit_f64(cs, 0.0);
-                bc_emit_byte(cs, OP_NE_F);
+                source_emit_cmp_op(cs, OP_NE_F);
             } else if (cond_type != T_INT)
                 bc_set_error(cs, "Expected a number");
             if (!source_expect_char(cs, &p, ',', "Syntax")) return 0;
@@ -2642,6 +2688,7 @@ static uint8_t source_parse_primary(BCSourceFrontend * fe, BCCompiler * cs, cons
                 *pp = p;
                 return 0;
             }
+            cs->shadow_impure++;
             bc_emit_byte(cs, OP_CALL_FUN);
             bc_emit_u16(cs, (uint16_t)sf_idx);
             bc_emit_byte(cs, (uint8_t)nargs);
@@ -3093,22 +3140,22 @@ static uint8_t source_emit_compare(BCCompiler * cs, uint8_t left, uint8_t right,
         if (right == T_INT) bc_emit_byte(cs, OP_CVT_I2F);
         switch (op) {
         case '=':
-            bc_emit_byte(cs, OP_EQ_F);
+            source_emit_cmp_op(cs, OP_EQ_F);
             break;
         case 'n':
-            bc_emit_byte(cs, OP_NE_F);
+            source_emit_cmp_op(cs, OP_NE_F);
             break;
         case '<':
-            bc_emit_byte(cs, OP_LT_F);
+            source_emit_cmp_op(cs, OP_LT_F);
             break;
         case '>':
-            bc_emit_byte(cs, OP_GT_F);
+            source_emit_cmp_op(cs, OP_GT_F);
             break;
         case 'l':
-            bc_emit_byte(cs, OP_LE_F);
+            source_emit_cmp_op(cs, OP_LE_F);
             break;
         case 'g':
-            bc_emit_byte(cs, OP_GE_F);
+            source_emit_cmp_op(cs, OP_GE_F);
             break;
         default:
             bc_set_error(cs, "Unsupported comparison");
@@ -3119,22 +3166,22 @@ static uint8_t source_emit_compare(BCCompiler * cs, uint8_t left, uint8_t right,
 
     switch (op) {
     case '=':
-        bc_emit_byte(cs, OP_EQ_I);
+        source_emit_cmp_op(cs, OP_EQ_I);
         break;
     case 'n':
-        bc_emit_byte(cs, OP_NE_I);
+        source_emit_cmp_op(cs, OP_NE_I);
         break;
     case '<':
-        bc_emit_byte(cs, OP_LT_I);
+        source_emit_cmp_op(cs, OP_LT_I);
         break;
     case '>':
-        bc_emit_byte(cs, OP_GT_I);
+        source_emit_cmp_op(cs, OP_GT_I);
         break;
     case 'l':
-        bc_emit_byte(cs, OP_LE_I);
+        source_emit_cmp_op(cs, OP_LE_I);
         break;
     case 'g':
-        bc_emit_byte(cs, OP_GE_I);
+        source_emit_cmp_op(cs, OP_GE_I);
         break;
     default:
         bc_set_error(cs, "Unsupported comparison");
@@ -3311,6 +3358,9 @@ static uint8_t source_parse_rhs(BCSourceFrontend * fe, BCCompiler * cs, const ch
     source_rhs_start = q;
     source_rhs_type = (vtype & T_STR) ? T_STR : (vtype & T_INT) ? T_INT
                                                                 : T_NBR;
+    const uint8_t want = source_rhs_type;
+    SourceShadowMark shadow;
+    source_shadow_mark(cs, q, &shadow);
     uint8_t etype = source_parse_expression_n(fe, cs, pp);
     source_rhs_start = saved_start;
     source_rhs_type = saved_type;
@@ -3325,7 +3375,7 @@ static uint8_t source_parse_rhs(BCSourceFrontend * fe, BCCompiler * cs, const ch
             etype = T_NBR;
         }
     }
-    return etype;
+    return source_shadow_value(fe, cs, &shadow, *pp, etype, want);
 }
 
 static void source_compile_assignment(BCSourceFrontend * fe, BCCompiler * cs, const char ** pp) {
@@ -3416,11 +3466,15 @@ static void source_compile_assignment(BCSourceFrontend * fe, BCCompiler * cs, co
                 return;
             }
             p++;
+            SourceShadowMark shadow;
+            source_shadow_mark(cs, p, &shadow);
             uint8_t etype = source_parse_expression(fe, cs, &p);
             if (cs->has_error) {
                 *pp = p;
                 return;
             }
+            if (leaf_type == T_STR || leaf_type == T_INT || leaf_type == T_NBR)
+                etype = source_shadow_value(fe, cs, &shadow, p, etype, (uint8_t)leaf_type);
             if ((leaf_type == T_STR) && !(etype & T_STR)) {
                 bc_set_error(cs, "Cannot assign numeric expression to string member");
                 *pp = p;
@@ -3489,11 +3543,15 @@ static void source_compile_assignment(BCSourceFrontend * fe, BCCompiler * cs, co
                 return;
             }
             p++;
+            SourceShadowMark shadow;
+            source_shadow_mark(cs, p, &shadow);
             uint8_t etype = source_parse_expression(fe, cs, &p);
             if (cs->has_error) {
                 *pp = p;
                 return;
             }
+            if (leaf_type == T_STR || leaf_type == T_INT || leaf_type == T_NBR)
+                etype = source_shadow_value(fe, cs, &shadow, p, etype, (uint8_t)leaf_type);
             if ((leaf_type == T_STR) && !(etype & T_STR)) {
                 bc_set_error(cs, "Cannot assign numeric expression to string member");
                 *pp = p;
@@ -3605,11 +3663,14 @@ static void source_compile_for(BCSourceFrontend * fe, BCCompiler * cs, const cha
 
     uint16_t var_slot = source_resolve_var(cs, name, name_len, vtype, 1, &is_local);
     const uint8_t want = vtype == T_INT ? T_INT : T_NBR;
+    SourceShadowMark shadow;
+    source_shadow_mark(cs, p, &shadow);
     uint8_t start_type = source_parse_expression_bridged(fe, cs, &p, source_find_keyword_outside_string(p, "TO"), want);
     if (cs->has_error) {
         *pp = p;
         return;
     }
+    start_type = source_shadow_value(fe, cs, &shadow, p, start_type, want);
     source_emit_store_converted(cs, var_slot, vtype, start_type, is_local);
 
     source_skip_space(&p);
@@ -3629,20 +3690,24 @@ static void source_compile_for(BCSourceFrontend * fe, BCCompiler * cs, const cha
         step_slot = source_alloc_hidden_slot(cs, vtype);
     }
 
+    source_shadow_mark(cs, p, &shadow);
     uint8_t limit_type = source_parse_expression_bridged(fe, cs, &p, source_find_keyword_outside_string(p, "STEP"), want);
     if (cs->has_error) {
         *pp = p;
         return;
     }
+    limit_type = source_shadow_value(fe, cs, &shadow, p, limit_type, want);
     source_emit_store_converted(cs, lim_slot, vtype, limit_type, lim_is_local);
 
     source_skip_space(&p);
     if (source_keyword(&p, "STEP")) {
+        source_shadow_mark(cs, p, &shadow);
         uint8_t step_type = source_parse_expression_bridged(fe, cs, &p, NULL, want);
         if (cs->has_error) {
             *pp = p;
             return;
         }
+        step_type = source_shadow_value(fe, cs, &shadow, p, step_type, want);
         source_emit_store_converted(cs, step_slot, vtype, step_type, lim_is_local);
     } else {
         if (vtype == T_INT)
@@ -4117,11 +4182,11 @@ static void source_compile_on(BCSourceFrontend * fe, BCCompiler * cs, const char
      * an in-range value past the target list simply falls through). */
     bc_emit_load_var(cs, slot, T_INT, is_local);
     bc_emit_byte(cs, OP_PUSH_ZERO);
-    bc_emit_byte(cs, OP_LT_I);
+    source_emit_cmp_op(cs, OP_LT_I);
     bc_emit_load_var(cs, slot, T_INT, is_local);
     bc_emit_byte(cs, OP_PUSH_INT);
     bc_emit_i64(cs, 255);
-    bc_emit_byte(cs, OP_GT_I);
+    source_emit_cmp_op(cs, OP_GT_I);
     bc_emit_byte(cs, OP_OR);
     uint32_t in_range = source_emit_jmp_placeholder(cs, OP_JZ);
     {
@@ -4148,7 +4213,7 @@ static void source_compile_on(BCSourceFrontend * fe, BCCompiler * cs, const char
         bc_emit_load_var(cs, slot, T_INT, is_local);
         bc_emit_byte(cs, OP_PUSH_INT);
         bc_emit_i64(cs, idx);
-        bc_emit_byte(cs, OP_EQ_I);
+        source_emit_cmp_op(cs, OP_EQ_I);
         uint32_t skip = source_emit_jmp_placeholder(cs, OP_JZ);
 
         source_emit_jump_to_target(fe, cs, &p, is_gosub ? OP_GOSUB : OP_JMP_ABS, "ON");
@@ -4223,14 +4288,14 @@ static void source_compile_const(BCSourceFrontend * fe, BCCompiler * cs, const c
             memcpy(&val, &cs->code[expr_start + 1], sizeof(val));
             cs->slots[slot].is_const = 1;
             cs->slots[slot].const_ival = val;
-            cs->code_len = expr_start; /* roll back — no runtime code needed */
+            source_truncate_code(cs, expr_start); /* roll back — no runtime code needed */
         } else if (expr_len == 9 && cs->code[expr_start] == OP_PUSH_FLT &&
                    (vtype & T_NBR)) {
             double val;
             memcpy(&val, &cs->code[expr_start + 1], sizeof(val));
             cs->slots[slot].is_const = 1;
             cs->slots[slot].const_fval = val;
-            cs->code_len = expr_start;
+            source_truncate_code(cs, expr_start);
         } else {
             source_emit_store_converted(cs, slot, vtype, etype, 0);
         }
@@ -4358,10 +4423,12 @@ static void source_emit_bridge_for_stmt(BCCompiler * cs, const char * stmt) {
     if (!source_try_bridge_stmt(cs, stmt, msg, sizeof(msg))) bc_set_error(cs, "%s", msg);
 }
 
-/* Emit a BRIDGE_FUN that has the interpreter evaluate the expression expr
- * to a value of type type. Returns 0, with the reason in msg, when the
+/* Emit op, field, then the length and tokens of the expression expr, for
+ * the interpreter to evaluate: a bridge (bridge set), counted as one, or a
+ * check of a value. Returns 0, with the reason in msg, when the
  * interpreter's tokeniser does not take it. */
-static int source_try_bridge_expr(BCCompiler * cs, const char * expr, uint8_t type, char * msg, size_t msg_len) {
+static int source_emit_expr_text(BCCompiler * cs, const char * expr, uint8_t op, uint16_t field, int bridge,
+                                 char * msg, size_t msg_len) {
     unsigned char saved_inpbuf[STRINGSIZE];
     unsigned char saved_tknbuf[STRINGSIZE];
     memcpy(saved_inpbuf, inpbuf, STRINGSIZE);
@@ -4387,11 +4454,14 @@ static int source_try_bridge_expr(BCCompiler * cs, const char * expr, uint8_t ty
             tp++;
         }
         uint16_t tok_len = (uint16_t)(tp - start);
-        source_bridge_because("expression", 10);
-        bc_note_bridge_site(cs);
-        bc_emit_byte(cs, type == T_STR ? OP_BRIDGE_FUN_S : type == T_INT ? OP_BRIDGE_FUN_I
-                                                                         : OP_BRIDGE_FUN_F);
-        bc_emit_u16(cs, BC_BRIDGE_EVAL);
+        if (bridge) {
+            source_bridge_because("expression", 10);
+            bc_note_bridge_site(cs);
+        } else {
+            bc_note_text_site(cs);
+        }
+        bc_emit_byte(cs, op);
+        bc_emit_u16(cs, field);
         bc_emit_u16(cs, tok_len);
         for (uint16_t i = 0; i < tok_len; i++) bc_emit_byte(cs, start[i]);
     }
@@ -4399,6 +4469,81 @@ static int source_try_bridge_expr(BCCompiler * cs, const char * expr, uint8_t ty
     memcpy(inpbuf, saved_inpbuf, STRINGSIZE);
     memcpy(tknbuf, saved_tknbuf, STRINGSIZE);
     return ok;
+}
+
+/* Emit a BRIDGE_FUN that has the interpreter evaluate the expression expr
+ * to a value of type type. Returns 0, with the reason in msg, when the
+ * interpreter's tokeniser does not take it. */
+static int source_try_bridge_expr(BCCompiler * cs, const char * expr, uint8_t type, char * msg, size_t msg_len) {
+    const uint8_t op = type == T_STR ? OP_BRIDGE_FUN_S : type == T_INT ? OP_BRIDGE_FUN_I
+                                                                       : OP_BRIDGE_FUN_F;
+    return source_emit_expr_text(cs, expr, op, BC_BRIDGE_EVAL, 1, msg, msg_len);
+}
+
+/* OPTION COMPILE SHADOW. Where the compiled code has a value (an
+ * assignment's right-hand side, a condition, FOR's start, limit and step,
+ * INC's amount, a drawing command's argument), OP_SHADOW has the
+ * interpreter evaluate the text it was compiled from and stops the program
+ * at the first bit that differs. Not where the text holds a call a second
+ * evaluation would make again, with another value or effect (a FUNCTION,
+ * RND, TIMER, INKEY$, KEYDOWN, PIN, DATE$, TIME$, MM.INFO), one only the VM
+ * has (MULSHR), or a bridge, which the interpreter evaluates already; nor
+ * in a '!FAST loop, which becomes register code. */
+static int source_shadow_wanted(const BCSourceFrontend * fe, const BCCompiler * cs, const SourceShadowMark * m) {
+    return cs->shadow && !cs->has_error && !fe->fast_next_loop && cs->bridges == m->bridges &&
+           cs->shadow_impure == m->impure;
+}
+
+/* A number or string written out, compiled to a constant: nothing to check. */
+static int source_shadow_is_literal(const BCCompiler * cs, uint32_t code, const char * expr, size_t len) {
+    if (code >= cs->code_len) return 0;
+    const uint8_t op = cs->code[code];
+    const uint32_t n = cs->code_len - code;
+    if (expr[0] == '"') {
+        const char * q = strchr(expr + 1, '"');
+        return op == OP_PUSH_STR && n == 3 && q && (size_t)(q - expr) == len - 1;
+    }
+    if (!((op == OP_PUSH_INT || op == OP_PUSH_FLT) && n == 9) && !((op == OP_PUSH_ZERO || op == OP_PUSH_ONE) && n == 1))
+        return 0;
+    for (size_t i = 0; i < len; i++)
+        if (!isdigit((unsigned char)expr[i]) && expr[i] != '.') return 0;
+    return 1;
+}
+
+static void source_shadow_check(const BCSourceFrontend * fe, BCCompiler * cs, const SourceShadowMark * m,
+                                const char * end, uint16_t kind) {
+    if (!source_shadow_wanted(fe, cs, m)) return;
+    const char * start = m->text;
+    source_skip_space(&start);
+    if (!end) end = start + strlen(start);
+    if (end <= start) return;
+    size_t len = (size_t)(end - start);
+    while (len > 0 && (start[len - 1] == ' ' || start[len - 1] == '\t')) len--;
+    if (len == 0 || len > STRINGSIZE - 2) return;
+    char expr[STRINGSIZE];
+    memcpy(expr, start, len);
+    expr[len] = 0;
+    if (source_shadow_is_literal(cs, m->code, expr, len)) return;
+    char msg[MAXERRMSG];
+    source_emit_expr_text(cs, expr, OP_SHADOW, kind, 0, msg, sizeof(msg)); /* (none, if it does not tokenise) */
+}
+
+/* The value of type etype just compiled from the text at m, to end, as
+ * want (T_INT, T_NBR or T_STR) and checked under OPTION COMPILE SHADOW.
+ * Returns the type now on the stack: etype unless it was converted. */
+static uint8_t source_shadow_value(const BCSourceFrontend * fe, BCCompiler * cs, const SourceShadowMark * m,
+                                   const char * end, uint8_t etype, uint8_t want) {
+    if (!source_shadow_wanted(fe, cs, m)) return etype;
+    if (want == T_STR) {
+        if (etype != T_STR) return etype;
+    } else if (etype == T_INT || etype == T_NBR) {
+        if (etype != want) bc_emit_byte(cs, want == T_INT ? OP_CVT_F2I : OP_CVT_I2F);
+        etype = want;
+    } else {
+        return etype;
+    }
+    source_shadow_check(fe, cs, m, end, etype);
+    return etype;
 }
 
 static int source_stmt_contains_ctrlval_call(const char * stmt) {
@@ -4962,7 +5107,10 @@ static void source_compile_inc(BCSourceFrontend * fe, BCCompiler * cs, const cha
         uint8_t amount_type;
         if (*p == ',') {
             p++;
+            SourceShadowMark shadow;
+            source_shadow_mark(cs, p, &shadow);
             amount_type = source_parse_expression(fe, cs, &p);
+            amount_type = source_shadow_value(fe, cs, &shadow, p, amount_type, amount_type);
         } else {
             bc_emit_byte(cs, OP_PUSH_ONE);
             amount_type = T_INT;
@@ -4983,7 +5131,10 @@ static void source_compile_inc(BCSourceFrontend * fe, BCCompiler * cs, const cha
     uint8_t amount_type;
     if (*p == ',') {
         p++;
+        SourceShadowMark shadow;
+        source_shadow_mark(cs, p, &shadow);
         amount_type = source_parse_expression(fe, cs, &p);
+        amount_type = source_shadow_value(fe, cs, &shadow, p, amount_type, amount_type);
     } else {
         bc_emit_byte(cs, OP_PUSH_ONE);
         amount_type = T_INT;
@@ -5263,7 +5414,7 @@ static int source_try_emit_ref_arg(BCSourceFrontend * fe, BCCompiler * cs, const
         uint16_t loaded;
         memcpy(&loaded, &cs->code[start + 1], 2); // (as bc_emit_u16 wrote it)
         if (loaded != slot || !(op == OP_LOAD_I || op == OP_LOAD_F || op == OP_LOAD_S)) return 1;
-        cs->code_len = start;
+        source_truncate_code(cs, start);
     } else if (is_array || actual_type != param_type) {
         return 0;
     }
@@ -5376,7 +5527,7 @@ static int source_compile_call_args(BCSourceFrontend * fe, BCCompiler * cs, cons
     /* More arguments than parameters: the interpreter raises the error when
      * the call runs, before it evaluates any of them. */
     if (!cs->has_error && sf_idx >= 0 && nargs > cs->subfuns[sf_idx].nparams) {
-        cs->code_len = args_start;
+        source_truncate_code(cs, args_start);
         const char * msg = "Argument list";
         uint16_t midx = bc_add_constant_string(cs, (const uint8_t *)msg, (int)strlen(msg));
         bc_emit_byte(cs, OP_PUSH_STR);
@@ -6848,7 +6999,7 @@ static int source_convert_fast_loop(BCCompiler * cs, uint32_t loop_start,
     }
 
     /* --- Replace loop bytecode with OP_FAST_LOOP --- */
-    cs->code_len = loop_start;
+    source_truncate_code(cs, loop_start);
 
     /* Calculate total payload size */
     uint32_t global_map_size = fc.nglobals * 2;
@@ -8676,9 +8827,12 @@ static void source_compile_gfx_args(BCSourceFrontend * fe, BCCompiler * cs, cons
             }
         }
         if (!present) {
+            SourceShadowMark shadow;
+            source_shadow_mark(cs, start, &shadow);
             int rc = source_compile_expr_slice(fe, cs, start, end, &type);
             if (rc < 0) return;
             present = rc > 0;
+            if (present) type = source_shadow_value(fe, cs, &shadow, end, type, type);
         }
 
         if (present) {
@@ -9027,7 +9181,7 @@ static void source_emit_stmt_marker(BCCompiler * cs) {
 /* What a statement's compile adds to the compiler, to take it back. Every
  * table a plain statement writes to is appended to. */
 typedef struct {
-    uint32_t code_len, const_pool_len, stmt_link;
+    uint32_t code_len, const_pool_len, stmt_link, cmp_end;
     uint16_t const_count, slot_count, next_hidden_slot, subfun_count, fixup_count, linemap_count;
     uint16_t labelmap_count, local_count, local_meta_count, data_count, bsite_pending_count;
     uint16_t bridges;
@@ -9040,6 +9194,7 @@ typedef struct {
 
 static void source_checkpoint(const BCCompiler * cs, SourceCheckpoint * ck) {
     ck->code_len = cs->code_len;
+    ck->cmp_end = cs->cmp_end;
     ck->const_pool_len = cs->const_pool_len;
     ck->stmt_link = cs->stmt_link;
     ck->const_count = cs->const_count;
@@ -9063,6 +9218,7 @@ static void source_checkpoint(const BCCompiler * cs, SourceCheckpoint * ck) {
 
 static void source_rollback(BCCompiler * cs, const SourceCheckpoint * ck) {
     cs->code_len = ck->code_len;
+    cs->cmp_end = ck->cmp_end;
     cs->const_pool_len = ck->const_pool_len;
     cs->stmt_link = ck->stmt_link;
     cs->const_count = ck->const_count;
@@ -9137,7 +9293,7 @@ static void source_note_bridged_stmt(BCCompiler * cs) {
         cs->bridge_line = cs->current_line;
         snprintf(cs->bridge_why, sizeof(cs->bridge_why), "%s", why);
     }
-    if (bc_report_bridge_hook) bc_report_bridge_hook(cs->current_line, why);
+    if (bc_debug_hooks && bc_debug_hooks->report_bridge) bc_debug_hooks->report_bridge(cs->current_line, why);
 }
 
 static void source_compile_stmt_or_bridge(BCSourceFrontend * fe, BCCompiler * cs, const char * stmt) {
@@ -9248,7 +9404,11 @@ static uint8_t source_parse_expression_bridged(BCSourceFrontend * fe, BCCompiler
 
 /* A condition, to the end of the text: see source_parse_expression_bridged */
 static uint8_t source_parse_condition(BCSourceFrontend * fe, BCCompiler * cs, const char ** pp) {
-    return source_parse_expression_bridged(fe, cs, pp, NULL, T_NBR);
+    SourceShadowMark shadow;
+    source_shadow_mark(cs, *pp, &shadow);
+    uint8_t type = source_parse_expression_bridged(fe, cs, pp, NULL, T_NBR);
+    if (type == T_INT || type == T_NBR) source_shadow_check(fe, cs, &shadow, *pp, (uint16_t)(type | BC_SHADOW_COND));
+    return type;
 }
 
 static void source_compile_statement_list(BCSourceFrontend * fe, BCCompiler * cs, const char * text,

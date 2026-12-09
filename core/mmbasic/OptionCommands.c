@@ -50,7 +50,8 @@ static void option_set_fkey(unsigned char * arg, unsigned char * dst, size_t dst
 }
 
 void option_print_common(void) {
-    if (Option.Compile == 1) MMPrintString("OPTION COMPILE ON\r\n");
+    if (Option.Compile == OPTION_COMPILE_ON) MMPrintString("OPTION COMPILE ON\r\n");
+    if (Option.Compile == OPTION_COMPILE_SHADOW) MMPrintString("OPTION COMPILE SHADOW\r\n");
 }
 
 bool option_command_handle_common(unsigned char * cmdline, bool clear_display_on_default_colours) {
@@ -130,11 +131,11 @@ bool option_command_handle_common(unsigned char * cmdline, bool clear_display_on
     if (tp) {
         unsigned char mode;
         if (checkstring(tp, (unsigned char *)"ON"))
-            mode = 1;
+            mode = OPTION_COMPILE_ON;
         else if (checkstring(tp, (unsigned char *)"OFF"))
-            mode = 0;
+            mode = OPTION_COMPILE_OFF;
         else if (checkstring(tp, (unsigned char *)"SHADOW"))
-            error("OPTION COMPILE SHADOW is not supported");
+            mode = OPTION_COMPILE_SHADOW;
         else
             error("Syntax");
         if (Option.Compile != mode) {

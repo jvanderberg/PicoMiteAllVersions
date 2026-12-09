@@ -5,7 +5,7 @@
 # Each tests/compile_option/*.bas file runs once, by default with
 # --run-compiled (RUN under OPTION COMPILE ON). Header lines:
 #
-#   ' MODE: <mmbasic_test flag>        run mode instead of --run-compiled
+#   ' MODE: <mmbasic_test flags>       run mode instead of --run-compiled
 #   ' EXPECT_COMPILE: <text>           MM.INFO(COMPILE) after the run starts
 #                                      with <text>
 #   ' EXPECT_OUTPUT: <text>            the output contains <text> (repeatable)
@@ -69,7 +69,8 @@ for f in tests/compile_option/*.bas; do
     expect_error=$(header_values "$f" EXPECT_ERROR | head -1)
 
     out=$(mktemp)
-    run_with_timeout "$out" "$f" "$mode"
+    # shellcheck disable=SC2086 # MODE may hold more than one flag
+    run_with_timeout "$out" "$f" $mode
     ec=$?
     problems=""
 

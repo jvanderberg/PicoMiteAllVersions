@@ -17,11 +17,8 @@
  * prints its checkpoints */
 int bc_debug_enabled = 0;
 
-/* Host debugging aids (bc_disasm.c), installed by a port that links them. */
-void (*bc_debug_disasm_hook)(BCCompiler * cs) = NULL;
-void (*bc_report_bridge_hook)(int line, const char * why) = NULL;
-void (*bc_report_run_hook)(int line) = NULL;
-void (*bc_debug_state_hook)(BCVMState * vm) = NULL;
+/* Host debugging aids, installed by a port that links them. */
+const BCDebugHooks * bc_debug_hooks = NULL;
 
 /* Output helper: works on both host and device */
 static char dbg_buf[256];

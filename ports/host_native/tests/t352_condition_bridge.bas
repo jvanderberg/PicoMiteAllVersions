@@ -70,6 +70,15 @@ Print "read "; l$
 If Eof(#f) Then GoSub sub1 : Print "back"
 Close #f
 Kill "t352.txt"
+' a bridged condition whose text ends in a letter with a compare op's value
+LIMIT = 10
+If Area(a) > LIMIT Then Print "over" Else Print "under"
+n = 0
+Do While Area(a) < 3 * LIMIT
+  Grow a
+  n = n + 1
+Loop
+Print n
 End
 sub1:
 Print "in sub1"

@@ -75,6 +75,7 @@ static const mm_runtime_adapter host_boot_adapter = {
 static char interp_output[CAPTURE_SIZE];
 static char vm_output[CAPTURE_SIZE];
 static char compiled_output[CAPTURE_SIZE];
+static char shadow_output[CAPTURE_SIZE];
 
 /* A program the loader refuses (a line over 255 characters): the error it
  * printed, reported by the interpreter and compiled-RUN legs as their run. */
@@ -425,6 +426,28 @@ static int run_bytecode_vm_source(const char * source, const char * source_name,
  * a device takes: the VM when the program compiles, the interpreter when it
  * doesn't. Returns 0 on normal completion, non-zero on error.
  */
+/* The OPTION COMPILE value --run-compiled runs under: ON, or SHADOW for
+ * --run-shadow. */
+static unsigned char run_compile_mode = OPTION_COMPILE_ON;
+
+/* --shadow-skew: each value OPTION COMPILE SHADOW checks is changed before
+ * the check, so a test sees how a difference is reported. */
+static void shadow_skew(uint16_t kind, BCValue * v) {
+    const uint8_t type = (uint8_t)(kind & 0xFF);
+    if (kind & BC_SHADOW_COND) {
+        if (type == T_NBR)
+            v->f = v->f == 0;
+        else
+            v->i = v->i == 0;
+    } else if (type == T_STR) {
+        if (v->s[0] < 255) v->s[++v->s[0]] = '!';
+    } else if (type == T_NBR) {
+        v->f += 0.25;
+    } else {
+        v->i += 1;
+    }
+}
+
 static int run_compiled(char * output, int outsize) {
     if (g_load_failed) {
         snprintf(output, outsize, "%s", load_output);
@@ -442,7 +465,7 @@ static int run_compiled(char * output, int outsize) {
     MMerrno = 0;
     host_error_reported = 0;
     mmbasic_runtime_port_begin();
-    Option.Compile = 1;
+    Option.Compile = run_compile_mode;
     if (setjmp(mark) == 0) {
         mark_armed = 1;
         CurrentLinePtr = NULL;
@@ -623,8 +646,10 @@ int main(int argc, char ** argv) {
     int report_vm = 0;
     int opt_level = 1;
     const char * immediate_line = NULL;
-    bc_debug_disasm_hook = bc_disassemble;
-    bc_debug_state_hook = bc_dump_vm_state;
+    static BCDebugHooks hooks;
+    hooks.disasm = bc_disassemble;
+    hooks.state = bc_dump_vm_state;
+    bc_debug_hooks = &hooks;
     PixelAssert pixel_asserts[MAX_PIXEL_ASSERTS];
     int pixel_assert_count = 0;
     int compare_framebuffer = 0;
@@ -642,6 +667,8 @@ int main(int argc, char ** argv) {
         printf("  %s program.bas --vm -O1 Enable VM frontend peephole opts\n", argv[0]);
         printf("  %s program.bas --vm-source Alias for --vm\n", argv[0]);
         printf("  %s program.bas --run-compiled RUN with OPTION COMPILE ON only\n", argv[0]);
+        printf("  %s program.bas --run-shadow RUN with OPTION COMPILE SHADOW only\n", argv[0]);
+        printf("  %s program.bas --run-shadow --shadow-skew  ...with each checked value changed\n", argv[0]);
         printf("  %s program.bas --source-compare Alias for default compare\n", argv[0]);
         printf("  %s program.bas --interp --timeout-ms 100 --screenshot out.ppm\n", argv[0]);
         printf("  %s program.bas --vm --assert-pixel 10,20,FF0000\n", argv[0]);
@@ -771,6 +798,11 @@ int main(int argc, char ** argv) {
             mode = MODE_VM_SOURCE_ONLY;
         else if (strcmp(argv[i], "--run-compiled") == 0)
             mode = MODE_RUN_COMPILED_ONLY;
+        else if (strcmp(argv[i], "--run-shadow") == 0) {
+            mode = MODE_RUN_COMPILED_ONLY;
+            run_compile_mode = OPTION_COMPILE_SHADOW;
+        } else if (strcmp(argv[i], "--shadow-skew") == 0)
+            hooks.shadow_skew = shadow_skew;
         else if (strcmp(argv[i], "--source-compare") == 0)
             mode = MODE_SOURCE_COMPARE;
         else if (strcmp(argv[i], "--immediate") == 0 && i + 1 < argc) {
@@ -1009,8 +1041,8 @@ int main(int argc, char ** argv) {
     if (mode == MODE_VM_SOURCE_ONLY) {
         bc_debug_enabled = dump_vm_disasm ? 1 : 0;
         if (report_vm) {
-            bc_report_bridge_hook = vm_report_bridge;
-            bc_report_run_hook = vm_report_run;
+            hooks.report_bridge = vm_report_bridge;
+            hooks.report_run = vm_report_run;
         }
         printf("--- Bytecode VM Source Frontend ---\n");
         int rc = run_bytecode_vm_source(source_text, filename, vm_output, CAPTURE_SIZE);
@@ -1030,6 +1062,7 @@ int main(int argc, char ** argv) {
     }
 
     if (mode == MODE_RUN_COMPILED_ONLY) {
+        bc_debug_enabled = dump_vm_disasm ? 1 : 0;
         printf("--- Compiled RUN ---\n");
         int rc = run_compiled(compiled_output, CAPTURE_SIZE);
         printf("%s", compiled_output);
@@ -1086,10 +1119,28 @@ int main(int argc, char ** argv) {
             fb3_failures = compare_framebuffer_snapshot(&interp_frame);
         }
 
+        /* The same RUN under OPTION COMPILE SHADOW: every value it checks
+         * agrees with the interpreter, so it does what the compiled RUN did. */
+        printf("--- Compiled SHADOW ---\n");
+        load_test_program(source_text);
+        bc_alloc_reset();
+        run_compile_mode = OPTION_COMPILE_SHADOW;
+        int r4 = run_compiled(shadow_output, CAPTURE_SIZE);
+        run_compile_mode = OPTION_COMPILE_ON;
+        const int shadow_ok = r4 == r3 && strcmp(shadow_output, compiled_output) == 0;
+
         printf("\n--- Results ---\n");
         printf("Interpreter: %s\n", r1 == 0 ? "OK" : (r1 == 2 ? "TIMEOUT" : "ERROR"));
         printf("Bytecode VM Source: %s\n", r2 == 0 ? "OK" : (r2 == 2 ? "TIMEOUT" : "ERROR"));
         printf("Compiled RUN: %s [%s]\n", r3 == 0 ? "OK" : (r3 == 2 ? "TIMEOUT" : "ERROR"), compile_status);
+        printf("Compiled SHADOW: %s\n", shadow_ok ? "OK" : "MISMATCH");
+        if (!shadow_ok) {
+            printf("\nCompiled RUN output:\n---\n%s\n---\n\n", compiled_output);
+            printf("Compiled SHADOW output:\n---\n%s\n---\n\n", shadow_output);
+            free(source_text);
+            free_framebuffer_snapshot(&interp_frame);
+            return 1;
+        }
 
         /* Negative test: both engines must reject this input. */
         char expect_substr[256];
