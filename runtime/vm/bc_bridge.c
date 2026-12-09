@@ -14,6 +14,9 @@
 #include "bytecode.h"
 #include "bc_alloc.h"
 #include "bc_compile_option.h"
+#include "MM_Misc.h"
+#include "hal/hal_gui_controls.h"
+#include "runtime/runtime.h"
 
 /* ------------------------------------------------------------------ */
 /*  Variable sync: VM globals <-> MMBasic variable table               */
@@ -510,6 +513,67 @@ void bc_bridge_import(BCVMState * vm) {
     slot_map_initialized = 1;
     sync_mmbasic_to_vm(vm);
     OptionExplicit = saved_explicit;
+}
+
+int bc_bridge_interrupt_target(BCVMState * vm, unsigned char * intaddr, uint8_t ** code, const uint8_t ** name,
+                               int * name_len) {
+    const BCCompiler * cs = vm->compiler;
+    *code = NULL;
+    if (commandtbl_is_cmd(intaddr) && ((intaddr[0] & 0x7f) | ((intaddr[1] & 0x7f) << 7)) == cmdSUB) {
+        const unsigned char * n = intaddr + 2; // the SUB's name follows its token
+        int len = 0;
+        while (len < MAXVARLEN && isnamechar(n[len])) len++;
+        *name = n;
+        *name_len = len;
+        for (int i = 0; i < cs->subfun_count; i++)
+            if (cs->subfuns[i].return_type == 0 && strncasecmp(cs->subfuns[i].name, (const char *)n, len) == 0 &&
+                cs->subfuns[i].name[len] == 0)
+                return i;
+        return -1;
+    }
+    /* the start of a line: its number, its label or both */
+    const unsigned char * p = intaddr;
+    int nbr = -1;
+    if (*p == T_NEWLINE) p++;
+    if (*p == T_LINENBR) {
+        nbr = (p[1] << 8) | p[2];
+        p += 3;
+    }
+    if (*p == T_LABEL) {
+        int len = p[1];
+        for (uint16_t i = 0; i < cs->run_label_count; i++)
+            if (strncasecmp(cs->run_labels[i].name, (const char *)p + 2, len) == 0 && cs->run_labels[i].name[len] == 0) {
+                *code = vm->bytecode + cs->run_labels[i].offset;
+                return -1;
+            }
+    }
+    for (uint16_t i = 0; nbr >= 0 && i < cs->line_target_count; i++)
+        if (cs->line_targets[i].lineno == nbr) {
+            *code = vm->bytecode + cs->line_targets[i].offset;
+            break;
+        }
+    return -1;
+}
+
+void bc_bridge_interrupt_begin(BCVMState * vm, uint8_t * resume, const uint8_t * name, int name_len) {
+    InterruptReturn = resume;
+    mmbasic_runtime_interrupt_save_error_state(&vm->int_save_skip, vm->int_save_msg, sizeof(vm->int_save_msg),
+                                               &vm->int_save_errno, &OptionErrorSkip, MMErrMsg, &MMerrno);
+    if (name_len) memcpy(CurrentInterruptName, name, name_len);
+    CurrentInterruptName[name_len] = 0;
+}
+
+void bc_bridge_interrupt_end(BCVMState * vm) {
+    InterruptReturn = NULL;
+    IntSignal(); // scan once more: another interrupt may be due, or a level one still true
+    g_TempMemoryIsChanged = true;
+    CurrentInterruptName[0] = 0;
+    hal_gui_controls_post_irq_redraw();
+    mmbasic_runtime_interrupt_restore_error_state(vm->int_save_skip, vm->int_save_msg, vm->int_save_errno,
+                                                  &OptionErrorSkip, MMErrMsg, &MMerrno);
+    /* the interpreter adds one for its IRETURN statement, which counts against
+     * ON ERROR SKIP; no statement ends the VM's interrupt */
+    OptionErrorSkip = vm->int_save_skip;
 }
 
 /* The storage behind a local slot: the slot itself, or the caller's cell

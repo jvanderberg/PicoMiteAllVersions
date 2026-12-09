@@ -160,16 +160,14 @@ addresses that.
 **whole-program fallback**: if the program doesn't compile, RUN runs it
 interpreted and `MM.INFO(COMPILE)` says why. Every later phase widens what
 compiles; Phase 7 replaces whole-program fallback with per-statement
-fallback. Until Phase 5 makes interrupts work in the VM (C1), a program that
-arms an interrupt (`SETTICK`, `SETPIN … , INT`, `ON KEY`, and the other
-`IntSignal` sources) also runs interpreted, with that reason. The default is
-**OFF**.
+fallback. Until Phase 5 made interrupts work in the VM (C1), a program that
+armed an interrupt also ran interpreted. The default is **OFF**.
 
 - [x] **Option storage:** `Option.Compile` takes one byte of the old `spare3[3]` (`FileIO.h:194`), so the layout doesn't change and nobody's options reset; OPTIONS.INI carries it as `Compile`. Values ON / OFF, default OFF; SHADOW is rejected with an error until Phase 8. Accepted in a program as well as at the prompt, as upstream; it saves only when the value changes. `OPTION LIST` shows `OPTION COMPILE ON` on every port (`option_print_common()`). On builds without the VM the option is accepted and RUN stays interpreted.
 - [x] **The `do_run()` hook** (`Commands.c`), after `PrepareProgram()`: `bc_run_compiled_program()` lists the program with `llist()`, one text line per program line, compiles it, and runs it on the VM against the `ProgMemory` and `subfun[]` that RUN already prepared, with no second tokenised copy. This covers `RUN`, `RUN "file"`, AUTORUN and the editor. From the prompt the command line then ends as at the end of a program; from a running program, control returns to the prompt.
 - [x] **Library:** run interpreted, reason `library in use`.
-- [x] **Whole-program fallback** (until Phase 7): RUN interprets the program, silently, when it uses a library, fails to compile, runs out of memory compiling, or arms an interrupt (until C1). The compiler flags `SETTICK`, `IRETURN`, `INTERRUPT`, `IR`, `KEYPAD`, `ON KEY`, `ON PS2`, `SETPIN … INTH/INTL/INTB`, and any command given a SUB name as an argument (`PLAY … , done`, `GUI INTERRUPT down`, …).
-- [x] **`MM.INFO(COMPILE)`** returns `OFF`, `ON` (nothing run yet), `VM`, or `TEXT: <reason>` (`interrupt (SETTICK)`, `compile error at line N: …`, `library in use`, `not enough memory to compile`, …) on all four `fun_info` implementations, and from compiled code. The `n% compiled` figure comes with Phase 7's coverage counters.
+- [x] **Whole-program fallback** (until Phase 7): RUN interprets the program, silently, when it uses a library, fails to compile, or runs out of memory compiling. (A program that armed an interrupt also fell back until Phase 5.)
+- [x] **`MM.INFO(COMPILE)`** returns `OFF`, `ON` (nothing run yet), `VM`, or `TEXT: <reason>` (`compile error at line N: …`, `library in use`, `not enough memory to compile`, …) on all four `fun_info` implementations, and from compiled code. The `n% compiled` figure comes with Phase 7's coverage counters.
 - [x] Bare `FRUN` (no file) compiles the program in memory; `FRUN "file"` is unchanged.
 - [ ] **Optional:** cache the compiled program keyed by a CRC of program + library, as upstream does, if compile time on device is noticeable. Measure first.
 - [x] Host tests: compare mode runs a third leg, `RUN` under `OPTION COMPILE ON` (`mmbasic_test --run-compiled` runs it alone), and checks its output against the interpreter's. `run_tests.sh` reports how many tests ran on the VM. `run_compile_option_tests.sh` (gated in `validate_all.sh`) covers the option, OPTION LIST, each fallback reason, MM.INFO(COMPILE) and bare FRUN. Scripted host runs no longer read or write `options.ini`, so one test's OPTION settings can't reach another.
@@ -310,12 +308,19 @@ The VM fidelity work that depends on Phase 4: bridged locals change shape
 with locals on a stack (4.6) and heap variable records (4.7), and the VM's
 interrupt check relies on interrupt sources signalling (4.3).
 
-- [ ] **Bridge state flow:** local strings get their own storage (C2); by-ref parameters go through `local_ref_val` (C3); local arrays sync back and rebind (C4).
-- [ ] **Interrupts under FRUN (C1).** The VM dispatches interrupts itself:
-  - On a pending interrupt at a statement boundary, push a VM frame and call the interrupt SUB as a compiled call; IRETURN / END SUB returns to the VM.
-  - Interrupt SUBs the VM can't compile run through the bridge, with `InterruptReturn` honoured.
-  - Test with Phase 0's tick timer; `t259`–`t261` then run in every leg.
-  - `OPTION COMPILE` stops falling back to the interpreter when a program arms an interrupt.
+- [x] **Bridge state flow.** C2 (local strings) and C3 (by-reference parameters through `local_ref_val`) were fixed with Phase 3 and are covered by `t318` and `t328`. C4 does not arise: REDIM and ERASE find only globals, in upstream's interpreter as in ours ("Cannot find a"), and a bridged statement that writes a local array's elements writes the VM's own data, which the bridge hands over as a pointer variable.
+  - A string array element passed to a SUB or FUNCTION was not passed by reference in the VM: the callee's cell was read from inside the packed string data, so its writes were lost and element 0 was overwritten with a pointer (a crash in the baseline build). `OP_PUSHREF_AELEM` now marks a string element (flag 2) and the parameter is bound to the element's bytes, with the element's LENGTH (`BC_STK_SREF_SELEM`). Test `t344` (own writes, bridged writes, a reference passed on, a FUNCTION, LENGTH).
+- [x] **Interrupts under FRUN (C1).** The interpreter's dispatchers are split into finding a due interrupt (`IntDue()`: the Pico's in `MM_Misc.c`, `mmbasic_runtime_interrupt_due()` for host, ESP32 and pc386) and entering it, so the VM enters it its own way:
+  - The VM takes an interrupt between statements: at every backward jump (loops, a GOTO back, a GOTO to a line worked out at run time) when `IntReady` is set, as well as every 1024 jumps when it checks for a break, and in PAUSE.
+  - A SUB handler is pushed as a compiled call whose frame is marked (`BCCallFrame.is_interrupt`); its return ends the interrupt. A label or numbered line handler is jumped to and ends with the compiled IRETURN (`OP_IRETURN`); IRETURN in the handler SUB ends it there. A SUB the interpreter owns runs through the bridge. IRETURN in a FUNCTION does not compile, so such a program runs interpreted; IRETURN outside an interrupt is "Not in interrupt".
+  - The interrupted code's ON ERROR state, MM.ERRNO, MM.ERRMSG$, line and resume point are saved and given back, as the interpreter's IRETURN does, and `InterruptReturn` is set while it runs, so nothing nests.
+  - PAUSE follows the interpreter's: fractions of a millisecond count (the VM rounded to whole milliseconds), under 1.5 ms is a busy wait, an interrupted PAUSE waits out its time from when it started, and a PAUSE in an interrupt is not broken into.
+  - A `'!FAST` / `'!ASM` block holds its variables in registers, so an interrupt waits for it to end; `checkint` polls only for a break (`docs/asm-syntax.md`).
+  - `OPTION COMPILE` no longer falls back when a program arms an interrupt; the compiler's detection of interrupt use is gone. `c02`–`c05` now expect `VM`, and `t259`–`t261`, `t333` run in every leg.
+  - The host and ESP32 dispatcher now leaves interrupts alone at the prompt, as the Pico's does (under FRUN it set `InterruptReturn` to a stale `nextstmt`, which blocked every later interrupt).
+  - pc386 uses the shared dispatcher with an adapter (watchdog and SETTICK clock in its service hook). Its own dispatcher sent a SUB handler to the SUB statement, which skipped the body and left `InterruptReturn` set; it also kept no error state.
+  - Test `t345` (label and numbered line handlers, FOR, DO and GOTO loops, a FUNCTION's loop mid-expression, PAUSE timing, PAUSE in a handler, IRETURN in a SUB, "Not in interrupt").
+  - Cost: one load of `IntReady` per backward jump. Host built `-O2`, two interleaved runs of `run_benchmarks.sh`: no VM kernel slower beyond noise (empty FOR loop +0–1%, knivd −0.3%, sieve −3%, julia −14% from code layout); a bare `For i% = 1 To 20000000 : Next` 62 → 69 ms (+11%, 0.35 ns per pass), a DO loop unchanged. The `-O0` host build, which inlines nothing, shows the same loop 13% slower. Taking the interrupt at the next jump rather than every Nth keeps a slow loop body from delaying it N passes.
 
 Exit: the fidelity tests for C1–C3 pass in compare mode.
 

@@ -174,13 +174,15 @@ void mmbasic_runtime_advance_tick_timers(uint64_t now_ms) {
  * ESP32 had; the dispatch adapter exposes the slot so any port can
  * plumb a non-blocking pending check alongside the UDPreceive flag.
  */
-int MMB_HOT_FUNC(mmbasic_runtime_check_interrupt)(
+/* The target of a due interrupt, taken (its source re-armed), or NULL. For
+ * check_interrupt below, and for an engine that enters the target itself. */
+unsigned char * MMB_HOT_FUNC(mmbasic_runtime_interrupt_due)(
     const mmbasic_runtime_interrupt_dispatch_adapter * adapter) {
-    if (!adapter) return 0;
+    if (!adapter) return NULL;
     if (adapter->service) adapter->service();
-    if (!IntReady.any) return 0; // quick exit: nothing signalled and nothing to poll
-    if (InterruptReturn != NULL) return 0;
-    if (!IntTake()) return 0;
+    if (!IntReady.any) return NULL; // quick exit: nothing signalled and nothing to poll
+    if (InterruptReturn != NULL) return NULL;
+    if (!IntTake()) return NULL;
 
     /* Same priority order as the Pico checkdetailinterrupts: PID and
      * ON KEY first, the SETTICK timers last. */
@@ -206,9 +208,19 @@ int MMB_HOT_FUNC(mmbasic_runtime_check_interrupt)(
          * consumes a completed PLAY-file/TONE callback target. */
     } else if ((intaddr = mmbasic_runtime_tick_interrupt_pending()) != NULL) {
         /* SETTICK target. */
-    } else {
+    }
+    return intaddr;
+}
+
+int MMB_HOT_FUNC(mmbasic_runtime_check_interrupt)(
+    const mmbasic_runtime_interrupt_dispatch_adapter * adapter) {
+    if (!adapter) return 0;
+    if (CurrentLinePtr == NULL) { // immediate mode: service only
+        if (adapter->service) adapter->service();
         return 0;
     }
+    unsigned char * intaddr = mmbasic_runtime_interrupt_due(adapter);
+    if (!intaddr) return 0;
 
     g_LocalIndex++;
     mmbasic_runtime_interrupt_save_error_state(

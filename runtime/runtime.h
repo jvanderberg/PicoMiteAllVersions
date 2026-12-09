@@ -267,6 +267,8 @@ typedef struct mmbasic_runtime_interrupt_dispatch_adapter {
     size_t interrupt_return_token_size;
 } mmbasic_runtime_interrupt_dispatch_adapter;
 
+unsigned char * mmbasic_runtime_interrupt_due(
+    const mmbasic_runtime_interrupt_dispatch_adapter * adapter);
 int mmbasic_runtime_check_interrupt(
     const mmbasic_runtime_interrupt_dispatch_adapter * adapter);
 void mmbasic_runtime_cmd_ireturn(

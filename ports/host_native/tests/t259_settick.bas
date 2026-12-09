@@ -1,6 +1,4 @@
-' RUN_ARGS: --interp
 ' SETTICK fires its interrupt SUB, PAUSE/RESUME and period 0 stop it.
-' Interp-only until the VM dispatches interrupts (compiler-update-plan.md C1).
 n = 0
 SetTick 5, T
 Pause 100

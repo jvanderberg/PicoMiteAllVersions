@@ -145,22 +145,11 @@ int host_runtime_timed_out(void) {
 /* =========================================================================
  *  CheckAbort + interrupt poll hooks.
  *
- *  pc386 has no hardware IRQs to MMBasic, but check_interrupt is the
- *  poll point the interpreter hits frequently (in routinechecks +
- *  string ops + file ops). We use it to drive:
- *    - SETTICK callbacks (poll-based, against hal_time_us_64)
- *    - WATCHDOG enforcement (kicked-or-die deadline)
- *  Returning 1 redirects the interpreter to the handler at nextstmt
- *  until IRETURN is hit.
+ *  pc386 has no hardware IRQs to MMBasic: the shared dispatcher
+ *  (runtime_interrupt.c) scans for interrupts after each statement, and
+ *  its service hook drives the SETTICK clock (against hal_time_us_64)
+ *  and WATCHDOG enforcement (kicked-or-die deadline).
  * ========================================================================= */
-
-/* Tick* globals + InterruptReturn live in pc386_state.c. */
-extern volatile int TickTimer[];
-extern int TickPeriod[];
-extern unsigned char * TickInt[];
-extern volatile unsigned char TickActive[];
-extern unsigned char * InterruptReturn;
-#define PC386_NBRSETTICKS 4
 
 /* Watchdog state: deadline (in us) past which check_interrupt SoftResets. */
 static uint64_t pc386_wd_deadline_us = 0;
@@ -170,50 +159,54 @@ void pc386_watchdog_kick(uint32_t period_ms) {
     pc386_wd_armed = (period_ms != 0);
 }
 
-extern unsigned char * nextstmt;
-extern int g_LocalIndex;
 extern void SoftReset(void);
 
 void CheckAbort(void) {
     mmbasic_runtime_checkabort(NULL);
 }
 
-int check_interrupt(void) {
-    /* 1. Watchdog: if armed and deadline passed, hard-reset the box. */
+/* Run before every interrupt scan: the watchdog, and the SETTICK clock,
+ * which signals a tick when it comes due. */
+static void pc386_interrupt_service(void) {
     if (pc386_wd_armed && hal_time_us_64() > pc386_wd_deadline_us) {
         pc386_wd_armed = 0;
         SoftReset();
     }
-
-    /* 2. Advance TickTimer[] based on real elapsed ms since last call. */
-    static uint64_t last_us = 0;
-    uint64_t now = hal_time_us_64();
-    if (last_us == 0) {
-        last_us = now;
-        return 0;
-    }
-    uint32_t elapsed_ms = (uint32_t)((now - last_us) / 1000ull);
-    if (elapsed_ms) {
-        last_us += (uint64_t)elapsed_ms * 1000ull;
-        for (int i = 0; i < PC386_NBRSETTICKS; i++) {
-            if (TickActive[i]) TickTimer[i] += (int)elapsed_ms;
-        }
-    }
-
-    /* 3. Dispatch the first ready Tick handler. Skip if we're already in
-     *    an interrupt (no nesting). */
-    if (InterruptReturn != NULL) return 0;
-    for (int i = 0; i < PC386_NBRSETTICKS; i++) {
-        if (TickInt[i] && TickTimer[i] > TickPeriod[i]) {
-            while (TickTimer[i] > TickPeriod[i]) TickTimer[i] -= TickPeriod[i];
-            g_LocalIndex++;
-            InterruptReturn = nextstmt;
-            nextstmt = TickInt[i];
-            return 1;
-        }
-    }
-    return 0;
+    mmbasic_runtime_advance_tick_timers(hal_time_us_64() / 1000ull);
 }
+
+static CommandToken pc386_commandtbl_decode(const unsigned char * p) {
+    return ((CommandToken)(p[0] & 0x7f)) | ((CommandToken)(p[1] & 0x7f) << 7);
+}
+
+static int pc386_save_option_error_skip;
+static char pc386_save_error_message[MAXERRMSG];
+static int pc386_save_errno;
+static char pc386_interrupt_return_token[4]; /* the IRETURN token, then zeros: the statement ends in this array */
+
+static const mmbasic_runtime_interrupt_dispatch_adapter pc386_interrupt_dispatch = {
+    .service = pc386_interrupt_service,
+    .commandtbl_decode = pc386_commandtbl_decode,
+    .save_option_error_skip = &pc386_save_option_error_skip,
+    .save_error_message = pc386_save_error_message,
+    .save_error_message_size = sizeof(pc386_save_error_message),
+    .save_errno = &pc386_save_errno,
+    .interrupt_return_token = pc386_interrupt_return_token,
+    .interrupt_return_token_size = sizeof(pc386_interrupt_return_token),
+};
+
+int check_interrupt(void) {
+    return mmbasic_runtime_check_interrupt(&pc386_interrupt_dispatch);
+}
+
+unsigned char * IntDue(void) {
+    return mmbasic_runtime_interrupt_due(&pc386_interrupt_dispatch);
+}
+
+void cmd_ireturn(void) {
+    mmbasic_runtime_cmd_ireturn(&pc386_interrupt_dispatch);
+}
+
 void ClearExternalIO(void) {}
 void closeframebuffer(char l) {
     (void)l;

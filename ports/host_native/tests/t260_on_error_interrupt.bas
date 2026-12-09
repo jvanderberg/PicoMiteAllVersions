@@ -1,7 +1,5 @@
-' RUN_ARGS: --interp
 ' An interrupt starts with a clear error state and returns the interrupted
 ' code its own ON ERROR mode and error state, IGNORE included.
-' Interp-only until the VM dispatches interrupts (compiler-update-plan.md C1).
 n = 0
 On Error Ignore
 Error "boom"

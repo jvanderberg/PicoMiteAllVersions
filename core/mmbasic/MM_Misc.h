@@ -74,6 +74,10 @@ extern int OptionErrorCheck;
 
 extern unsigned char * InterruptReturn;
 extern int check_interrupt(void);
+/* The target of an interrupt that is due now, taken (its source re-armed), or
+   NULL: check_interrupt without entering it, for an engine that enters it
+   itself. NULL while InterruptReturn is set (in an interrupt). */
+extern unsigned char * IntDue(void);
 extern unsigned char * GetIntAddress(unsigned char * p);
 extern void CrunchData(unsigned char ** p, int c);
 extern uint32_t getFreeHeap(void);

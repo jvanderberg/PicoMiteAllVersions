@@ -3,36 +3,22 @@
  * driver but real implementations of MMBasic commands that ride on top
  * of pc386's runtime:
  *
- *   IRETURN                              — return from a tick handler
  *   WATCHDOG ms / OFF / (bare = kick)    — soft watchdog
  *   MM.INFO(...)                         — runtime query
  *
- * SETTICK and GetIntAddress are shared (shared/mmbasic/mm_misc_shared.c).
- * The poll-based driver (which advances TickTimer, fires handlers, and
- * SoftResets on watchdog expiry) lives in pc386_runtime.c's
- * check_interrupt().
+ * SETTICK and GetIntAddress are shared (shared/mmbasic/mm_misc_shared.c),
+ * and IRETURN and the interrupt dispatcher (runtime_interrupt.c, driven
+ * from pc386_runtime.c, which also SoftResets on watchdog expiry).
  */
 
 #include "MMBasic_Includes.h"
 #include "Hardware_Includes.h"
 #include "bc_compile_option.h"
 
-extern unsigned char * InterruptReturn;
-extern unsigned char * nextstmt;
-extern int g_LocalIndex;
 extern void pc386_watchdog_kick(uint32_t period_ms);
 
 extern short gui_font_width, gui_font_height;
 extern int gui_fcolour, gui_bcolour;
-
-/* ---------- IRETURN ------------------------------------------------- */
-
-void cmd_ireturn(void) {
-    if (InterruptReturn == NULL) error("Not in interrupt");
-    nextstmt = InterruptReturn;
-    InterruptReturn = NULL;
-    if (g_LocalIndex > 0) g_LocalIndex--;
-}
 
 /* ---------- WATCHDOG ------------------------------------------------- */
 /* Canonical MMBasic forms (per core/mmbasic/MM_Misc.c):

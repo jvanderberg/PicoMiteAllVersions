@@ -592,6 +592,11 @@ uintptr_t mminfo_stack_pointer(void) {
 void ListPins(void) {
     error("Incompatible board, RP2350A only");
 }
+/* No I2C bus, so no I2C slave interrupt is ever pending. */
+int i2c_slave_interrupt_pending(unsigned char ** intaddr) {
+    (void)intaddr;
+    return 0;
+}
 /* LIST SYSTEM I2C: this board has no I2C bus, so there is never a system one. */
 void ListSystemI2C(void) {
     error("System I2c not defined");

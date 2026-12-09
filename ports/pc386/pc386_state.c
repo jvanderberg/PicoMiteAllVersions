@@ -42,7 +42,6 @@ uint8_t I2C0locked = 0;
 uint8_t I2C1locked = 0;
 unsigned char IgnorePIN = 0;
 unsigned char * InterruptReturn = NULL;
-volatile IntReady_t IntReady;
 int last_adc = 0;
 lfs_t lfs;
 int MMCharPos = 0;
@@ -62,6 +61,10 @@ volatile int PS2code = 0;
 volatile bool PS2int = false;
 volatile bool TCPreceived = false;
 char * TCPreceiveInterrupt = NULL;
+volatile bool UDPreceive = false; /* no networking: never set */
+char * UDPinterrupt = NULL;
+volatile bool MQTTComplete = false;
+char * MQTTInterrupt = NULL;
 /* realflashpointer lives in FileIO.c. */
 
 /* Erased-flash buffers so Memory.c's scan loops terminate immediately. */

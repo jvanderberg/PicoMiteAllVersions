@@ -348,6 +348,8 @@ static const char * opcode_name(uint8_t op) {
         return "RESTORE_DATA";
     case OP_TARGET:
         return "TARGET";
+    case OP_IRETURN:
+        return "IRETURN";
     case OP_RND:
         return "RND";
 
@@ -856,14 +858,14 @@ void bc_disassemble(BCCompiler * cs) {
             break;
         }
 
-        /* PUSHREF_AELEM: slot:16 is_local:8 ndim:8 */
+        /* PUSHREF_AELEM: slot:16 flags:8 ndim:8 */
         case OP_PUSHREF_AELEM: {
             uint16_t slot = rd16(code + pc);
-            uint8_t is_local = code[pc + 2];
+            uint8_t flags = code[pc + 2];
             uint8_t ndim = code[pc + 3];
             pc += 4;
-            dbg_print("  %04X: %-16s %s %u ndim=%u\r\n", start, name, is_local ? "local" : "global", (unsigned)slot,
-                      (unsigned)ndim);
+            dbg_print("  %04X: %-16s %s%s %u ndim=%u\r\n", start, name, (flags & 1) ? "local" : "global",
+                      (flags & 2) ? " string" : "", (unsigned)slot, (unsigned)ndim);
             break;
         }
 
@@ -1285,6 +1287,10 @@ void bc_disassemble(BCCompiler * cs) {
             dbg_print("  %04X: %-16s data_index=%u\r\n", start, name, di);
             break;
         }
+
+        case OP_IRETURN:
+            dbg_print("  %04X: %-16s %s\r\n", start, name, code[pc++] ? "sub" : "label");
+            break;
 
         case OP_TARGET: {
             static const char * const how[] = {"goto", "gosub", "restore", "restore label"};

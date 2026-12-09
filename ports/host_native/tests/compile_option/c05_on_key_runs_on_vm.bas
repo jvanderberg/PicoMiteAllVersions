@@ -1,4 +1,4 @@
-' EXPECT_COMPILE: TEXT: interrupt (ON KEY)
+' EXPECT_COMPILE: VM
 If 0 Then On Key Pressed
 Print "ok"
 End

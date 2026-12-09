@@ -322,6 +322,9 @@ to the offending assembly line.
   `MAX_FAST_REGS` (64).
 - **No automatic `checkint`.** If you want CTRL-C to work, add `checkint`
   yourself.  An infinite loop without it will require a hard reset.
+- **Interrupts wait for the block to end.** The registers hold the loop's
+  variables, so a SETTICK or other BASIC interrupt that comes due inside an
+  `'!ASM` or `'!FAST` block runs after it, at the next loop jump or PAUSE.
 - **No type safety.** The assembler does not track whether a register
   holds an integer or float.  Using `addi` on a float register or `addf`
   on an integer register will produce garbage.  The programmer is

@@ -416,15 +416,8 @@ static int bc_run_core(const char * source, const char * source_name, int flags,
 
     bc_crash_checkpoint(BC_CK_VM_COMPILE, "bc_compile_source");
     err = bc_compile_source(cs, source, source_name);
-    if (fail && cs->interrupt_use[0]) {
-        /* The VM does not dispatch interrupts yet: run on the interpreter. */
-        snprintf(cs->error_msg, sizeof(cs->error_msg), "interrupt (%s)", cs->interrupt_use);
-        err = -2;
-    }
     if (err) {
-        if (err == -2)
-            snprintf(msg, sizeof(msg), "%s", cs->error_msg);
-        else if (fail) {
+        if (fail) {
             g_compile_line = cs->error_line;
             snprintf(msg, sizeof(msg), "%s", cs->error_msg);
         } else

@@ -1,7 +1,5 @@
-' RUN_ARGS: --interp
 ' MATH PID START waits one sample period (T, in seconds) before the first
 ' callback, then calls back every T seconds until MATH PID STOP.
-' Interp-only until the VM dispatches interrupts (compiler-update-plan.md C1).
 Dim p!(13)
 p!(0) = 1 : p!(5) = 100 : p!(4) = -100 : p!(7) = 100 : p!(6) = -100
 p!(8) = 0.05

@@ -1,9 +1,7 @@
-' RUN_ARGS: --interp
 ' SETTICK signals check_interrupt from its clock rather than having every
 ' statement scan for it. Busy loops (not PAUSE) so the per-statement check is
 ' what dispatches. Two ticks due together are both served; a tick that comes
 ' due while another's handler runs is served after its IRETURN.
-' Interp-only until the VM dispatches interrupts (compiler-update-plan.md C1).
 Dim integer a, b, c, d, k
 
 ' two ticks at once

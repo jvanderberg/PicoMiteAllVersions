@@ -5063,7 +5063,7 @@ static int source_try_emit_ref_arg(BCSourceFrontend * fe, BCCompiler * cs, const
         if (cs->has_error || ndim == 0) return 0;
         bc_emit_byte(cs, OP_PUSHREF_AELEM);
         bc_emit_u16(cs, slot);
-        bc_emit_byte(cs, (uint8_t)(is_local ? 1 : 0));
+        bc_emit_byte(cs, (uint8_t)((is_local ? 1 : 0) | (atype == T_STR ? 2 : 0)));
         bc_emit_byte(cs, (uint8_t)ndim);
         *pp = ip;
         return 1;
@@ -9155,103 +9155,9 @@ static int source_try_register_label(BCCompiler * cs, const char ** pp) {
     return 1;
 }
 
-static int source_word_is(const char * w, int len, const char * kw) {
-    return (int)strlen(kw) == len && strncasecmp(w, kw, (size_t)len) == 0;
-}
-
-/* An argument arms an interrupt when it is a bare name (optionally after
- * keywords, as in `GUI INTERRUPT down`) naming a SUB, or, for SETPIN, an
- * interrupt pin mode. */
-static int source_arg_arms_interrupt(BCCompiler * cs, const char * arg, const char * end, int is_setpin) {
-    const char * last = NULL;
-    int last_len = 0;
-    const char * q = arg;
-    while (q < end) {
-        if (*q == ' ' || *q == '\t') {
-            q++;
-            continue;
-        }
-        if (!isnamechar((unsigned char)*q)) return 0;
-        last = q;
-        while (q < end && isnamechar((unsigned char)*q)) q++;
-        last_len = (int)(q - last);
-    }
-    if (!last) return 0;
-    if (is_setpin && (source_word_is(last, last_len, "INTH") || source_word_is(last, last_len, "INTL") ||
-                      source_word_is(last, last_len, "INTB")))
-        return 1;
-    int sf = bc_find_subfun(cs, last, last_len);
-    return sf >= 0 && cs->subfuns[sf].return_type == 0;
-}
-
-/* Records in cs->interrupt_use the first statement that arms a BASIC
- * interrupt: SETTICK, IRETURN (label handlers), INTERRUPT, IR, KEYPAD,
- * ON KEY / ON PS2, SETPIN with an interrupt mode, or any command given a
- * SUB name as an argument (PLAY …, done / GUI INTERRUPT down / …). */
-static void source_note_interrupt_use(BCCompiler * cs, const char * stmt) {
-    static const char * const arms_always[] = {"SETTICK", "IRETURN", "INTERRUPT", "IR", "KEYPAD"};
-    static const char * const never_arms[] = {"GOTO", "GOSUB", "RESTORE", "IF", "ELSEIF", "ELSE", "SUB",
-                                              "FUNCTION", "END", "EXIT", "DATA", "REM", "LOCAL", "STATIC"};
-    if (cs->interrupt_use[0]) return;
-    const char * p = stmt;
-    source_skip_space(&p);
-    const char * cmd = p;
-    while (isnamechar((unsigned char)*p)) p++;
-    int cmd_len = (int)(p - cmd);
-    if (cmd_len == 0 || cmd_len >= (int)sizeof(cs->interrupt_use)) return;
-    for (size_t i = 0; i < sizeof(never_arms) / sizeof(never_arms[0]); i++)
-        if (source_word_is(cmd, cmd_len, never_arms[i])) return;
-
-    const char * found = NULL;
-    for (size_t i = 0; i < sizeof(arms_always) / sizeof(arms_always[0]); i++)
-        if (source_word_is(cmd, cmd_len, arms_always[i])) found = arms_always[i];
-    if (!found && source_word_is(cmd, cmd_len, "ON")) {
-        const char * q = p;
-        source_skip_space(&q);
-        if (source_keyword(&q, "KEY"))
-            found = "ON KEY";
-        else if (source_keyword(&q, "PS2"))
-            found = "ON PS2";
-        else
-            return;
-    }
-    if (!found) {
-        int is_setpin = source_word_is(cmd, cmd_len, "SETPIN");
-        int depth = 0;
-        const char * arg = p;
-        for (const char * q = p;; q++) {
-            char c = *q;
-            if (c == '"') {
-                q++;
-                while (*q && *q != '"') q++;
-                if (!*q) break;
-                continue;
-            }
-            if (c == '(') {
-                depth++;
-            } else if (c == ')') {
-                if (depth) depth--;
-            } else if (c == '\0' || c == ':' || c == '\'' || (c == ',' && depth == 0)) {
-                if (source_arg_arms_interrupt(cs, arg, q, is_setpin)) {
-                    int i;
-                    for (i = 0; i < cmd_len; i++) cs->interrupt_use[i] = (char)mytoupper(cmd[i]);
-                    cs->interrupt_use[i] = '\0';
-                    return;
-                }
-                if (c != ',') break;
-                arg = q + 1;
-            }
-        }
-        return;
-    }
-    strncpy(cs->interrupt_use, found, sizeof(cs->interrupt_use) - 1);
-    cs->interrupt_use[sizeof(cs->interrupt_use) - 1] = '\0';
-}
-
 static void source_compile_statement(BCSourceFrontend * fe, BCCompiler * cs, const char * stmt) {
     const char * p = stmt;
     source_skip_space(&p);
-    source_note_interrupt_use(cs, p);
 
     /* Phase 7 early-bridge: if the statement touches a user sub/fun with a
      * struct parameter or struct return, bridge the whole line.  Native
@@ -9835,6 +9741,26 @@ static void source_compile_statement(BCSourceFrontend * fe, BCCompiler * cs, con
 
     if (source_keyword(&p, "EXIT")) {
         source_compile_exit(cs, &p);
+        source_statement_end(cs, p);
+        return;
+    }
+
+    if (source_keyword(&p, "IRETURN")) {
+        /* Ends a label or numbered line interrupt handler, or in a SUB the
+         * interrupt's SUB. The labels and numbered lines are kept for the VM
+         * to find a handler by. */
+        if (bc_nest_find(cs, NEST_FUNCTION)) {
+            bc_set_error(cs, "IRETURN in a FUNCTION");
+            return;
+        }
+        int in_sub = bc_nest_find(cs, NEST_SUB) != NULL;
+        bc_emit_byte(cs, OP_IRETURN);
+        bc_emit_byte(cs, (uint8_t)in_sub);
+        if (in_sub) {
+            bc_emit_byte(cs, OP_LEAVE_FRAME);
+            bc_emit_byte(cs, OP_RET_SUB);
+        }
+        cs->run_targets = 1;
         source_statement_end(cs, p);
         return;
     }

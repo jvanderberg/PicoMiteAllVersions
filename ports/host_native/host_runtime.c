@@ -577,6 +577,10 @@ void cmd_ireturn(void) {
 int check_interrupt(void) {
     return mmbasic_runtime_check_interrupt(&host_interrupt_dispatch);
 }
+
+unsigned char * IntDue(void) {
+    return mmbasic_runtime_interrupt_due(&host_interrupt_dispatch);
+}
 void ClearExternalIO(void) {}
 /* CloseAllFiles is provided by FileIO.c. */
 /* CloseAudio is provided by Audio.c host body. */

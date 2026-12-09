@@ -46,7 +46,7 @@ typedef enum {
     OP_CVT_F2I = 0x15,         /* — convert TOS float → int */
     OP_PUSHREF_G = 0x1B,       /* slot:16, type:8 — push a by-reference handle to a global scalar */
     OP_PUSHREF_L = 0x1C,       /* slot:16, type:8 — push a by-reference handle to a local scalar */
-    OP_PUSHREF_AELEM = 0x1D,   /* slot:16, is_local:8, ndim:8 — pop indices, push a ref to that array element */
+    OP_PUSHREF_AELEM = 0x1D,   /* slot:16, flags:8 (1 local, 2 string), ndim:8 — pop indices, push a ref to that array element */
     OP_DIM_LOCAL_ARR_I = 0x25, /* slot:16, ndim:8 — allocate a local integer array (sizes on stack) */
     OP_DIM_LOCAL_ARR_F = 0x26, /* slot:16, ndim:8 — allocate a local float array */
     OP_DIM_LOCAL_ARR_S = 0x27, /* slot:16, ndim:8 — allocate a local string array */
@@ -260,6 +260,7 @@ typedef enum {
     OP_RESTORE = 0xC4,      /* — reset data pointer to 0 */
     OP_RESTORE_DATA = 0x87, /* data_index:u16 — set data pointer to absolute index */
     OP_TARGET = 0x3C,       /* how:u8 — a line or label named at run time (BC_TARGET_*) */
+    OP_IRETURN = 0x3D,      /* in_sub:u8 — end an interrupt (a label handler; in a SUB, its own frame must be the interrupt's) */
 
     /* Additional string functions */
     OP_STR_SPACE = 0xC5,  /* pop int n, push str SPACE$(n) */
@@ -500,7 +501,6 @@ typedef enum {
     BC_SYS_MM_FONTWIDTH,
     BC_SYS_MM_FONTHEIGHT,
     BC_SYS_PRINT_AT,
-    BC_SYS_PAUSE,
     BC_SYS_DATE_STR,
     BC_SYS_TIME_STR,
     BC_SYS_KEYDOWN,
@@ -843,11 +843,6 @@ typedef struct {
     int error_line;
     char error_msg[128];
     int has_error;
-
-    /* First statement that arms a BASIC interrupt ("SETTICK", "ON KEY", …);
-     * empty when the program arms none. The VM does not dispatch
-     * interrupts, so RUN under OPTION COMPILE interprets such programs. */
-    char interrupt_use[24];
 } BCCompiler;
 
 /*
@@ -874,6 +869,10 @@ typedef union {
 /* Array-element by-reference handle: the resolved element BCValue* is stashed in
  * the stack entry's pointer field. */
 #define BC_STK_SREF_AELEM 0x88
+/* String array element by reference: the stack value packs
+ * (is_local << 48) | (array index << 32) | element offset, resolved to the
+ * element's bytes and its LENGTH when the parameter is bound. */
+#define BC_STK_SREF_SELEM 0x89
 
 /*
  * VM call stack frame
@@ -896,9 +895,10 @@ typedef struct {
     int locals_top; /* caller's live local extent */
     int for_sp;     /* caller's FOR stack depth */
     int saved_sp;
-    uint8_t * stmt_next; /* caller's resume point for ON ERROR SKIP */
-    uint16_t nlocals;    /* number of locals in this frame */
-    uint16_t subfun_idx; /* active SUB/FUNCTION metadata */
+    uint8_t * stmt_next;  /* caller's resume point for ON ERROR SKIP */
+    uint16_t nlocals;     /* number of locals in this frame */
+    uint16_t subfun_idx;  /* active SUB/FUNCTION metadata */
+    uint8_t is_interrupt; /* the frame of an interrupt's SUB: returning from it ends the interrupt */
 } BCCallFrame;
 
 /*
@@ -1041,6 +1041,21 @@ typedef struct {
     uint8_t * stmt_next; /* where the next statement starts (ON ERROR SKIP) */
     uint8_t * resume_pc; /* while a loop's jump polls for a break: where CONTINUE goes on */
 
+    /* An interrupt the VM is running (in_interrupt): where a label handler's
+     * IRETURN goes on (NULL for a SUB, whose frame is marked), and the
+     * interrupted code's line and error state, given back when it ends. */
+    uint8_t in_interrupt;
+    uint8_t * int_label_return;
+    uint8_t * int_stmt_next;
+    uint16_t int_line;
+    int int_save_skip;
+    int int_save_errno;
+    char int_save_msg[MAXERRMSG];
+    /* A PAUSE an interrupt broke into: the op, run again when the interrupt
+     * ends, and when it started, so the time it waits is counted from then. */
+    uint8_t * pause_resume;
+    uint64_t pause_start;
+
     /* The last lines run, for TRACE LIST: ring[(idx - 1) & mask] is the newest,
      * 0 an unused entry. bc_vm_trace_publish() hands them to the interpreter. */
     uint16_t trace_ring[BC_TRACE_RING];
@@ -1087,6 +1102,17 @@ void bc_bridge_call_fun(BCVMState * vm, uint16_t fun_idx, const uint8_t * args, 
 void bc_bridge_reset_sync(void);
 void bc_bridge_publish(BCVMState * vm);
 void bc_bridge_import(BCVMState * vm);
+/* An interrupt's target, which points into the bridge's copy of the program:
+ * returns the compiled SUB it names (its name in *name, *name_len), or -1
+ * with *code the code of the label or numbered line it names (NULL if it
+ * names none the VM has). */
+int bc_bridge_interrupt_target(BCVMState * vm, unsigned char * intaddr, uint8_t ** code, const uint8_t ** name,
+                               int * name_len);
+/* The interpreter's side of an interrupt the VM runs: begin saves the
+ * interrupted code's error state and clears it, sets InterruptReturn and the
+ * interrupt's name; end gives it all back. */
+void bc_bridge_interrupt_begin(BCVMState * vm, uint8_t * resume, const uint8_t * name, int name_len);
+void bc_bridge_interrupt_end(BCVMState * vm);
 void bc_bridge_hide_subfun(void);
 void bc_bridge_show_subfun(void);
 void bc_bridge_forget_subfun_buffer(void);

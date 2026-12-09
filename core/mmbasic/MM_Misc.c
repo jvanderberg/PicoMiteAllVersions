@@ -1838,12 +1838,11 @@ void IntPinsClear(void) {
     IntPinsUpdate();
 }
 
-// check if an interrupt has occured and if so, set the next command to the interrupt routine
-// will return true if interrupt detected or false if not
-int checkdetailinterrupts(void) {
+// the target (a SUB, a label's line or a numbered line) of an interrupt that has occured, which
+// is taken (its source re-armed), or NULL if none has
+static char * checkdetailinterrupts(void) {
     int i, v;
     char * intaddr;
-    static char rti[4]; // the IRETURN token, then zeros: the statement has to end in this array
     intaddr = (char *)mmbasic_runtime_pid_interrupt_pending();
     if (intaddr) goto GotAnInterrupt;
 
@@ -1973,11 +1972,16 @@ int checkdetailinterrupts(void) {
     if (intaddr) goto GotAnInterrupt;
 
     // if no interrupt was found then return having done nothing
-    return 0;
+    return NULL;
 
-    // an interrupt was found if we jumped to here
 GotAnInterrupt:
-    g_LocalIndex++; // IRETURN will decrement this
+    return intaddr;
+}
+
+// send the program to the interrupt routine at intaddr: the next command will be in it
+static int IntEnter(char * intaddr) {
+    static char rti[4]; // the IRETURN token, then zeros: the statement has to end in this array
+    g_LocalIndex++;     // IRETURN will decrement this
     mmbasic_runtime_interrupt_save_error_state(&SaveOptionErrorSkip,
                                                SaveErrorMessage,
                                                sizeof(SaveErrorMessage),
@@ -1999,13 +2003,29 @@ GotAnInterrupt:
     nextstmt = (unsigned char *)intaddr; // the next command will be in the interrupt routine
     return 1;
 }
+// the target of a due interrupt, taken, once IntReady.any is known to be set
+static inline char * IntScan(void) {
+    if (InterruptReturn != NULL) return NULL; // skip if we are in an interrupt
+    if (!IntTake() && !((IntReady.poll & INT_POLL_PINS) && hal_pin_edges_seen()))
+        return NULL; // only interrupt pins to watch, and none has moved
+    return checkdetailinterrupts();
+}
+
+// the target of an interrupt that is due now, taken, or NULL: for an engine that enters it itself
+unsigned char * MMB_HOT_FUNC(IntDue)(void) {
+    hal_gui_controls_periodic();
+    hal_keyboard_service();
+    if (!IntReady.any) return NULL; // quick exit: nothing signalled and nothing to poll
+    return (unsigned char *)IntScan();
+}
+
 int MMB_HOT_FUNC(check_interrupt)(void) {
+    char * intaddr;
     hal_gui_controls_periodic();
     hal_keyboard_service();
 
-    if (!IntReady.any) return 0;                                     // quick exit: nothing signalled and nothing to poll
-    if (InterruptReturn != NULL || CurrentLinePtr == NULL) return 0; // skip if we are in an interrupt or in immediate mode
-    if (!IntTake() && !((IntReady.poll & INT_POLL_PINS) && hal_pin_edges_seen()))
-        return 0; // only interrupt pins to watch, and none has moved
-    return checkdetailinterrupts();
+    if (!IntReady.any) return 0;          // quick exit: nothing signalled and nothing to poll
+    if (CurrentLinePtr == NULL) return 0; // skip if we are in immediate mode
+    if ((intaddr = IntScan()) == NULL) return 0;
+    return IntEnter(intaddr);
 }

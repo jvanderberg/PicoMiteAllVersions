@@ -39,6 +39,7 @@ extern jmp_buf ErrNext;
 extern int OptionErrorSkip;
 extern int ExecDepth, ErrorSkipDepth;
 extern int TraceOn;
+extern int FloatToInt32(MMFLOAT);
 
 /* Zero-length MMBasic string for uninitialized string variables */
 static uint8_t vm_empty_string[1] = {0};
@@ -176,6 +177,22 @@ static void bc_vm_bind_scalar_ref(BCVMState * vm, BCCallFrame * cf, int slot, ui
         tgt_val = &vm->globals[g];
         tgt_typ = &vm->global_types[g];
         str_max = vm->global_str_max[g];
+    } else if (st == BC_STK_SREF_SELEM) {
+        /* A string array element: the slot's own cell points at the element's
+         * bytes, so writes land in the array, and is marked an alias so the
+         * frame never frees it. Its LENGTH is the element's. */
+        int idx = (int)((packed >> 32) & 0xFFFF);
+        BCArray * arr = (packed >> 48) ? &vm->local_arrays[idx] : &vm->arrays[idx];
+        uint32_t stride = bc_array_str_stride(arr);
+        vm->local_ref_val[slot] = &vm->locals[slot];
+        vm->local_ref_typ[slot] = &vm->local_types[slot];
+        vm->local_str_max[slot] = arr->str_stride ? (uint8_t)(stride - 1) : 0;
+        vm->local_types[slot] = param_type;
+        vm->local_array_is_alias[slot] = 1;
+        memset(&vm->local_arrays[slot], 0, sizeof(BCArray));
+        vm->locals[slot].s = (uint8_t *)arr->data + (uint32_t)packed * stride;
+        vm->sp--;
+        return;
     } else {
         /* BC_STK_SREF_AELEM: the element BCValue* was resolved at the call site
          * and stashed in the stack entry's pointer field. The element type is
@@ -338,7 +355,7 @@ void bc_vm_free(BCVMState * vm) {
     if (vm->locals) {
         if (vm->local_types) {
             for (int i = 0; i < VM_MAX_LOCALS; i++) {
-                if (vm->local_types[i] == T_STR && vm->locals[i].s) {
+                if (vm->local_types[i] == T_STR && vm->locals[i].s && !vm->local_array_is_alias[i]) {
                     BC_FREE(vm->locals[i].s);
                     vm->locals[i].s = NULL;
                 }
@@ -700,20 +717,143 @@ static void bc_vm_for_forget(BCVMState * vm, uint16_t raw_var) {
     }
 }
 
+/* ----------------------------------------------------------------------
+ * Interrupts. The VM takes a due interrupt (IntDue) itself, between
+ * statements: where a loop jumps back, and in PAUSE. A SUB handler runs as a
+ * compiled SUB whose frame is marked, so its return ends the interrupt; a
+ * label or numbered line handler is jumped to and ends with IRETURN. Either
+ * starts with a clear error state and gives the interrupted code back its
+ * own, as the interpreter's do. While one runs, InterruptReturn is set, so
+ * no other is taken and the interpreter's commands see it.
+ * ---------------------------------------------------------------------- */
+
+static __attribute__((noinline)) void bc_vm_interrupt_leave(BCVMState * vm) {
+    vm->in_interrupt = 0;
+    vm->int_label_return = NULL;
+    vm->current_line = vm->int_line;
+    vm->stmt_next = vm->int_stmt_next;
+    bc_bridge_interrupt_end(vm);
+}
+
+/* Starts the interrupt whose target (in the bridge's copy of the program) is
+ * intaddr, taken where the program would go on at resume. Returns where the
+ * VM goes on: the handler, or resume once a SUB the interpreter owns has
+ * run. */
+static __attribute__((noinline)) uint8_t * bc_vm_interrupt_enter(BCVMState * vm, unsigned char * intaddr,
+                                                                 uint8_t * resume) {
+    BCCompiler * cs = vm->compiler;
+    uint8_t * target = NULL;
+    const uint8_t * name = NULL;
+    int name_len = 0;
+    int sub = bc_bridge_interrupt_target(vm, intaddr, &target, &name, &name_len);
+    if (sub < 0 && !target) bc_vm_error(vm, "Cannot find the interrupt routine");
+    if (sub >= 0 && !cs->subfuns[sub].bridged && vm->csp >= VM_MAX_CALL) {
+        if (cs->subfuns[sub].line) vm->current_line = cs->subfuns[sub].line;
+        bc_vm_error(vm, "Too many nested SUB/FUN");
+    }
+
+    vm->in_interrupt = 1;
+    vm->int_line = vm->current_line;
+    vm->int_stmt_next = vm->stmt_next;
+    bc_bridge_interrupt_begin(vm, resume, name, name_len);
+    if (target) {
+        vm->int_label_return = resume;
+        return target;
+    }
+    if (cs->subfuns[sub].bridged) {
+        bc_bridge_call_cmd(vm, name, (uint16_t)name_len);
+        bc_vm_interrupt_leave(vm);
+        return resume;
+    }
+    BCSubFun * sf = &cs->subfuns[sub];
+    BCCallFrame * cf = &vm->call_stack[vm->csp];
+    cf->return_pc = resume;
+    cf->frame_base = vm->frame_base;
+    cf->locals_top = vm->locals_top;
+    cf->for_sp = vm->fsp;
+    cf->saved_sp = vm->sp;
+    cf->stmt_next = vm->stmt_next;
+    cf->nlocals = sf->nlocals;
+    cf->subfun_idx = (uint16_t)sub;
+    cf->is_interrupt = 1;
+    vm->csp++;
+    vm->frame_base = vm->locals_top;
+    return vm->bytecode + sf->entry_addr;
+}
+
+/* Where the VM goes on at a point between statements that would go on at
+ * resume: there, or in a due interrupt's handler. */
+static __attribute__((noinline)) uint8_t * bc_vm_take_interrupt(BCVMState * vm, uint8_t * resume) {
+    unsigned char * intaddr = IntDue();
+    return intaddr ? bc_vm_interrupt_enter(vm, intaddr, resume) : resume;
+}
+
+static uint32_t bc_vm_loop_polls;
+
+/* The rest of bc_vm_poll_interrupts: every 1024th jump checks for a break,
+ * and an interrupt may be due. */
+static __attribute__((noinline)) uint8_t * bc_vm_poll_slow(BCVMState * vm, uint8_t * target) {
+    if ((bc_vm_loop_polls & 0x3FFu) == 0) {
+        vm->resume_pc = target;
+        CheckAbort();
+        vm->resume_pc = NULL;
+        vm_sys_graphics_service();
+    }
+    return bc_vm_take_interrupt(vm, target);
+}
+
 /* At a loop's backward jump to target: a break here goes on at target
- * after CONTINUE, the next pass of the loop. */
-static void bc_vm_poll_interrupts(BCVMState * vm, uint8_t * target) {
-    static uint32_t loop_poll_counter = 0;
+ * after CONTINUE, the next pass of the loop. Returns where the VM goes on. */
+static inline uint8_t * bc_vm_poll_interrupts(BCVMState * vm, uint8_t * target) {
     /* Host --slowdown applies per-backward-branch so FRUN throttles at
      * the same granularity as RUN. No-op on device. */
     hal_time_slowdown_tick();
-    loop_poll_counter++;
-    if ((loop_poll_counter & 0x3FFu) != 0) return;
-    vm->resume_pc = target;
-    CheckAbort();
+    if (__builtin_expect((++bc_vm_loop_polls & 0x3FFu) != 0 && !IntReady.any, 1)) return target;
+    return bc_vm_poll_slow(vm, target);
+}
+
+/* PAUSE for us microseconds; op is the PAUSE, value its operand. An
+ * interrupt breaks into a pause in the program, which then waits out the
+ * rest of its time when the interrupt ends, timed from when it started;
+ * a pause in an interrupt is not broken into. Returns where the VM goes on,
+ * or NULL when the pause is over. */
+static __attribute__((noinline)) uint8_t * bc_vm_pause(BCVMState * vm, uint8_t * op, MMFLOAT value) {
+    MMFLOAT f = value * 1000;
+    if (f < 0) bc_vm_error(vm, "Number out of bounds");
+    if (f < 2) return NULL;
+    if (f < 1500) { // less than 1.5 ms: right now
+        uint64_t t = hal_time_us_64() + (uint64_t)f;
+        while (hal_time_us_64() < t) {
+        }
+        return NULL;
+    }
+    uint64_t start = hal_time_us_64();
+    vm->resume_pc = vm->pc; /* a break goes on after the PAUSE */
+    if (vm->in_interrupt) { // its own timer: the program's PAUSE may be waiting for this interrupt to end
+        uint64_t until = start + (uint64_t)FloatToInt32(f);
+        while (hal_time_us_64() < until) CheckAbort();
+        vm->resume_pc = NULL;
+        return NULL;
+    }
+    if (vm->pause_resume == op) start = vm->pause_start;
+    vm->pause_resume = NULL;
+    uint64_t until = start + (uint64_t)FloatToInt32(f);
+    while (hal_time_us_64() < until) {
+        CheckAbort();
+        unsigned char * intaddr = IntDue();
+        if (intaddr) {
+            vm->resume_pc = NULL;
+            vm->pause_resume = op;
+            vm->pause_start = start;
+            if (vm->sp >= VM_STACK_SIZE - 1) bc_vm_error(vm, "Stack overflow");
+            vm->sp++; /* the operand, for the PAUSE run again */
+            vm->stack[vm->sp].f = value;
+            vm->stack_types[vm->sp] = T_NBR;
+            return bc_vm_interrupt_enter(vm, intaddr, op);
+        }
+    }
     vm->resume_pc = NULL;
-    vm_sys_graphics_service();
-    check_interrupt();
+    return NULL;
 }
 
 static uint64_t bc_vm_uabs64(int64_t v) {
@@ -885,14 +1025,6 @@ static MMFLOAT bc_vm_pop_numeric_f_value(BCVMState * vm) {
     return (MMFLOAT)vm->stack[vm->sp--].i;
 }
 
-static void bc_vm_mstr_to_c_checked(BCVMState * vm, uint8_t * src, char * dest,
-                                    int min_len, const char * msg) {
-    int len = src ? src[0] : 0;
-    if (len < min_len || len > STRINGSIZE) bc_vm_error(vm, "%s", msg);
-    memcpy(dest, src + 1, len);
-    dest[len] = '\0';
-}
-
 static void bc_vm_require_display(BCVMState * vm) {
     if (HRes <= 0 || VRes <= 0) bc_vm_error(vm, "Display not configured");
 }
@@ -968,16 +1100,6 @@ static void bc_vm_execute_syscall(BCVMState * vm, uint16_t sysid, uint8_t argc,
     case BC_SYS_KEYDOWN:
         bc_vm_push_int(vm, vm_sys_input_keydown((int)bc_vm_pop_numeric_i_value(vm)));
         return;
-    case BC_SYS_PAUSE: {
-        int64_t ms = bc_vm_pop_numeric_i_value(vm);
-        if (ms < 0) bc_vm_error(vm, "Number out of bounds");
-        if (ms < 1) return;
-        uint64_t until = readusclock() + (uint64_t)ms * 1000ULL;
-        vm->resume_pc = vm->pc; /* a break goes on after the PAUSE */
-        while (readusclock() < until) CheckAbort();
-        vm->resume_pc = NULL;
-        return;
-    }
     case BC_SYS_SETPIN: {
         int mode = (int)bc_vm_read_i16_at(&p);
         int option = (int)bc_vm_read_i16_at(&p);
@@ -2017,6 +2139,7 @@ void bc_vm_execute(BCVMState * vm) {
         [OP_RESTORE] = &&op_restore,
         [OP_RESTORE_DATA] = &&op_restore_data,
         [OP_TARGET] = &&op_target,
+        [OP_IRETURN] = &&op_ireturn,
 
         /* Additional string functions */
         [OP_STR_SPACE] = &&op_str_space,
@@ -2745,14 +2868,14 @@ op_ge_s: {
 
 op_jmp: {
     int16_t offset = READ_I16();
-    if (offset < 0) bc_vm_poll_interrupts(vm, vm->pc + offset);
-    vm->pc += offset;
+    vm->pc = offset < 0 ? bc_vm_poll_interrupts(vm, vm->pc + offset) : vm->pc + offset;
     DISPATCH();
 }
 
 op_jmp_abs: {
     uint32_t addr = READ_U32();
-    vm->pc = vm->bytecode + addr;
+    uint8_t * to = vm->bytecode + addr;
+    vm->pc = to < vm->pc ? bc_vm_poll_interrupts(vm, to) : to; /* a GOTO back may make a loop */
     DISPATCH();
 }
 
@@ -2760,8 +2883,7 @@ op_jz: {
     int16_t offset = READ_I16();
     int64_t val = POP_NUMERIC_I();
     if (val == 0) {
-        if (offset < 0) bc_vm_poll_interrupts(vm, vm->pc + offset);
-        vm->pc += offset;
+        vm->pc = offset < 0 ? bc_vm_poll_interrupts(vm, vm->pc + offset) : vm->pc + offset;
     }
     DISPATCH();
 }
@@ -2770,8 +2892,7 @@ op_jnz: {
     int16_t offset = READ_I16();
     int64_t val = POP_NUMERIC_I();
     if (val != 0) {
-        if (offset < 0) bc_vm_poll_interrupts(vm, vm->pc + offset);
-        vm->pc += offset;
+        vm->pc = offset < 0 ? bc_vm_poll_interrupts(vm, vm->pc + offset) : vm->pc + offset;
     }
     DISPATCH();
 }
@@ -2805,8 +2926,7 @@ op_jcmp_i: {
         bc_vm_error(vm, "Invalid JCMP_I relation %u", (unsigned)rel);
     }
     if (take) {
-        if (offset < 0) bc_vm_poll_interrupts(vm, vm->pc + offset);
-        vm->pc += offset;
+        vm->pc = offset < 0 ? bc_vm_poll_interrupts(vm, vm->pc + offset) : vm->pc + offset;
     }
     DISPATCH();
 }
@@ -2840,8 +2960,7 @@ op_jcmp_f: {
         bc_vm_error(vm, "Invalid JCMP_F relation %u", (unsigned)rel);
     }
     if (take) {
-        if (offset < 0) bc_vm_poll_interrupts(vm, vm->pc + offset);
-        vm->pc += offset;
+        vm->pc = offset < 0 ? bc_vm_poll_interrupts(vm, vm->pc + offset) : vm->pc + offset;
     }
     DISPATCH();
 }
@@ -2995,8 +3114,7 @@ op_for_next_i: {
         past = (val < lim);
 
     if (!past) {
-        if (loop_off < 0) bc_vm_poll_interrupts(vm, vm->pc + loop_off);
-        vm->pc += loop_off;
+        vm->pc = loop_off < 0 ? bc_vm_poll_interrupts(vm, vm->pc + loop_off) : vm->pc + loop_off;
     } else {
         /* Loop done, pop for-stack */
         if (vm->fsp > 0) vm->fsp--;
@@ -3074,8 +3192,7 @@ op_for_next_f: {
         past = (val < lim);
 
     if (!past) {
-        if (loop_off < 0) bc_vm_poll_interrupts(vm, vm->pc + loop_off);
-        vm->pc += loop_off;
+        vm->pc = loop_off < 0 ? bc_vm_poll_interrupts(vm, vm->pc + loop_off) : vm->pc + loop_off;
     } else {
         if (vm->fsp > 0) vm->fsp--;
     }
@@ -3116,6 +3233,7 @@ op_call_sub: {
     cf->stmt_next = vm->stmt_next;
     cf->nlocals = sf->nlocals;
     cf->subfun_idx = idx;
+    cf->is_interrupt = 0;
     vm->csp++;
 
     /* Set new frame base */
@@ -3131,8 +3249,8 @@ op_call_sub: {
         uint8_t arg_type = vm->stack_types[vm->sp];
         uint8_t param_type = (i < sf->nparams && i < BC_MAX_PARAMS) ? sf->param_types[i] : arg_type;
         if (param_type == 0) param_type = arg_type;
-        if (arg_type == BC_STK_SREF_G || arg_type == BC_STK_SREF_L ||
-            arg_type == BC_STK_SREF_AELEM) {
+        if (arg_type == BC_STK_SREF_G || arg_type == BC_STK_SREF_L || arg_type == BC_STK_SREF_AELEM ||
+            arg_type == BC_STK_SREF_SELEM) {
             bc_vm_bind_scalar_ref(vm, cf, slot, param_type);
             continue;
         }
@@ -3197,6 +3315,7 @@ op_call_fun: {
     cf->stmt_next = vm->stmt_next;
     cf->nlocals = sf->nlocals;
     cf->subfun_idx = idx;
+    cf->is_interrupt = 0;
     vm->csp++;
     ExecDepth++; /* a FUNCTION body runs one deeper, as in the interpreter */
 
@@ -3211,8 +3330,8 @@ op_call_fun: {
         uint8_t arg_type = vm->stack_types[vm->sp];
         uint8_t param_type = (i < sf->nparams && i < BC_MAX_PARAMS) ? sf->param_types[i] : arg_type;
         if (param_type == 0) param_type = arg_type;
-        if (arg_type == BC_STK_SREF_G || arg_type == BC_STK_SREF_L ||
-            arg_type == BC_STK_SREF_AELEM) {
+        if (arg_type == BC_STK_SREF_G || arg_type == BC_STK_SREF_L || arg_type == BC_STK_SREF_AELEM ||
+            arg_type == BC_STK_SREF_SELEM) {
             bc_vm_bind_scalar_ref(vm, cf, slot, param_type);
             continue;
         }
@@ -3345,6 +3464,21 @@ op_ret_sub: {
     vm->sp = cf->saved_sp;
     vm->pc = cf->return_pc;
     vm->stmt_next = cf->stmt_next;
+    if (cf->is_interrupt) bc_vm_interrupt_leave(vm);
+    DISPATCH();
+}
+
+op_ireturn: {
+    uint8_t in_sub = *vm->pc++;
+    if (!vm->in_interrupt) bc_vm_error(vm, "Not in interrupt");
+    if (in_sub) {
+        /* the SUB's own return follows, and ends the interrupt */
+        if (vm->csp <= 0 || !vm->call_stack[vm->csp - 1].is_interrupt) bc_vm_error(vm, "Not in interrupt");
+        DISPATCH();
+    }
+    if (!vm->int_label_return) bc_vm_error(vm, "Not in interrupt");
+    vm->pc = vm->int_label_return;
+    bc_vm_interrupt_leave(vm);
     DISPATCH();
 }
 
@@ -3458,11 +3592,12 @@ op_pushref_l: {
 
 op_pushref_aelem: {
     uint16_t slot = READ_U16();
-    uint8_t is_local = *vm->pc++;
+    uint8_t flags = *vm->pc++;
     uint8_t ndim = *vm->pc++;
     BCArray * arr;
-    if (is_local) {
-        int idx = vm->frame_base + slot;
+    int idx = slot;
+    if (flags & 1) {
+        idx = vm->frame_base + slot;
         if (idx >= VM_MAX_LOCALS) bc_vm_error(vm, "Local array index out of range");
         arr = &vm->local_arrays[idx];
     } else {
@@ -3476,8 +3611,13 @@ op_pushref_aelem: {
     uint32_t off = calc_array_offset(vm, arr, indices, ndim);
     if (vm->sp + 1 >= VM_STACK_SIZE) bc_vm_error(vm, "Stack overflow");
     vm->sp++;
-    vm->stack[vm->sp].s = (uint8_t *)&arr->data[off];
-    vm->stack_types[vm->sp] = BC_STK_SREF_AELEM;
+    if (flags & 2) {
+        vm->stack[vm->sp].i = ((int64_t)(flags & 1) << 48) | ((int64_t)idx << 32) | off;
+        vm->stack_types[vm->sp] = BC_STK_SREF_SELEM;
+    } else {
+        vm->stack[vm->sp].s = (uint8_t *)&arr->data[off];
+        vm->stack_types[vm->sp] = BC_STK_SREF_AELEM;
+    }
     DISPATCH();
 }
 
@@ -4568,7 +4708,8 @@ op_target: {
         vm->gosub_stack[vm->gsp].return_pc = vm->pc;
         vm->gsp++;
     }
-    vm->pc = vm->bytecode + t->offset;
+    uint8_t * to = vm->bytecode + t->offset;
+    vm->pc = to < vm->pc ? bc_vm_poll_interrupts(vm, to) : to;
     DISPATCH();
 }
 
@@ -4855,13 +4996,10 @@ op_font: {
 }
 
 op_pause: {
-    int64_t ms = POP_NUMERIC_I();
-    if (ms < 0) bc_vm_error(vm, "Number out of bounds");
-    if (ms < 1) DISPATCH();
-    uint64_t until = readusclock() + (uint64_t)ms * 1000ULL;
-    vm->resume_pc = vm->pc; /* a break goes on after the PAUSE */
-    while (readusclock() < until) CheckAbort();
-    vm->resume_pc = NULL;
+    uint8_t * op = vm->pc - 1;
+    MMFLOAT value = POP_NUMERIC_F();
+    uint8_t * next = bc_vm_pause(vm, op, value);
+    if (next) vm->pc = next;
     DISPATCH();
 }
 
@@ -5038,8 +5176,9 @@ op_fast_loop: {
         }
 
         case ROP_CHECKINT:
+            /* registers hold the loop's variables: an interrupt waits for
+             * the loop to end */
             CheckAbort();
-            check_interrupt();
             break;
 
         /* --- Integer arithmetic --- */
@@ -5429,7 +5568,7 @@ op_stmt_count:
 
 op_checkint:
     CheckAbort();
-    check_interrupt();
+    vm->pc = bc_vm_take_interrupt(vm, vm->pc);
     DISPATCH();
 
 op_end:

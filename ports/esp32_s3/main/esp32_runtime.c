@@ -198,6 +198,10 @@ int check_interrupt(void) {
     return mmbasic_runtime_check_interrupt(&esp32_interrupt_dispatch);
 }
 
+unsigned char * IntDue(void) {
+    return mmbasic_runtime_interrupt_due(&esp32_interrupt_dispatch);
+}
+
 /* Long-running-routine yield. Called from PAUSE, FOR-loop iterations,
  * etc. */
 void routinechecks(void) {
