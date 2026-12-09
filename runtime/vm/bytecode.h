@@ -670,6 +670,9 @@ typedef struct {
 #define BC_MAX_BRIDGE_SITES 256
 #endif
 #define BC_BRIDGE_ALL_LOCALS 0xFFFF
+/* The fun_idx of a BRIDGE_FUN that evaluates its arguments as one expression,
+ * for an expression the compiler cannot compile inside a compiled statement. */
+#define BC_BRIDGE_EVAL 0xFFFF
 typedef struct {
     uint16_t offset;
     uint16_t subfun;

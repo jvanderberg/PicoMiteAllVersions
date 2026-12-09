@@ -1004,7 +1004,8 @@ void bc_bridge_call_cmd(BCVMState * vm, const uint8_t * tok, uint16_t len) {
 /*
  * bc_bridge_call_fun — Execute a bridged function.
  *
- * fun_idx is the tokentbl index of the function.
+ * fun_idx is the tokentbl index of the function, or BC_BRIDGE_EVAL for an
+ * expression (args) the interpreter evaluates.
  * args points to pre-tokenized argument bytes (what would go in ep).
  * arg_len is the length of the argument bytes (0 for T_FNA no-arg functions).
  * ret_type is the expected return type (T_INT, T_NBR, or T_STR).
@@ -1013,7 +1014,7 @@ void bc_bridge_call_cmd(BCVMState * vm, const uint8_t * tok, uint16_t len) {
  * the function handler, then pushes the result onto the VM stack.
  */
 void bc_bridge_call_fun(BCVMState * vm, uint16_t fun_idx, const uint8_t * args, uint16_t arg_len, uint8_t ret_type) {
-    if (fun_idx >= (unsigned)TokenTableSize - 1) {
+    if (fun_idx != BC_BRIDGE_EVAL && fun_idx >= (unsigned)TokenTableSize - 1) {
         bc_vm_error(vm, "Bridge: invalid function index %d", fun_idx);
         return;
     }
@@ -1087,7 +1088,13 @@ void bc_bridge_call_fun(BCVMState * vm, uint16_t fun_idx, const uint8_t * args, 
     }
 
     targ = ret_type;
-    tokentbl[fun_idx].fptr();
+    if (fun_idx == BC_BRIDGE_EVAL) {
+        unsigned char * s;
+        evaluate(ep, &fret, &iret, &s, &targ, false);
+        sret = s;
+    } else {
+        tokentbl[fun_idx].fptr();
+    }
 
     /* Capture result before cleanup.  Functions that choose their result
      * type at run time report it in targ; convert a number to the type the

@@ -108,6 +108,9 @@ static int source_compile_call_args(BCSourceFrontend * fe, BCCompiler * cs, cons
                                     int require_parens, int sf_idx);
 static int source_parse_array_indices(BCSourceFrontend * fe, BCCompiler * cs, const char ** pp);
 static void source_emit_bridge_for_stmt(BCCompiler * cs, const char * stmt);
+static uint8_t source_parse_condition(BCSourceFrontend * fe, BCCompiler * cs, const char ** pp);
+static uint8_t source_parse_expression_bridged(BCSourceFrontend * fe, BCCompiler * cs, const char ** pp,
+                                               const char * end, uint8_t want);
 static void source_emit_int_conversion(BCCompiler * cs, uint8_t type);
 /* Expression type inside the expression parser only: a number that is an
  * integer or a float depending on the values at run time (integer ^
@@ -3590,7 +3593,8 @@ static void source_compile_for(BCSourceFrontend * fe, BCCompiler * cs, const cha
     p++;
 
     uint16_t var_slot = source_resolve_var(cs, name, name_len, vtype, 1, &is_local);
-    uint8_t start_type = source_parse_expression(fe, cs, &p);
+    const uint8_t want = vtype == T_INT ? T_INT : T_NBR;
+    uint8_t start_type = source_parse_expression_bridged(fe, cs, &p, source_find_keyword_outside_string(p, "TO"), want);
     if (cs->has_error) {
         *pp = p;
         return;
@@ -3614,7 +3618,7 @@ static void source_compile_for(BCSourceFrontend * fe, BCCompiler * cs, const cha
         step_slot = source_alloc_hidden_slot(cs, vtype);
     }
 
-    uint8_t limit_type = source_parse_expression(fe, cs, &p);
+    uint8_t limit_type = source_parse_expression_bridged(fe, cs, &p, source_find_keyword_outside_string(p, "STEP"), want);
     if (cs->has_error) {
         *pp = p;
         return;
@@ -3623,7 +3627,7 @@ static void source_compile_for(BCSourceFrontend * fe, BCCompiler * cs, const cha
 
     source_skip_space(&p);
     if (source_keyword(&p, "STEP")) {
-        uint8_t step_type = source_parse_expression(fe, cs, &p);
+        uint8_t step_type = source_parse_expression_bridged(fe, cs, &p, NULL, want);
         if (cs->has_error) {
             *pp = p;
             return;
@@ -4085,7 +4089,7 @@ static void source_compile_on(BCSourceFrontend * fe, BCCompiler * cs, const char
     uint16_t slot = is_local ? source_alloc_hidden_local(cs, T_INT)
                              : source_alloc_hidden_slot(cs, T_INT);
     const char * ep = idx_expr;
-    uint8_t etype = source_parse_expression(fe, cs, &ep);
+    uint8_t etype = source_parse_condition(fe, cs, &ep);
     if (cs->has_error) {
         *pp = p;
         return;
@@ -4314,6 +4318,48 @@ static int source_try_bridge_stmt(BCCompiler * cs, const char * stmt, char * msg
 static void source_emit_bridge_for_stmt(BCCompiler * cs, const char * stmt) {
     char msg[MAXERRMSG];
     if (!source_try_bridge_stmt(cs, stmt, msg, sizeof(msg))) bc_set_error(cs, "%s", msg);
+}
+
+/* Emit a BRIDGE_FUN that has the interpreter evaluate the expression expr
+ * to a value of type type. Returns 0, with the reason in msg, when the
+ * interpreter's tokeniser does not take it. */
+static int source_try_bridge_expr(BCCompiler * cs, const char * expr, uint8_t type, char * msg, size_t msg_len) {
+    unsigned char saved_inpbuf[STRINGSIZE];
+    unsigned char saved_tknbuf[STRINGSIZE];
+    memcpy(saved_inpbuf, inpbuf, STRINGSIZE);
+    memcpy(saved_tknbuf, tknbuf, STRINGSIZE);
+
+    /* "?" makes the tokeniser take what follows as an expression; its two
+     * bytes of PRINT are left out */
+    size_t len = strlen(expr);
+    if (len > STRINGSIZE - 2) len = STRINGSIZE - 2;
+    inpbuf[0] = '?';
+    memcpy(inpbuf + 1, expr, len);
+    inpbuf[len + 1] = 0;
+
+    int ok = source_tokenise_quietly(msg, msg_len);
+    if (ok) {
+        unsigned char * start = tknbuf + 2;
+        unsigned char * tp = start;
+        while (*tp) {
+            if (*tp == T_LINENBR) {
+                tp += 3;
+                continue;
+            }
+            tp++;
+        }
+        uint16_t tok_len = (uint16_t)(tp - start);
+        bc_note_bridge_site(cs);
+        bc_emit_byte(cs, type == T_STR ? OP_BRIDGE_FUN_S : type == T_INT ? OP_BRIDGE_FUN_I
+                                                                         : OP_BRIDGE_FUN_F);
+        bc_emit_u16(cs, BC_BRIDGE_EVAL);
+        bc_emit_u16(cs, tok_len);
+        for (uint16_t i = 0; i < tok_len; i++) bc_emit_byte(cs, start[i]);
+    }
+
+    memcpy(inpbuf, saved_inpbuf, STRINGSIZE);
+    memcpy(tknbuf, saved_tknbuf, STRINGSIZE);
+    return ok;
 }
 
 static int source_stmt_contains_ctrlval_call(const char * stmt) {
@@ -7751,11 +7797,11 @@ static void source_compile_do(BCSourceFrontend * fe, BCCompiler * cs, const char
     }
 
     if (source_keyword(&p, "WHILE")) {
-        uint8_t type = source_parse_expression(fe, cs, &p);
+        uint8_t type = source_parse_condition(fe, cs, &p);
         if (type == T_STR) bc_set_error(cs, "DO WHILE requires a numeric condition");
         if (ne) ne->addr2 = source_emit_jmp_placeholder(cs, OP_JZ);
     } else if (source_keyword(&p, "UNTIL")) {
-        uint8_t type = source_parse_expression(fe, cs, &p);
+        uint8_t type = source_parse_condition(fe, cs, &p);
         if (type == T_STR) bc_set_error(cs, "DO UNTIL requires a numeric condition");
         if (ne) ne->addr2 = source_emit_jmp_placeholder(cs, OP_JNZ);
     }
@@ -7802,11 +7848,11 @@ static void source_compile_loop(BCSourceFrontend * fe, BCCompiler * cs, const ch
     }
 
     if (source_keyword(&p, "WHILE")) {
-        uint8_t type = source_parse_expression(fe, cs, &p);
+        uint8_t type = source_parse_condition(fe, cs, &p);
         if (type == T_STR) bc_set_error(cs, "LOOP WHILE requires a numeric condition");
         source_emit_rel_jump(cs, OP_JNZ, ne->addr1);
     } else if (source_keyword(&p, "UNTIL")) {
-        uint8_t type = source_parse_expression(fe, cs, &p);
+        uint8_t type = source_parse_condition(fe, cs, &p);
         if (type == T_STR) bc_set_error(cs, "LOOP UNTIL requires a numeric condition");
         source_emit_rel_jump(cs, OP_JZ, ne->addr1);
     } else {
@@ -8732,7 +8778,7 @@ static void source_compile_select_case(BCSourceFrontend * fe, BCCompiler * cs, c
         *pp = p;
         return;
     }
-    uint8_t type = source_parse_expression(fe, cs, &p);
+    uint8_t type = source_parse_expression_bridged(fe, cs, &p, NULL, 0);
     uint16_t slot = source_alloc_hidden_slot(cs, type);
     source_emit_store_converted(cs, slot, type, type, 0);
 
@@ -8996,25 +9042,39 @@ static void source_rollback(BCCompiler * cs, const SourceCheckpoint * ck) {
     cs->error_msg[0] = '\0';
 }
 
-/* Statements that are always compiled: control flow (C10), declarations,
- * and the ones whose state the VM keeps (DATA, READ, RESTORE, ON, RUN,
- * CHAIN, STOP). An error in one of them is the program's. */
+static int source_stmt_starts_with(const char * stmt, const char * const * words, size_t count) {
+    for (size_t i = 0; i < count; i++) {
+        const char * p = stmt;
+        source_skip_space(&p);
+        if (source_keyword(&p, words[i])) return 1;
+    }
+    return 0;
+}
+
+/* A statement that changes where the program goes on (C10): a bridged one
+ * could not, so it is always compiled, and one holding a statement that is
+ * bridged is compiled around it. */
+static int source_stmt_is_control(const char * stmt) {
+    static const char * const control[] = {"IF", "ELSEIF", "ELSE", "ENDIF", "END", "FOR", "NEXT",
+                                           "DO", "LOOP", "WHILE", "WEND", "EXIT", "SELECT", "CASE",
+                                           "GOTO", "GOSUB", "RETURN", "IRETURN", "ON", "CONTINUE"};
+    return source_stmt_starts_with(stmt, control, sizeof(control) / sizeof(control[0]));
+}
+
+/* Statements that are always compiled: control flow, declarations, and the
+ * ones whose state the VM keeps (DATA, READ, RESTORE, RUN, CHAIN, STOP). An
+ * error in one of them is the program's. */
 static int source_stmt_may_bridge(const BCSourceFrontend * fe, const char * stmt) {
-    static const char * const native[] = {
-        "IF", "ELSEIF", "ELSE", "ENDIF", "END", "FOR", "NEXT", "DO", "LOOP", "WHILE", "WEND",
-        "EXIT", "SELECT", "CASE", "SUB", "FUNCTION", "CSUB", "DEFINEFONT", "GOTO", "GOSUB",
-        "RETURN", "IRETURN", "ON", "DIM", "LOCAL", "STATIC", "CONST", "TYPE", "ERASE", "DATA",
-        "READ", "RESTORE", "RUN", "CHAIN", "STOP", "CONTINUE", "OPTION"};
+    static const char * const native[] = {"SUB", "FUNCTION", "CSUB", "DEFINEFONT", "DIM",
+                                          "LOCAL", "STATIC", "CONST", "TYPE", "ERASE", "DATA",
+                                          "READ", "RESTORE", "RUN", "CHAIN", "STOP", "OPTION"};
     if (fe->in_type_block || fe->asm_active) return 0;
+    if (source_stmt_is_control(stmt)) return 0;
+    if (source_stmt_starts_with(stmt, native, sizeof(native) / sizeof(native[0]))) return 0;
     int in_str = 0;
     for (const char * q = stmt; *q; q++) {
         if (*q == '"') in_str = !in_str;
         if (!in_str && *q == ':') return 0; /* more than one statement */
-    }
-    for (size_t i = 0; i < sizeof(native) / sizeof(native[0]); i++) {
-        const char * p = stmt;
-        source_skip_space(&p);
-        if (source_keyword(&p, native[i])) return 0;
     }
     return 1;
 }
@@ -9044,6 +9104,72 @@ static void source_compile_stmt(BCSourceFrontend * fe, BCCompiler * cs, const ch
         cs->error_line = error_line;
         memcpy(cs->error_msg, error_msg, sizeof(error_msg));
     }
+}
+
+/* The type of an expression the interpreter evaluates where a number or a
+ * string can go: a string when it has a string constant, a name with a $,
+ * or a FUNCTION that returns a string. */
+static uint8_t source_expr_type_guess(BCCompiler * cs, const char * expr) {
+    if (source_text_has_string_signal(expr)) return T_STR;
+    for (const char * q = expr; *q;) {
+        if (!isnamestart((unsigned char)*q) || (q > expr && isnamechar((unsigned char)q[-1]))) {
+            q++;
+            continue;
+        }
+        const char * w = q;
+        while (isnamechar((unsigned char)*q)) q++;
+        int sf = bc_find_subfun(cs, w, (int)(q - w));
+        if (sf >= 0 && cs->subfuns[sf].return_type == T_STR) return T_STR;
+    }
+    return T_NBR;
+}
+
+/* Compile the expression at *pp, whose text ends at end (NULL: at the end
+ * of the string). One the compiler cannot compile (a call it cannot make, a
+ * string where want is a number) is evaluated by the interpreter, which
+ * raises the error, if there is one, when the expression is evaluated; the
+ * statement holding it stays compiled. want is the type the statement needs:
+ * T_NBR or T_INT, or 0 for either a number or a string. Returns the type
+ * compiled. */
+static uint8_t source_parse_expression_bridged(BCSourceFrontend * fe, BCCompiler * cs, const char ** pp,
+                                               const char * end, uint8_t want) {
+    const char * start = *pp;
+    if (cs->has_error) return source_parse_expression(fe, cs, pp);
+    SourceCheckpoint ck;
+    source_checkpoint(cs, &ck);
+    uint8_t type = source_parse_expression(fe, cs, pp);
+    if (cs->error_hard || (!cs->has_error && (type != T_STR || !want))) return type;
+
+    char error_msg[sizeof(cs->error_msg)];
+    const int had_error = cs->has_error, error_line = cs->error_line;
+    memcpy(error_msg, cs->error_msg, sizeof(error_msg));
+    source_rollback(cs, &ck);
+    if (!end) end = start + strlen(start);
+    size_t len = (size_t)(end - start);
+    while (len > 0 && (start[len - 1] == ' ' || start[len - 1] == '\t')) len--;
+    char expr[STRINGSIZE];
+    if (len >= sizeof(expr)) len = sizeof(expr) - 1;
+    memcpy(expr, start, len);
+    expr[len] = 0;
+    uint8_t bridged = want ? want : source_expr_type_guess(cs, expr);
+    char msg[MAXERRMSG];
+    if (len && source_try_bridge_expr(cs, expr, bridged, msg, sizeof(msg))) {
+        *pp = end;
+        return bridged;
+    }
+    source_rollback(cs, &ck);
+    if (had_error) {
+        cs->has_error = 1;
+        cs->error_line = error_line;
+        memcpy(cs->error_msg, error_msg, sizeof(error_msg));
+        return type;
+    }
+    return source_parse_expression(fe, cs, pp); /* the string, for the caller's error */
+}
+
+/* A condition, to the end of the text: see source_parse_expression_bridged */
+static uint8_t source_parse_condition(BCSourceFrontend * fe, BCCompiler * cs, const char ** pp) {
+    return source_parse_expression_bridged(fe, cs, pp, NULL, T_NBR);
 }
 
 static void source_compile_statement_list(BCSourceFrontend * fe, BCCompiler * cs, const char * text,
@@ -9132,7 +9258,7 @@ static void source_compile_if(BCSourceFrontend * fe, BCCompiler * cs, const char
     int saved_ctrlval_numeric_hint = source_ctrlval_numeric_hint;
     source_ctrlval_numeric_hint = source_stmt_contains_ctrlval_call(cond) &&
                                   !source_text_has_string_signal(cond);
-    uint8_t cond_type = source_parse_expression(fe, cs, &cond_p);
+    uint8_t cond_type = source_parse_condition(fe, cs, &cond_p);
     source_ctrlval_numeric_hint = saved_ctrlval_numeric_hint;
     if (cs->has_error) {
         *pp = p;
@@ -9215,7 +9341,7 @@ static void source_compile_elseif(BCSourceFrontend * fe, BCCompiler * cs, const 
     int saved_ctrlval_numeric_hint = source_ctrlval_numeric_hint;
     source_ctrlval_numeric_hint = source_stmt_contains_ctrlval_call(cond) &&
                                   !source_text_has_string_signal(cond);
-    uint8_t cond_type = source_parse_expression(fe, cs, &cond_p);
+    uint8_t cond_type = source_parse_condition(fe, cs, &cond_p);
     source_ctrlval_numeric_hint = saved_ctrlval_numeric_hint;
     if (cond_type == T_STR) bc_set_error(cs, "ELSEIF requires a numeric condition");
     source_statement_end(cs, cond_p);
@@ -9385,9 +9511,8 @@ static void source_compile_statement(BCSourceFrontend * fe, BCCompiler * cs, con
                      (strncasecmp(probe, "EXIT", 4) == 0 && !isnamechar((unsigned char)probe[4])) ||
                      (strncasecmp(probe, "LOCAL", 5) == 0 && !isnamechar((unsigned char)probe[5])) ||
                      (strncasecmp(probe, "STATIC", 6) == 0 && !isnamechar((unsigned char)probe[6]));
-        int is_if_stmt = (strncasecmp(probe, "IF", 2) == 0 && !isnamechar((unsigned char)probe[2])) ||
-                         (strncasecmp(probe, "ELSEIF", 6) == 0 && !isnamechar((unsigned char)probe[6]));
-        if (!is_def && source_stmt_references_bridged_subfun(cs, stmt)) {
+        const int is_control = source_stmt_is_control(stmt);
+        if (!is_def && !is_control && source_stmt_references_bridged_subfun(cs, stmt)) {
             const char * line_end = stmt;
             while (*line_end && *line_end != ':' && *line_end != '\'') line_end++;
             size_t len = (size_t)(line_end - stmt);
@@ -9403,7 +9528,7 @@ static void source_compile_statement(BCSourceFrontend * fe, BCCompiler * cs, con
          * for captions/text/display boxes. The source compiler cannot infer
          * that from syntax, so route statements that touch it through the
          * interpreter instead of guessing the bridge return opcode. */
-        if (!is_def && !is_if_stmt && source_stmt_contains_ctrlval_call(stmt)) {
+        if (!is_def && !is_control && source_stmt_contains_ctrlval_call(stmt)) {
             size_t len = source_stmt_len_before_comment(stmt);
             if (len >= STRINGSIZE) len = STRINGSIZE - 1;
             char tmp[STRINGSIZE];
@@ -9421,8 +9546,9 @@ static void source_compile_statement(BCSourceFrontend * fe, BCCompiler * cs, con
          * statement with `#<non-digit>` or a literal outside
          * 1..MAXOPENFILES is bridged whole. Scan the statement for an
          * unquoted '#' and peek the next non-space char, skipping
-         * string literals to avoid matching '#' inside text. */
-        {
+         * string literals to avoid matching '#' inside text. A control
+         * statement is compiled, and the statements in it bridged one by one. */
+        if (!is_control) {
             int has_var_fnbr = 0;
             const char * scan = stmt;
             int in_str = 0;

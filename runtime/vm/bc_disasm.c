@@ -971,8 +971,11 @@ void bc_disassemble(BCCompiler * cs) {
             uint16_t fun_idx = rd16(code + pc);
             uint16_t arg_len = rd16(code + pc + 2);
             pc += 4 + arg_len;
-            dbg_print("  %04X: %-16s fun=%u args=%u bytes\r\n", start, name, (unsigned)fun_idx,
-                      (unsigned)arg_len);
+            if (fun_idx == BC_BRIDGE_EVAL)
+                dbg_print("  %04X: %-16s eval args=%u bytes\r\n", start, name, (unsigned)arg_len);
+            else
+                dbg_print("  %04X: %-16s fun=%u args=%u bytes\r\n", start, name, (unsigned)fun_idx,
+                          (unsigned)arg_len);
             break;
         }
 
