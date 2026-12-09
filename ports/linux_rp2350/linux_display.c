@@ -1,16 +1,20 @@
 /*
  * ports/linux_rp2350/linux_display.c — port-level bridge between
  * ports/host_native's host_fb.h / host_terminal.h conventions and the
- * portable drivers/x11_display driver.
+ * display drivers: drivers/glass_display (the board's HDMI display, drawn
+ * in directly) when MMBasic runs on one of its consoles, else
+ * drivers/x11_display (an X window).
  *
  * Owns:
- *   - host_fb.h global state and forwarding entry points
+ *   - host_fb.h global state and forwarding entry points, and
+ *     hal_display_accel.h's hooks, to the driver chosen at configure time
  *   - Draw.c buffer-transfer pointer wiring (DrawBuffer, DrawBLITBuffer,
  *     ReadBLITBuffer, DrawBufferFast, ReadBufferFast)
- *   - console mirroring into the X window (Option.DISPLAY_CONSOLE /
+ *   - console mirroring onto the display (Option.DISPLAY_CONSOLE /
  *     OptionConsole + host_options_snapshot)
  *   - X11 keysym → VT100 escape-sequence translation and injection into
- *     host_terminal, plus BreakKey injection on window close
+ *     host_terminal (both drivers hand keys over as keysyms), plus BreakKey
+ *     injection on window close
  */
 
 #include <stdbool.h>
@@ -23,6 +27,8 @@
 #include "host_fb.h"
 #include "host_terminal.h"
 
+#include "glass_display.h"
+#include "hal/hal_display_accel.h"
 #include "x11_display.h"
 #include "x11_link.h"
 #include "linux_display.h"
@@ -30,13 +36,20 @@
 extern unsigned char OptionConsole;
 extern void host_options_snapshot(void);
 
-/* host_fb.h state. host_framebuffer stays NULL: pixels live in the X server. */
+/* host_fb.h state. host_framebuffer stays NULL: pixels live in the X
+ * server, or in the display's framebuffer in its own format. */
 uint32_t * host_framebuffer = NULL;
 uint32_t * host_fastgfx_back = NULL;
 int host_fb_width = 640;
 int host_fb_height = 480;
 volatile uint32_t host_fb_generation = 0;
 volatile uint32_t host_fb_config_generation = 0;
+
+/* Drawing goes to the HDMI display (drivers/glass_display), not X. */
+static bool on_glass;
+
+/* The driver in use's function NAME: glass_display_NAME or x11_display_NAME. */
+#define DRIVER(name) (on_glass ? glass_display_##name : x11_display_##name)
 
 /* ------------------------------------------------------------------ */
 /* Callbacks from drivers/x11_display                                  */
@@ -157,61 +170,61 @@ static bool terminal_key_pressed(void) {
 /* ------------------------------------------------------------------ */
 
 void host_fb_put_pixel(int x, int y, int c) {
-    x11_display_put_pixel(x, y, c);
+    DRIVER(put_pixel)(x, y, c);
 }
 
 void host_fb_draw_rectangle(int x1, int y1, int x2, int y2, int c) {
-    x11_display_draw_rectangle(x1, y1, x2, y2, c);
+    DRIVER(draw_rectangle)(x1, y1, x2, y2, c);
 }
 
 void host_fb_fill_rect(int x1, int y1, int x2, int y2, int c) {
-    x11_display_draw_rectangle(x1, y1, x2, y2, c);
+    DRIVER(draw_rectangle)(x1, y1, x2, y2, c);
 }
 
 void host_fb_draw_bitmap(int x1, int y1, int width, int height, int scale, int fc, int bc,
                          unsigned char * bitmap) {
-    x11_display_draw_bitmap(x1, y1, width, height, scale, fc, bc, bitmap);
+    DRIVER(draw_bitmap)(x1, y1, width, height, scale, fc, bc, bitmap);
 }
 
 void host_fb_scroll_lcd(int lines) {
-    x11_display_scroll_lcd(lines);
+    DRIVER(scroll_lcd)(lines);
 }
 
 void host_fb_read_buffer(int x1, int y1, int x2, int y2, unsigned char * c) {
-    x11_display_read_buffer(x1, y1, x2, y2, c);
+    DRIVER(read_buffer)(x1, y1, x2, y2, c);
 }
 
 uint32_t host_runtime_get_pixel(int x, int y) {
-    return x11_display_get_pixel(x, y);
+    return DRIVER(get_pixel)(x, y);
 }
 
 void host_framebuffer_reset_runtime(int colour) {
-    x11_display_plane_reset(colour);
+    DRIVER(plane_reset)(colour);
 }
 
 void host_framebuffer_shutdown_runtime(void) {
-    x11_display_plane_shutdown();
+    DRIVER(plane_shutdown)();
 }
 
 void host_framebuffer_clear_target(int colour) {
-    x11_display_plane_clear_target(colour);
+    DRIVER(plane_clear_target)(colour);
 }
 
 void host_framebuffer_create(void) {
-    x11_display_plane_create();
+    DRIVER(plane_create)();
 }
 
 void host_framebuffer_layer(int has_colour, int colour) {
-    x11_display_plane_layer(has_colour, colour);
+    DRIVER(plane_layer)(has_colour, colour);
 }
 
 void host_framebuffer_write(char which) {
-    x11_display_plane_write(which);
+    DRIVER(plane_write)(which);
 }
 
 void host_framebuffer_close(char which) {
     if (which == 0 || which == BC_FB_TARGET_DEFAULT) which = 'A';
-    x11_display_plane_close(which);
+    DRIVER(plane_close)(which);
 }
 
 void host_framebuffer_merge(int has_colour, int colour, int mode, int has_rate, int rate_ms) {
@@ -231,46 +244,46 @@ void host_framebuffer_merge(int has_colour, int colour, int mode, int has_rate, 
         error("Syntax");
         return;
     }
-    x11_display_plane_merge(has_colour, colour, xmode, has_rate, rate_ms);
+    DRIVER(plane_merge)(has_colour, colour, xmode, has_rate, rate_ms);
 }
 
 void host_framebuffer_sync(void) {
-    x11_display_plane_sync();
+    DRIVER(plane_sync)();
 }
 
 void host_framebuffer_wait(void) {
-    x11_display_plane_wait();
+    DRIVER(plane_wait)();
 }
 
 void host_framebuffer_copy(char from, char to, int background) {
     (void)background;
-    x11_display_plane_copy(from, to);
+    DRIVER(plane_copy)(from, to);
 }
 
 void host_framebuffer_service(void) {
-    x11_display_service();
+    DRIVER(service)();
 }
 
 void host_fb_fastgfx_create(void) {
-    host_fastgfx_back = (uint32_t *)(void *)x11_display_fastgfx_create();
+    host_fastgfx_back = (uint32_t *)(void *)DRIVER(fastgfx_create)();
 }
 
 void host_fb_fastgfx_swap(int active) {
-    x11_display_fastgfx_swap(active);
+    DRIVER(fastgfx_swap)(active);
 }
 
 void host_fb_fastgfx_close(void) {
-    x11_display_fastgfx_close();
+    DRIVER(fastgfx_close)();
     host_fastgfx_back = NULL;
 }
 
 void host_fb_fastgfx_release(void) {
-    x11_display_fastgfx_release();
+    DRIVER(fastgfx_release)();
     host_fastgfx_back = NULL;
 }
 
 void host_fb_write_screenshot(const char * path) {
-    x11_display_write_screenshot(path);
+    DRIVER(write_screenshot)(path);
 }
 
 int host_runtime_width(void) {
@@ -282,41 +295,97 @@ int host_runtime_height(void) {
 }
 
 /* ------------------------------------------------------------------ */
+/* hal/hal_display_accel.h                                             */
+/* ------------------------------------------------------------------ */
+
+bool hal_display_accel_line(int x1, int y1, int x2, int y2, int w, int c) {
+    return DRIVER(accel_line)(x1, y1, x2, y2, w, c);
+}
+
+bool hal_display_accel_circle(int x, int y, int radius, int w, int c, int fill, double aspect) {
+    return DRIVER(accel_circle)(x, y, radius, w, c, fill, aspect);
+}
+
+bool hal_display_accel_triangle(int x0, int y0, int x1, int y1, int x2, int y2, int c, int fill) {
+    return DRIVER(accel_triangle)(x0, y0, x1, y1, x2, y2, c, fill);
+}
+
+bool hal_display_accel_blit_move(int x1, int y1, int x2, int y2, int w, int h) {
+    return DRIVER(accel_blit_move)(x1, y1, x2, y2, w, h);
+}
+
+bool hal_display_accel_scroll_h(int pixels, int hres, int vres) {
+    return DRIVER(accel_scroll_h)(pixels, hres, vres);
+}
+
+bool hal_display_accel_scroll_v(int lines, int hres, int vres) {
+    return DRIVER(accel_scroll_v)(lines, hres, vres);
+}
+
+int hal_display_accel_blit_framebuffer(char src, char dst, int x1, int y1, int x2, int y2, int w,
+                                       int h, int blank) {
+    return DRIVER(accel_blit_framebuffer)(src, dst, x1, y1, x2, y2, w, h, blank);
+}
+
+bool hal_display_accel_takes_frame_rows(void) {
+    return DRIVER(accel_takes_frame_rows)();
+}
+
+bool hal_display_accel_copy_frame(unsigned char * s, int xstart, int xend, int ystart, int yend,
+                                  int odd) {
+    return DRIVER(accel_copy_frame)(s, xstart, xend, ystart, yend, odd);
+}
+
+/* ------------------------------------------------------------------ */
 /* linux_display.h                                                     */
 /* ------------------------------------------------------------------ */
 
-void linux_display_configure(const char * title, int width, int height) {
+void linux_display_configure(const char * title, int width, int height, bool x11_only) {
     static const x11_display_callbacks_t cbs = {
         .on_key = on_key,
         .on_close = on_close,
         .on_visibility = mirror_console,
         .on_resize = on_resize,
     };
-    if (width > 0 && height > 0) {
-        host_fb_width = width;
-        host_fb_height = height;
+    on_glass = !x11_only && glass_display_available();
+    if (on_glass) {
+        glass_display_configure(&cbs);
+        host_fb_width = glass_display_width();
+        host_fb_height = glass_display_height();
+    } else {
+        if (width > 0 && height > 0) {
+            host_fb_width = width;
+            host_fb_height = height;
+        }
+        x11_display_configure(title, width, height, &cbs);
     }
-    x11_display_configure(title, width, height, &cbs);
-    DrawBuffer = x11_display_draw_buffer;
-    DrawBLITBuffer = x11_display_draw_buffer;
-    ReadBLITBuffer = x11_display_read_buffer;
-    DrawBufferFast = x11_display_draw_buffer_fast;
-    ReadBufferFast = x11_display_read_buffer_fast;
+    DrawBuffer = DRIVER(draw_buffer);
+    DrawBLITBuffer = DRIVER(draw_buffer);
+    ReadBLITBuffer = DRIVER(read_buffer);
+    DrawBufferFast = DRIVER(draw_buffer_fast);
+    ReadBufferFast = DRIVER(read_buffer_fast);
 }
 
 void linux_display_set_mode(int mode) {
     bc_fastgfx_reset();
-    x11_display_set_scale(mode == 2 ? 2 : 1);
+    if (on_glass)
+        glass_display_set_mode(mode == 2 ? 2 : 1);
+    else
+        x11_display_set_scale(mode == 2 ? 2 : 1);
 }
 
 bool linux_display_shown(void) {
-    return x11_display_shown();
+    return DRIVER(shown)();
 }
 
 void linux_display_present(void) {
-    x11_display_present();
+    DRIVER(present)();
 }
 
 void linux_display_hold(void) {
-    x11_display_hold(terminal_key_pressed);
+    DRIVER(hold)(terminal_key_pressed);
+}
+
+void linux_display_emergency_release(void) {
+    if (on_glass) glass_display_emergency_release();
 }

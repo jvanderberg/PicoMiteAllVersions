@@ -12,6 +12,7 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 
+#include "linux_display.h"
 #include "linux_io.h"
 #include "linux_terminal.h"
 
@@ -40,16 +41,19 @@ int linux_terminal_size(int * rows, int * cols) {
     return 0;
 }
 
-/* A hang-up (the ssh session closed) or a kill: stop the PWM and let the
- * pins go via the async-signal-safe path, then hand the signal on to the
+/* A hang-up (the ssh session closed) or a kill: give the HDMI display's
+ * console back, stop the PWM and let the pins go via the async-signal-safe
+ * path, then hand the signal on to the
  * previous handler (host_terminal.c restores the terminal and dies of it). */
-static const int fatal_signals[] = {SIGHUP, SIGTERM, SIGINT, SIGQUIT, SIGPIPE};
+static const int fatal_signals[] = {SIGHUP, SIGTERM, SIGINT, SIGQUIT, SIGPIPE,
+                                    SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT};
 static struct sigaction previous[sizeof fatal_signals / sizeof fatal_signals[0]];
 static volatile sig_atomic_t in_fatal = 0;
 
 static void on_fatal(int sig) {
     if (in_fatal) _exit(128 + sig);
     in_fatal = 1;
+    linux_display_emergency_release();
     linux_io_emergency_shutdown();
     for (size_t i = 0; i < sizeof fatal_signals / sizeof fatal_signals[0]; i++) {
         if (fatal_signals[i] != sig) continue;

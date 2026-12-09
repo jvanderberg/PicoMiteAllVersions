@@ -10,9 +10,11 @@
 # console, the file system and the runtime glue; what differs is the
 # hardware: the shared device pin code (runtime/vm/vm_sys_pin.c) on the
 # Linux drivers (drivers/linux_gpio, drivers/linux_pwm), and this board's
-# pin table, in place of host_native's simulated pins; and the display: an
-# X window (drivers/x11_display, on third_party/x11) in place of
-# host_native's framebuffer in memory (host_fb.c).
+# pin table, in place of host_native's simulated pins; and the display:
+# the board's HDMI display drawn in directly (drivers/glass_display, on
+# third_party/glass) from one of its consoles, or an X window
+# (drivers/x11_display, on third_party/x11), in place of host_native's
+# framebuffer in memory (host_fb.c).
 
 CROSS ?= arm-atrans-linux-musleabi-
 CC := $(CROSS)gcc
@@ -49,7 +51,7 @@ CFLAGS = -std=gnu11 -g -O2 -Wall -Wno-unused-variable -Wno-unused-function \
          -include host_platform.h \
          $(THIRD_PARTY_CFLAGS) \
          -I$(PORT_DIR) -I$(HOST_DIR) -I$(REPO_ROOT)/core/mmbasic -I$(REPO_ROOT)/runtime/vm -I$(REPO_ROOT)/shared/gfx -I$(REPO_ROOT)/shared/peripheral -I$(REPO_ROOT)/shared/audio -I$(REPO_ROOT)/shared/mmbasic -I$(REPO_ROOT)/drivers/bmp_decoder -I$(REPO_ROOT)/drivers/gps -I$(REPO_ROOT)/drivers/gui_controls -I$(REPO_ROOT)/drivers/gui_touch -I$(REPO_ROOT)/drivers/i2c_bus -I$(REPO_ROOT)/drivers/onewire -I$(REPO_ROOT)/drivers/psram_heap -I$(REPO_ROOT)/drivers/serial -I$(REPO_ROOT)/drivers/spi_bus -I$(REPO_ROOT)/drivers/spi_lcd -I$(REPO_ROOT)/drivers/ssd1963 \
-         -I$(REPO_ROOT)/drivers/linux_gpio -I$(REPO_ROOT)/drivers/linux_pwm -I$(REPO_ROOT)/drivers/x11_display -I$(REPO_ROOT) \
+         -I$(REPO_ROOT)/drivers/linux_gpio -I$(REPO_ROOT)/drivers/linux_pwm -I$(REPO_ROOT)/drivers/x11_display -I$(REPO_ROOT)/drivers/glass_display -I$(REPO_ROOT) \
          -MMD -MP
 LDFLAGS = -static -Wl,--gc-sections -lm -lpthread
 
@@ -77,7 +79,7 @@ BC_SRCS = runtime/vm/bc_alloc.c runtime/vm/bc_bridge.c runtime/vm/vm_host_fat.c 
 # host_native's console, files and runtime glue. Not host_main.c (the
 # entry is linux_main.c), host_pins_sim.c (pin_tables.c + linux_io.c),
 # hal_pin_host.c or hal_pwm_host.c (the Linux drivers), host_fb.c (the
-# X display + linux_display.c), or hal_audio_host.c / host_sim_audio.c
+# display drivers + linux_display.c), or hal_audio_host.c / host_sim_audio.c
 # (linux_audio.c over /dev/sound).
 NATIVE_SRCS = host_runtime.c host_fastgfx.c host_fastgfx_resync.c host_fs_shims.c host_peripheral_stubs.c \
               host_terminal.c host_fs.c host_keyrepeat.c host_sim_slowdown.c host_sim_emit_stub.c host_time.c \
@@ -87,11 +89,14 @@ NATIVE_SRCS = host_runtime.c host_fastgfx.c host_fastgfx_resync.c host_fs_shims.
               hal_filesystem_host.c hal_keyboard_host.c hal_i2c_host.c hal_vm_framebuffer_host.c
 
 DRIVER_SRCS = drivers/linux_gpio/hal_pin_linux.c drivers/linux_pwm/hal_pwm_linux.c \
-              drivers/x11_display/x11_display.c drivers/x11_display/x11_link.c
+              drivers/x11_display/x11_display.c drivers/x11_display/x11_link.c \
+              drivers/glass_display/glass_display.c drivers/glass_display/glass_link.c
 
 # x11.h (the X protocol) goes only into x11_link.c, away from MMBasic's
 # headers.
 $(BUILD_DIR)/drivers/x11_display/x11_link.o: CFLAGS += -I$(REPO_ROOT)/third_party/x11
+# Nor glass.h (the HDMI display's /dev/glass), only into glass_link.c.
+$(BUILD_DIR)/drivers/glass_display/glass_link.o: CFLAGS += -I$(REPO_ROOT)/third_party/glass
 
 PORT_SRCS = linux_main.c linux_audio.c linux_display.c linux_terminal.c linux_io.c pin_tables.c
 RUNTIME_SRCS = runtime_boot.c runtime_program.c runtime_console.c runtime_console_putchar.c runtime_console_printstring.c runtime_console_adapter.c runtime_console_input_noop.c runtime_console_escdecode.c runtime_getline.c runtime_abort.c runtime_interrupt.c runtime_filesystem_defaults.c runtime_cmd_load_post_cleanup.c calendar_bare.c

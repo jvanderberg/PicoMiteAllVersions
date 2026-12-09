@@ -460,6 +460,24 @@ void xl_present(void) {
     x_flush();
 }
 
+/* Whether the connection is a Unix socket (the server is on this machine). */
+static bool xl_local(void) {
+    static int fd = -1;
+    static bool local;
+    if (xi_fd != fd) {
+        struct sockaddr_storage ss;
+        socklen_t n = sizeof ss;
+        fd = xi_fd;
+        local = getsockname(fd, (struct sockaddr *)&ss, &n) == 0 && ss.ss_family == AF_UNIX;
+    }
+    return local;
+}
+
+void xl_frame_fence(void) {
+    if (!xl_alive() || !xl_local()) return;
+    x_fence();
+}
+
 /* ------------------------------------------------------------------ */
 /* Events                                                              */
 /* ------------------------------------------------------------------ */

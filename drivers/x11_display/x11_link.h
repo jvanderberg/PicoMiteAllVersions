@@ -72,6 +72,14 @@ void xl_put(xl_target t, int x, int y, int w, int h, const uint32_t * pixels);
 
 /* Show the frame and send everything. */
 void xl_present(void);
+/* The end of an animation frame (FASTGFX SWAP), on a server on this
+ * machine (a Unix socket: crystalx on the board): waits until the server
+ * has dealt with the frame before, then marks this one. One frame is in
+ * flight at most, so a program can't run ahead of a server that shares
+ * its CPU and bury it in frames it hasn't drawn. A server over the network
+ * has its own CPU, and a wait there would cost every frame a round trip:
+ * nothing is done. */
+void xl_frame_fence(void);
 
 /* What happened at the window. */
 enum {

@@ -7,15 +7,18 @@
  *   mmbasic                   the prompt
  *   mmbasic program.bas       run it with the bytecode VM, then exit
  *   mmbasic --interp prog.bas run it with the interpreter
+ *   mmbasic --x11 ...         graphics in an X window, even on the HDMI display
  *
  * The current directory is the A: drive. Saved OPTIONs go to
  * $MMBASIC_OPTIONS, or ~/.mmbasic.ini (the board's /home keeps it across
  * reboots), or beside the program when there is no HOME.
  *
- * Graphics go to an X window (drivers/x11_display), which opens on the
- * first drawing command: on $DISPLAY, or on the board's HDMI console the
- * crystalx server x11.h starts there. Its size is $GLASS's (WxH, as
- * crystalx takes it), or 640x480.
+ * Graphics, from the first drawing command: on one of the HDMI display's
+ * consoles, drawn straight into the display (drivers/glass_display; MODE 1
+ * 640x480 in 16 colours, MODE 2 320x240 in 256), and the console with
+ * them. Elsewhere, or with --x11, in an X window (drivers/x11_display) on
+ * $DISPLAY, or on the board's HDMI console the crystalx server x11.h starts
+ * there; its size is $GLASS's (WxH, as crystalx takes it), or 640x480.
  */
 
 #include <errno.h>
@@ -91,8 +94,8 @@ void port_terminal_emit_colour(int fg, int bg, int has_bg) {
     }
 }
 
-/* MODE 1: native window size (640x480); MODE 2: half size (320x240)
- * pixel-doubled 2x into the same X window. */
+/* MODE 1: native size (640x480); MODE 2: half size (320x240) pixel-doubled
+ * 2x to fill the same screen (in 256 colours on the HDMI display). */
 void cmd_mode(void) {
     int mode = getint(cmdline, 1, 2);
     linux_display_set_mode(mode);
@@ -143,8 +146,8 @@ static const mm_runtime_adapter boot_adapter = {
     .memory_backing_init = memory_backing_init,
 };
 
-/* The window's size: $GLASS's (WxH or WxHxDEPTH), or 640x480. */
-static void configure_display(void) {
+/* The X window's size: $GLASS's (WxH or WxHxDEPTH), or 640x480. */
+static void configure_display(bool x11_only) {
     int w = 640, h = 480;
     const char * glass = getenv("GLASS");
     if (glass && *glass) {
@@ -156,10 +159,10 @@ static void configure_display(void) {
             h = (int)gh;
         }
     }
-    linux_display_configure("MMBasic", w, h);
+    linux_display_configure("MMBasic", w, h, x11_only);
 }
 
-static int boot(int interactive) {
+static int boot(int interactive, bool x11_only) {
     if (mmbasic_runtime_init_common(&boot_adapter,
                                     MMBASIC_RUNTIME_INIT_FLAG_LOAD_OPTIONS |
                                         MMBASIC_RUNTIME_INIT_FLAG_INIT_BASIC |
@@ -180,7 +183,7 @@ static int boot(int interactive) {
     gui_fcolour = PromptFC = Option.DefaultFC;
     gui_bcolour = PromptBC = Option.DefaultBC;
 
-    configure_display();
+    configure_display(x11_only);
     mmbasic_runtime_port_begin();
     host_runtime_poll_hook = poll_hook;
     host_runtime_wait_hook = linux_display_present; /* the prompt waiting on a pipe */
@@ -294,11 +297,12 @@ static void choose_options_file(const char * argv0) {
 }
 
 static void usage(const char * argv0) {
-    printf("Usage: %s [--interp | --vm] [program.bas]\n"
+    printf("Usage: %s [--interp | --vm] [--x11] [program.bas]\n"
            "\n"
            "With no program, the MMBasic prompt (QUIT or Ctrl-D to leave).\n"
            "  --vm        run the program with the bytecode VM (the default)\n"
            "  --interp    run it with the interpreter\n"
+           "  --x11       graphics in an X window, even on the HDMI display\n"
            "\n"
            "The current directory is drive A:. Options are saved in\n"
            "$MMBASIC_OPTIONS, or ~/.mmbasic.ini.\n",
@@ -308,12 +312,15 @@ static void usage(const char * argv0) {
 int main(int argc, char ** argv) {
     const char * filename = NULL;
     int use_interpreter = 0;
+    bool x11_only = false;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--interp") == 0) {
             use_interpreter = 1;
         } else if (strcmp(argv[i], "--vm") == 0) {
             use_interpreter = 0;
+        } else if (strcmp(argv[i], "--x11") == 0) {
+            x11_only = true;
         } else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
             usage(argv[0]);
             return 0;
@@ -329,6 +336,6 @@ int main(int argc, char ** argv) {
     }
 
     choose_options_file(argc > 0 ? argv[0] : NULL);
-    if (boot(filename == NULL) != 0) return 1;
+    if (boot(filename == NULL, x11_only) != 0) return 1;
     return filename ? run_script(filename, use_interpreter) : run_prompt();
 }

@@ -40,6 +40,7 @@ ssh root@ADDRESS 'cat > /mnt/sd/mmbasic && chmod +x /mnt/sd/mmbasic' < mmbasic
 mmbasic                    # the MMBasic prompt
 mmbasic program.bas        # run a program with the bytecode VM, then exit
 mmbasic --interp prog.bas  # run it with the interpreter
+mmbasic --x11 prog.bas     # graphics in an X window even on the HDMI display
 ```
 
 `QUIT` or Ctrl-D at the prompt returns to the shell. The exit status of a
@@ -58,14 +59,43 @@ function keys. A program run from a terminal reads its keys too
 
 The drawing commands (`PIXEL`, `LINE`, `BOX`, `RBOX`, `CIRCLE`,
 `TRIANGLE`, `POLYGON`, `TEXT`, `CLS`, `FRAMEBUFFER`, `FASTGFX` and the
-rest) draw in an X window, which opens on the first of them. A program
-that only prints never opens it.
+rest) take the screen on the first of them. A program that only prints
+never does. Where they draw depends on where MMBasic runs:
 
-- On the board's HDMI console (a `/dev/ttyN` or a glassterm, with no
-  `DISPLAY`), the window opens on the HDMI display: x11.h starts the
-  `crystalx` X server there, which stops when MMBasic does.
-- Anywhere else it opens on `$DISPLAY`, for example a Mac's XQuartz or
-  crystalx over `ssh -Y`.
+- On one of the board's HDMI consoles (a `/dev/ttyN` or a glassterm, or
+  with `$GLASS_VT` set), straight into the HDMI display, with no X server
+  (`drivers/glass_display`), when `$DISPLAY` is unset or is that
+  console's own display (`:N`, which a glassterm login gets).
+- Anywhere else, with `$DISPLAY` naming another display, with `--x11`, or
+  when the display can't show 640x480 in 16 colours (an older boot stub,
+  or a smaller mode: MMBasic says why at start), in an X window
+  (`drivers/x11_display`): on `$DISPLAY`, for example a Mac's XQuartz or
+  crystalx over `ssh -Y`, or on the console's `crystalx`, which x11.h
+  (with no `DISPLAY`) or glassterm (`:N`) starts.
+
+`--x11` on the HDMI display is slower: crystalx draws on the same core as
+MMBasic, and the display is 16 colours either way.
+
+### On the HDMI display
+
+`MODE 1` (the default) is 640x480 in the PicoMite's 16 colours (RGB121),
+`MODE 2` 320x240 in 256 (RGB332), doubled to fill the screen. Every
+colour is drawn as the one the mode has for it, as on a PicoMite VGA.
+
+The screen is the display's own framebuffer, so it costs MMBasic no
+memory; MMBasic draws in it as a PicoMite does in its VGA framebuffer.
+`FRAMEBUFFER` F and L and `FASTGFX`'s back buffer are buffers of the same
+kind in MMBasic's memory (150 KB each in `MODE 1`, 75 KB in `MODE 2`), and
+`FRAMEBUFFER COPY` and `MERGE` and `FASTGFX SWAP` copy them to the
+display.
+
+While MMBasic has the display, the console is shown on it, and keys come
+from the board's keyboard. Alt-F1 to Alt-F4 switch consoles as usual:
+MMBasic keeps drawing while another console is on view, and its picture
+is back when you switch back. When MMBasic ends (or is killed) the
+console's terminal is back as it was.
+
+### In an X window
 
 The screen is 640x480 (`MODE 1`, the default), or the size in `$GLASS`
 (`WxH`, as crystalx takes it). `MODE 2` switches to 320x240, pixel-doubled
@@ -86,10 +116,6 @@ The drawing is done in the X server, not in MMBasic's memory:
   `BLIT MEMORY` send their pixels as images, leaving out the transparent
   ones.
 
-`SPRITE` works while drawing goes to a framebuffer (`FRAMEBUFFER WRITE F`
-or `L`), as on a PicoMite with an LCD. On the screen itself it gives "Not
-available on physical display".
-
 So a frame costs a few hundred bytes of requests, and the program's memory
 doesn't grow with the screen.
 
@@ -101,9 +127,16 @@ program and the prompt as the terminal's would.
 The window's close button hides it, and breaks the program as Ctrl-C
 would. The next drawing command shows it again.
 
-When a program run as `mmbasic program.bas` ends with the window open,
-the window stays until a key is pressed (in it or in the terminal) or it
-is closed. `QUIT` ends at once.
+### Either way
+
+`SPRITE` works while drawing goes to a framebuffer (`FRAMEBUFFER WRITE F`
+or `L`), as on a PicoMite with an LCD. On the screen itself it gives "Not
+available on physical display".
+
+When a program run as `mmbasic program.bas` ends with the screen taken,
+the picture stays until a key is pressed (on the display's keyboard, in
+the window, or in the terminal) or the window is closed. `QUIT` ends at
+once.
 
 ## Pins
 
@@ -169,10 +202,11 @@ so games still run, while file playback reports "Cannot play file".
   program or the prompt.
 - `linux_audio.c` / `rp2350_sound.h` — `hal_audio_control.h` and
   `hal_audio_stream.h` over `/dev/sound`.
-- `linux_display.c` — the port's `host_fb.h` bridge to
-  `drivers/x11_display/`, console mirroring, and X keysym translation.
-- `linux_terminal.c` — the terminal's size, and releasing the pins on exit
-  or a fatal signal.
+- `linux_display.c` — the port's `host_fb.h` and `hal_display_accel.h`
+  bridge to `drivers/glass_display/` or `drivers/x11_display/`, console
+  mirroring, and X keysym translation.
+- `linux_terminal.c` — the terminal's size, and releasing the pins (and
+  the HDMI display) on exit or a fatal signal.
 - `linux_io.c` — `PIN(n) = x`, resetting the pins at `RUN` and `NEW`, and
   emergency signal teardown.
 - `pin_tables.c` — the pin table for this board.
@@ -182,6 +216,11 @@ so games still run, while file playback reports "Cannot play file".
 - `../../drivers/x11_display/` — the display: `x11_display.c` turns
   MMBasic's drawing and `hal/hal_display_accel.h` hooks into X requests,
   and `x11_link.c` makes them with `../../third_party/x11/x11.h`.
+- `../../drivers/glass_display/` — the display without X:
+  `glass_display.c` draws in the HDMI display's framebuffer and reads its
+  keyboard, and `glass_link.c` reaches `/dev/glass` with
+  `../../third_party/glass/glass.h` (a copy of rp2350-native-linux's
+  `extras/lib/glass.h`).
 
 Everything else (the core, the VM, files and the console code) comes from
 `ports/host_native/` and the shared sources, as for the other desktop
