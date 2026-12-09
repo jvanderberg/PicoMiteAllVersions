@@ -9,14 +9,18 @@ What is implemented:
 - Limine BIOS boot sectors are installed onto `c.img`.
 - `/BOOT/MMBASIC.ELF`, `/BOOT/LIMINE.CONF`, and `/BOOT/LIMINE-BIOS.SYS`
   are present on C:.
-- `SYS C:` refreshes those boot files from `A:/BOOT` to `C:/BOOT`.
+- `SYS C:` refreshes `MMBASIC.ELF` and `LIMINE.CONF` from `A:/BOOT` to
+  `C:/BOOT`. It leaves `LIMINE-BIOS.SYS` alone: that file has to match the
+  Limine MBR/VBR on C:, and both are written host-side when the disk is
+  prepared. The floppy doesn't carry it (it boots through the pc386 loader,
+  and recent Limine releases no longer fit beside the kernel on 1.44 MB).
 - The ELF now carries both multiboot1 and minimal multiboot2 headers.
 - Boot images carry the stripped boot ELF (`mmbasic-stripped.elf`), keeping
   the kernel file under 1 MB instead of copying DWARF debug sections.
 - `build_disks.sh` also creates `pc386-floppy.img`, a true 1.44 MB FAT12
   superfloppy. The direct QEMU runner attaches it through the emulated FDC
-  and the runtime mounts it as `A:`. It carries `/BOOT` as install media for
-  `SYS C:` and, as of Stage 9, can BIOS-boot through the custom pc386
+  and the runtime mounts it as `A:`. It carries `/BOOT/MMBASIC.ELF` and
+  `/BOOT/LIMINE.CNF` as install media for `SYS C:` and, as of Stage 9, can BIOS-boot through the custom pc386
   floppy loader.
 - `run_limine.sh` defaults to 32 MB for the BIOS/Limine path. The direct
   QEMU `-kernel` dev path still runs at 16 MB, but Limine needs more

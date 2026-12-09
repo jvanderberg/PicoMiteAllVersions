@@ -214,10 +214,11 @@ void cmd_sys(void) {
         error("SYS supports C: only");
     }
 
+    /* LIMINE-BIOS.SYS is left alone: it has to match the Limine MBR on C:,
+     * which is installed (with its own copy) when the disk is prepared. */
     pc386_sys_check(hal_fs_mkdir("C:/BOOT"), "mkdir C:/BOOT");
     pc386_sys_check(pc386_sys_copy_file("A:/BOOT/MMBASIC.ELF", "C:/BOOT/MMBASIC.ELF"), "copy MMBASIC.ELF");
     pc386_sys_check(pc386_sys_copy_file("A:/BOOT/LIMINE.CNF", "C:/BOOT/LIMINE.CONF"), "copy LIMINE.CONF");
-    pc386_sys_check(pc386_sys_copy_file("A:/BOOT/LIMINE.SYS", "C:/BOOT/LIMINE-BIOS.SYS"), "copy LIMINE-BIOS.SYS");
     MMPrintString("SYS C: boot files updated\r\n");
 }
 void cmd_update(void) {}

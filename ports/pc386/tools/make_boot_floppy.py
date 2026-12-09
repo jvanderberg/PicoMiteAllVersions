@@ -75,8 +75,10 @@ class Fat12Image:
         for c in range(first, first + count):
             self.set_fat(c, c + 1 if c < first + count - 1 else 0xFFF)
         self.next_cluster += count
-        if self.cluster_lba(self.next_cluster) > TOTAL_SECTORS:
-            raise ValueError("floppy image is full")
+        end = self.cluster_lba(self.next_cluster)
+        if end > TOTAL_SECTORS:
+            over = (end - TOTAL_SECTORS) * BYTES_PER_SECTOR
+            raise ValueError(f"floppy image is full ({over} bytes over)")
         return first
 
     def write_cluster_data(self, first: int, data: bytes) -> None:
@@ -122,7 +124,7 @@ class Fat12Image:
         self.write_cluster_data(first, data)
         self.add_root_entry(self.dir_entry(name, 0x20, first, len(data)))
 
-    def add_boot_dir(self, kernel: str, limine_conf: str, limine_sys: str) -> None:
+    def add_boot_dir(self, kernel: str, limine_conf: str) -> None:
         first = self.alloc_clusters(1)
         if first != 2:
             raise ValueError("BOOT directory must be cluster 2 for the fixed loader layout")
@@ -134,8 +136,9 @@ class Fat12Image:
         idx = self.add_file_to_dir(directory, idx, "MMBASIC.ELF", kernel)
         if idx != 3:
             raise ValueError("MMBASIC.ELF must start at cluster 3 for the fixed loader layout")
-        idx = self.add_file_to_dir(directory, idx, "LIMINE.CNF", limine_conf)
-        self.add_file_to_dir(directory, idx, "LIMINE.SYS", limine_sys)
+        # No limine-bios.sys: the floppy boots through the pc386 loader, and
+        # C: gets the copy matching its MBR when Limine is installed there.
+        self.add_file_to_dir(directory, idx, "LIMINE.CNF", limine_conf)
         self.write_cluster_data(first, bytes(directory))
 
     def finish(self, out: str) -> None:
@@ -155,7 +158,6 @@ def main() -> int:
     ap.add_argument("--stage2", required=True)
     ap.add_argument("--kernel", required=True)
     ap.add_argument("--limine-conf", required=True)
-    ap.add_argument("--limine-sys", required=True)
     ap.add_argument("--hello")
     ap.add_argument("--fizzbuzz")
     ap.add_argument("--readme")
@@ -165,7 +167,7 @@ def main() -> int:
     boot_sector = open(ns.boot_sector, "rb").read()
     stage2 = open(ns.stage2, "rb").read()
     image = Fat12Image(boot_sector, stage2)
-    image.add_boot_dir(ns.kernel, ns.limine_conf, ns.limine_sys)
+    image.add_boot_dir(ns.kernel, ns.limine_conf)
     if ns.hello:
         image.add_root_file("HELLO.BAS", ns.hello)
     if ns.fizzbuzz:
