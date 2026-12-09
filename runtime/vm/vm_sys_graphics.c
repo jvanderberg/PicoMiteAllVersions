@@ -51,12 +51,6 @@ static void * vm_sys_graphics_reserve_scratch(VMGfxScratchBuffer * buffer, size_
     return buffer->ptr;
 }
 
-static uint8_t vm_sys_graphics_rgb121(uint32_t c) {
-    return (uint8_t)(((c & 0x800000u) >> 20) |
-                     ((c & 0x00C000u) >> 13) |
-                     ((c & 0x000080u) >> 7));
-}
-
 /* FRAMEBUFFER merge-pipeline + copy scratch state + PICOMITE-side
  * internal helpers have moved to drivers/vm_framebuffer_picomite/
  * vm_framebuffer_picomite.c. Host impl lives in

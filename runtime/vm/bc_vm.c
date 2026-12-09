@@ -62,15 +62,6 @@ static void bc_push_array_ref(BCVMState * vm, uint8_t tag, int64_t ref) {
     vm->stack_types[vm->sp] = tag;
 }
 
-static int bc_stack_references_string(BCVMState * vm, uint8_t * s) {
-    if (!s) return 0;
-    for (int i = 0; i <= vm->sp; i++) {
-        if (vm->stack_types[i] == T_STR && vm->stack[i].s == s)
-            return 1;
-    }
-    return 0;
-}
-
 static int bc_stack_type_matches_array_param(uint8_t stack_type, uint8_t param_type) {
     switch (param_type) {
     case T_INT:

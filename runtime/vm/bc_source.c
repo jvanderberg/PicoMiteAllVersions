@@ -3090,7 +3090,6 @@ static uint8_t source_parse_mul_expr(BCSourceFrontend * fe, BCCompiler * cs, con
 }
 
 static uint8_t source_parse_add_expr(BCSourceFrontend * fe, BCCompiler * cs, const char ** pp) {
-    uint32_t expr_start = cs->code_len;
     uint8_t left = source_parse_mul_expr(fe, cs, pp);
     if (cs->has_error) return 0;
 
@@ -4261,48 +4260,6 @@ static int source_peek_dim_has_sized_array(const char * p) {
     const char * q = p + 1;
     while (*q == ' ' || *q == '\t') q++;
     return (*q != ')');
-}
-
-/* True if this DIM-arg (one of the comma-separated args after `DIM`)
- * declares a sized string array, i.e. `name$(...)` or `name(...) AS STRING`
- * (when forced_type is T_STR).  Used to force string-array DIMs through
- * the bridge so bridged commands see the array in the interpreter's variables. */
-static int source_peek_dim_arg_is_string_array(const char * p, uint8_t forced_type) {
-    /* Skip the name */
-    while (isnamechar((unsigned char)*p) || *p == '.') p++;
-    uint8_t suffix = 0;
-    if (*p == '$') {
-        suffix = T_STR;
-        p++;
-    } else if (*p == '%' || *p == '!')
-        p++;
-    while (*p == ' ' || *p == '\t') p++;
-    if (*p != '(') return 0;
-    /* Non-empty `(...)` confirms sized array */
-    const char * q = p + 1;
-    while (*q == ' ' || *q == '\t') q++;
-    if (*q == ')') return 0;
-    if (suffix == T_STR) return 1;
-    /* No suffix — check AS STRING after the close paren */
-    int depth = 1;
-    p++;
-    while (*p && depth > 0) {
-        if (*p == '(')
-            depth++;
-        else if (*p == ')')
-            depth--;
-        if (depth == 0) break;
-        p++;
-    }
-    if (*p == ')') p++;
-    while (*p == ' ' || *p == '\t') p++;
-    if ((p[0] == 'A' || p[0] == 'a') && (p[1] == 'S' || p[1] == 's') &&
-        !isnamechar((unsigned char)p[2])) {
-        p += 2;
-        while (*p == ' ' || *p == '\t') p++;
-        if (strncasecmp(p, "STRING", 6) == 0 && !isnamechar((unsigned char)p[6])) return 1;
-    }
-    return forced_type == T_STR;
 }
 
 static void source_emit_arr_init(BCCompiler * cs, uint8_t flags, uint16_t slot, int k) {
@@ -5798,16 +5755,6 @@ static void fc_emit_i16(FastConv * fc, int16_t v) {
     fc_emit_u16(fc, (uint16_t)v);
 }
 
-static void fc_emit_i64(FastConv * fc, int64_t v) {
-    for (int i = 0; i < 8; i++) fc_emit(fc, (v >> (i * 8)) & 0xFF);
-}
-
-static void fc_emit_f64(FastConv * fc, double v) {
-    int64_t bits;
-    memcpy(&bits, &v, 8);
-    fc_emit_i64(fc, bits);
-}
-
 /* Push a register index onto the simulated stack */
 static void fc_sim_push(FastConv * fc, uint8_t reg) {
     if (fc->sim_sp < 63) fc->sim[++fc->sim_sp] = reg;
@@ -5910,8 +5857,6 @@ static void fc_emit_2reg(FastConv * fc, uint8_t op, uint8_t dst, uint8_t src) {
  * Returns 1 if successful. */
 static int fc_patch_prev_dst(FastConv * fc, uint8_t old_dst, uint8_t new_dst) {
     if (fc->rop_len < 3) return 0;
-    /* The previous op should have its dst at rop[prev_start + 1] */
-    uint8_t prev_op = fc->rop[fc->rop_len - 3]; /* for 2-reg ops, check -2 too */
     /* For 4-byte ops (3-reg): dst is at [-3] */
     if (fc->rop_len >= 4) {
         uint8_t op4 = fc->rop[fc->rop_len - 4];
@@ -8231,17 +8176,6 @@ static void source_compile_setpin(BCSourceFrontend * fe, BCCompiler * cs, const 
         source_emit_syscall(cs, BC_SYS_SETPIN, 1, aux, 4);
     }
     *pp = p;
-}
-
-static int source_parse_string_expression(BCSourceFrontend * fe, BCCompiler * cs, const char ** pp,
-                                          const char * msg) {
-    uint8_t type = source_parse_expression(fe, cs, pp);
-    if (cs->has_error) return 0;
-    if (type != T_STR) {
-        bc_set_error(cs, "%s", msg);
-        return 0;
-    }
-    return 1;
 }
 
 /* FILES intentionally has no native compile path. It falls through to
