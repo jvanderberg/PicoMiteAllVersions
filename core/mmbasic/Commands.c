@@ -756,7 +756,7 @@ static void start_program(int kind, unsigned char * buf, unsigned char * pcmd_ar
             if (mouse0 == false && Option.MOUSE_CLOCK) initMouse0(0);
             ProgramRunStarted = true;
         }
-        if (!bc_run_compiled_program(kind == BC_REQUEST_CHAIN)) {
+        if (!bc_run_compiled_program()) {
             nextstmt = ProgMemory;
             return;
         }
@@ -1817,6 +1817,7 @@ void RestoreContext(bool keep) {
         PSRAM_CTX_READ_ARRAY(mmap);
         PSRAM_CTX_READ_BLOCK(psmap, psmap_size_bytes);
         HeapHintsReset(); // the page maps were replaced wholesale
+        g_VarGen++;       // and the variables' records
 #undef PSRAM_CTX_READ_SCALAR
 #undef PSRAM_CTX_READ_ARRAY
 #undef PSRAM_CTX_READ_BLOCK
@@ -1847,6 +1848,7 @@ void RestoreContext(bool keep) {
         lfs_file_read(&lfs, &lfs_file, MMHeap, heap_memory_size + 256);
         lfs_file_read(&lfs, &lfs_file, mmap, sizeof(mmap));
         HeapHintsReset(); // the page map was replaced wholesale
+        g_VarGen++;       // and the variables' records
         lfs_file_close(&lfs, &lfs_file);
         if (!keep) lfs_remove(&lfs, "/.vars");
     }

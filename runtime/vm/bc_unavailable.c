@@ -21,8 +21,7 @@ void cmd_frun(void) {
     error("FRUN not available in this build");
 }
 
-int bc_run_compiled_program(int keep_vars) {
-    (void)keep_vars;
+int bc_run_compiled_program(void) {
     return 0;
 }
 

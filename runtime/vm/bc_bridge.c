@@ -106,22 +106,6 @@ static int slot_vartbl_entry_matches(int vi, BCSlot * slot, int require_array) {
     return (nlen >= MAXVARLEN || v->name[nlen] == 0);
 }
 
-static int sync_find_existing_slot(BCSlot * slot, int require_array) {
-    for (int vi = 0; vi < MAXVARS; vi++) {
-        if (slot_vartbl_entry_matches(vi, slot, require_array)) return vi;
-    }
-    return -1;
-}
-
-static int sync_resolve_scalar_slot(uint16_t i, BCSlot * slot, unsigned char * namebuf) {
-    if (!slot_map_initialized ||
-        !slot_vartbl_entry_matches(slot_to_vartbl[i], slot, 0)) {
-        findvar(namebuf, sync_find_action(slot->type));
-        slot_to_vartbl[i] = g_VarIndex;
-    }
-    return slot_to_vartbl[i];
-}
-
 static int sync_resolve_array_slot(uint16_t i, BCSlot * slot, unsigned char * namebuf, int nlen) {
     if (!slot_map_initialized ||
         !slot_vartbl_entry_matches(slot_to_vartbl[i], slot, 1)) {
@@ -140,96 +124,137 @@ static int sync_resolve_array_slot(uint16_t i, BCSlot * slot, unsigned char * na
     return slot_to_vartbl[i];
 }
 
-static void sync_vm_to_mmbasic(BCVMState * vm) {
-    BCCompiler * cs = vm->compiler;
-    if (!cs) return;
+/* A slot the VM keeps in an interpreter variable's record: a named scalar
+ * number or string. */
+static int bridge_scalar_slot(const BCSlot * slot) {
+    if (slot->is_array || slot_name_len_checked(slot->name, 0) < 0) return 0;
+    return slot->type == T_INT || slot->type == T_NBR || slot->type == T_STR;
+}
 
-    for (uint16_t i = 0; i < cs->slot_count; i++) {
-        BCSlot * slot = &cs->slots[i];
+/* The value in a variable's record, which a BCValue reads as it is. */
+_Static_assert(sizeof(BCValue) == sizeof(union u_val), "a slot's value is a record's");
+static inline BCValue * bridge_record_cell(struct s_vartbl * v) {
+    return (BCValue *)(void *)&v->val;
+}
 
-        int nlen = slot_name_len_checked(slot->name, 0);
-        if (nlen < 0) continue;
-        if (vm->arrays[i].data || slot->is_array) continue;
-        if (slot->type == T_STRUCT) continue; // handled by the struct-only pass below
+/* Slot i is on the record of its variable, which is still there. */
+static int bridge_slot_bound(BCVMState * vm, uint16_t i) {
+    int vi = slot_to_vartbl[i];
+    return vi >= 0 && vm->gref[i] == bridge_record_cell(VREC(vi)) &&
+           slot_vartbl_entry_matches(vi, &vm->compiler->slots[i], 0);
+}
 
-        if (!slot->is_const && (!vm->global_valid || !vm->global_valid[i])) continue;
-
-        unsigned char namebuf[MAXVARLEN + 2];
-        memcpy(namebuf, slot->name, nlen);
+/* The variable for global slot i, found by the name and type the program
+ * gave it, and made when create is set and there is none, as the
+ * interpreter makes a variable at its first use: -1 when there is none. A
+ * name declared with a type (AS, DIM INTEGER, CONST) is found by its bare
+ * name; any other by its name with the type's suffix, so the default type
+ * at the moment does not matter, and is made without the suffix when the
+ * program wrote none. */
+static int bridge_find_var(BCVMState * vm, uint16_t i, int create) {
+    BCSlot * slot = &vm->compiler->slots[i];
+    int full = slot_name_len_checked(slot->name, 0);
+    int nlen = slot_name_len_for_vartbl(slot->name);
+    unsigned char namebuf[MAXVARLEN + 2];
+    memcpy(namebuf, slot->name, nlen);
+    int action = V_FIND | (create ? 0 : V_NOFIND_NULL);
+    if (slot->implied || slot->is_const) {
+        action |= T_IMPLIED | slot->type | (slot->is_const ? T_CONST : 0);
         namebuf[nlen] = 0;
-
-        int vi = sync_resolve_scalar_slot(i, slot, namebuf);
-        struct s_vartbl * v = VREC(vi);
-
-        /* Const-inlined globals (source_compile_const sets slot->is_const
-         * and rolls back the runtime store) never touch vm->globals. Read
-         * the value from the slot metadata instead, or the bridged
-         * interpreter sees zero and bridged PRINT / DIM / expr eval all
-         * break for any program that uses CONST + FRUN. */
-        if (slot->is_const) {
-            if (slot->type == T_INT) {
-                v->val.i = slot->const_ival;
-            } else if (slot->type == T_NBR) {
-                v->val.f = slot->const_fval;
-            }
-            /* String consts go through vm->globals below — they aren't
-             * rolled back because source_compile_const's literal-inline
-             * fast path only covers OP_PUSH_INT / OP_PUSH_FLT. */
-        }
-
-        if (slot->type == T_INT) {
-            if (!slot->is_const) v->val.i = vm->globals[i].i;
-        } else if (slot->type == T_NBR) {
-            if (!slot->is_const) v->val.f = vm->globals[i].f;
-        } else if (slot->type == T_STR) {
-            if (vm->global_str_max && vm->global_str_max[i]) v->size = vm->global_str_max[i];
-            /* into the variable's own buffer, which stays valid after the
-             * bridged statement's temporary memory is cleared */
-            if (vm->globals[i].s && v->val.s) Mstrcpy(v->val.s, vm->globals[i].s);
-        }
+    } else {
+        namebuf[nlen] = slot->type == T_INT ? '%' : slot->type == T_STR ? '$'
+                                                                        : '!';
+        namebuf[nlen + 1] = 0;
     }
+    unsigned gen = g_VarGen;
+    if (findvar(namebuf, action) == NULL) return -1;
+    if (g_VarGen != gen && full == nlen) VREC(g_VarIndex)->namelen &= ~NAMELEN_EXPLICIT; // as the program wrote it
+    return g_VarIndex;
+}
 
-    /* Sync struct variables — resolve by name once, alias val.s into
-     * vm->arrays[i].data so OP_LOAD/STORE_STRUCT_FIELD_* and the array-
-     * element variants can reach the backing buffer.  For struct arrays we
-     * also copy the interpreter's dims[] into vm->arrays[i].dims so the element
-     * opcodes can compute multi-dim linear indices without re-reading the interpreter's variables. */
+/* Slot i's value moves to cell, and so does each by-reference parameter
+ * bound to where it was. */
+static void bridge_move_slot(BCVMState * vm, uint16_t i, BCValue * cell) {
+    BCValue * old = vm->gref[i];
+    if (old == cell) return;
+    for (int k = 0; k < VM_MAX_LOCALS; k++)
+        if (vm->local_ref_val[k] == old) vm->local_ref_val[k] = cell;
+    vm->gref[i] = cell;
+}
+
+/* Slot i onto variable vi's record. copy: the variable has just been made
+ * for the value the VM gave the slot, which goes into it. The slot's own
+ * string buffer stays until the VM ends: the operand stack may point at it. */
+static void bridge_take_record(BCVMState * vm, uint16_t i, int vi, int copy) {
+    BCSlot * slot = &vm->compiler->slots[i];
+    struct s_vartbl * v = VREC(vi);
+    BCValue * own = &vm->globals[i];
+    if (slot->type == T_STR) {
+        if (copy && vm->global_str_max[i]) v->size = vm->global_str_max[i];
+        if (copy && own->s && v->val.s) Mstrcpy(v->val.s, own->s);
+        vm->global_str_max[i] = (v->size < MAXSTRLEN) ? (uint8_t)v->size : 0;
+    } else if (copy) {
+        v->val.i = own->i; // (the eight bytes of an integer or a float)
+    }
+    /* a constant the compiler put in the code in place of its slot */
+    if (slot->is_const && slot->type == T_INT) v->val.i = slot->const_ival;
+    if (slot->is_const && slot->type == T_NBR) v->val.f = slot->const_fval;
+    slot_to_vartbl[i] = vi;
+    bridge_move_slot(vm, i, bridge_record_cell(v));
+}
+
+/* Slot i's variable has gone (ERASE, CLEAR): the slot is back on its own
+ * cell, as a variable not yet made, until the VM uses it again. */
+static void bridge_drop_record(BCVMState * vm, uint16_t i) {
+    BCValue * own = &vm->globals[i];
+    if (vm->compiler->slots[i].type == T_STR) {
+        if (own->s) own->s[0] = 0;
+    } else {
+        own->i = 0;
+    }
+    vm->global_valid[i] = 0;
+    slot_to_vartbl[i] = -1;
+    bridge_move_slot(vm, i, own);
+}
+
+/* Each scalar global onto its variable's record where there is one; the
+ * others wait on their own cells (vm->unbound). */
+static void bridge_bind_scalars(BCVMState * vm) {
+    BCCompiler * cs = vm->compiler;
+    vm->unbound_count = 0;
     for (uint16_t i = 0; i < cs->slot_count; i++) {
-        BCSlot * slot = &cs->slots[i];
-        int nlen = slot_name_len_checked(slot->name, 0);
-        if (nlen < 0) continue;
-        if (slot->type != T_STRUCT) continue;
-
-        /* Direct scan over the interpreter's variables by name — findvar requires a matching
-         * subscript for arrays, which we don't have at this call site. */
-        int vi = -1;
-        for (int gv = 0; gv < MAXVARS; gv++) {
-            if (VREC(gv)->name[0] == 0) continue;
-            if ((VREC(gv)->type & T_STRUCT) == 0) continue;
-            if (strncasecmp((char *)VREC(gv)->name, slot->name, nlen) != 0) continue;
-            if (nlen < MAXVARLEN && VREC(gv)->name[nlen] != 0) continue;
-            vi = gv;
-            break;
-        }
-        if (vi < 0) continue;
-        slot_to_vartbl[i] = vi;
-
-        struct s_vartbl * v = VREC(vi);
-        if (v->val.s != NULL) {
-            vm->arrays[i].data = (BCValue *)v->val.s;
-            vm->arrays[i].data_external = 1;
-            if (slot->is_array && v->dims[0] != 0) {
-                int nd = 0;
-                for (int d = 0; d < MAXDIM && v->dims[d] != 0; d++) nd++;
-                vm->arrays[i].ndims = (uint8_t)nd;
-                for (int d = 0; d < MAXDIM; d++) {
-                    vm->arrays[i].dims[d] = v->dims[d];
-                }
-            }
+        if (!bridge_scalar_slot(&cs->slots[i]) || bridge_slot_bound(vm, i)) continue;
+        int vi = bridge_find_var(vm, i, 0);
+        if (vi >= 0) {
+            bridge_take_record(vm, i, vi, 0);
+        } else {
+            if (vm->gref[i] != &vm->globals[i]) bridge_drop_record(vm, i);
+            vm->unbound[vm->unbound_count++] = i;
         }
     }
+}
 
-    /* Sync arrays — point MMBasic's array data to VM's array data */
+/* The variables for the waiting slots the VM has used, made with the
+ * values it gave them. */
+static void bridge_make_used(BCVMState * vm) {
+    uint16_t kept = 0;
+    for (uint16_t k = 0; k < vm->unbound_count; k++) {
+        uint16_t i = vm->unbound[k];
+        if (bridge_slot_bound(vm, i)) continue;
+        if (!vm->global_valid[i]) {
+            vm->unbound[kept++] = i;
+            continue;
+        }
+        bridge_take_record(vm, i, bridge_find_var(vm, i, 1), 1);
+    }
+    vm->unbound_count = kept;
+}
+
+/* Gives the interpreter the global arrays the VM has dimensioned: each
+ * one's variable points at the VM's data. */
+static void bridge_alias_arrays(BCVMState * vm) {
+    BCCompiler * cs = vm->compiler;
+    vm->arrays_dirty = 0;
     for (uint16_t i = 0; i < cs->slot_count; i++) {
         BCSlot * slot = &cs->slots[i];
         int nlen = slot_name_len_checked(slot->name, 0);
@@ -261,46 +286,10 @@ static void sync_vm_to_mmbasic(BCVMState * vm) {
     slot_map_initialized = 1;
 }
 
-/*
- * Sync MMBasic variable table -> VM globals (post-bridge-call).
- */
-static void sync_mmbasic_to_vm(BCVMState * vm) {
+/* Takes the arrays and structures the interpreter has made, changed or
+ * erased into the VM. */
+static void bridge_adopt(BCVMState * vm) {
     BCCompiler * cs = vm->compiler;
-    if (!cs || !slot_map_initialized) return;
-
-    for (uint16_t i = 0; i < cs->slot_count; i++) {
-        BCSlot * slot = &cs->slots[i];
-        if (slot_name_len_checked(slot->name, 0) < 0) continue;
-        if (vm->arrays[i].data) continue; /* arrays handled separately below */
-        if (slot_to_vartbl[i] < 0 ||
-            !slot_vartbl_entry_matches(slot_to_vartbl[i], slot, 0)) {
-            slot_to_vartbl[i] = sync_find_existing_slot(slot, 0);
-            if (slot_to_vartbl[i] < 0) continue;
-        }
-
-        struct s_vartbl * v = VREC(slot_to_vartbl[i]);
-
-        if (slot->type == T_INT) {
-            vm->globals[i].i = v->val.i;
-            if (vm->global_valid) vm->global_valid[i] = 1;
-        } else if (slot->type == T_NBR) {
-            vm->globals[i].f = v->val.f;
-            if (vm->global_valid) vm->global_valid[i] = 1;
-        } else if (slot->type == T_STR) {
-            /* DIM s$ LENGTH n runs here, so the VM takes the length from it */
-            if (vm->global_str_max) vm->global_str_max[i] = (v->size < MAXSTRLEN) ? (uint8_t)v->size : 0;
-            if (v->val.s) {
-                if (!vm->globals[i].s) {
-                    vm->globals[i].s = BC_ALLOC(STRINGSIZE);
-                }
-                if (vm->globals[i].s) {
-                    Mstrcpy(vm->globals[i].s, v->val.s);
-                    if (vm->global_valid) vm->global_valid[i] = 1;
-                }
-            }
-        }
-    }
-
     /* First-time adoption for bridged array DIMs.  When a DIM allocates
      * a non-struct sized array via the bridge (forced by
      * fe->uses_struct_extract_insert or, for string arrays, by the
@@ -360,7 +349,7 @@ static void sync_mmbasic_to_vm(BCVMState * vm) {
 
     /* Array rebinding pass.
      *
-     * The pre-bridge sync (sync_vm_to_mmbasic) aliases VREC(vi)->val.ia/fa/s
+     * The pre-bridge sync (bridge_alias_arrays) aliases VREC(vi)->val.ia/fa/s
      * to vm->arrays[i].data, which works for every bridged command that
      * mutates array contents in place.  REDIM (and any future command that
      * reallocates an array's backing buffer) breaks that contract: the
@@ -475,6 +464,25 @@ static void sync_mmbasic_to_vm(BCVMState * vm) {
     }
 }
 
+/* Before a bridged statement: the variables the VM has begun to use and the
+ * arrays it has dimensioned since the last one. */
+static void bridge_before(BCVMState * vm) {
+    if (!vm->unbound_count && !vm->arrays_dirty) return;
+    const int current = vm->var_gen == g_VarGen;
+    if (vm->unbound_count) bridge_make_used(vm);
+    if (vm->arrays_dirty) bridge_alias_arrays(vm);
+    if (current) vm->var_gen = g_VarGen; // (the records made for them)
+}
+
+/* After one: when a global's record came or went, each slot finds its
+ * variable again. */
+static void bridge_after(BCVMState * vm) {
+    if (vm->var_gen == g_VarGen) return;
+    bridge_bind_scalars(vm);
+    bridge_adopt(vm);
+    vm->var_gen = g_VarGen;
+}
+
 /* Hands the VM's globals to the interpreter when its program stops or
  * ends, so the prompt and CHAIN see them as after the interpreter's own
  * run. The arrays become the interpreter's. Quietly does what it can when
@@ -489,7 +497,10 @@ void bc_bridge_publish(BCVMState * vm) {
     memcpy(saved_err_next, ErrNext, sizeof(jmp_buf));
     OptionErrorSkip = -1;
     OptionExplicit = false;
-    if (setjmp(ErrNext) == 0) sync_vm_to_mmbasic(vm);
+    if (setjmp(ErrNext) == 0) {
+        bridge_make_used(vm);
+        bridge_alias_arrays(vm);
+    }
     memcpy(ErrNext, saved_err_next, sizeof(jmp_buf));
     OptionErrorSkip = saved_skip;
     OptionExplicit = saved_explicit;
@@ -504,15 +515,24 @@ void bc_bridge_publish(BCVMState * vm) {
     }
 }
 
-/* Takes the interpreter's variables into a VM about to run: the program
- * CHAIN started, which keeps them, or the one CONTINUE goes on with, which
- * sees what was changed at the prompt. */
-void bc_bridge_import(BCVMState * vm) {
+/* Binds a VM about to run to the interpreter's variables: its scalars to
+ * the records there, and the arrays and structures there into it. The
+ * program CHAIN started keeps the variables it finds, and the one CONTINUE
+ * goes on with sees what was changed at the prompt. */
+void bc_bridge_bind(BCVMState * vm) {
+    if (!vm->compiler) return;
     const int saved_explicit = OptionExplicit;
     OptionExplicit = false;
+    bridge_bind_scalars(vm);
     slot_map_initialized = 1;
-    sync_mmbasic_to_vm(vm);
+    bridge_adopt(vm);
     OptionExplicit = saved_explicit;
+    vm->var_gen = g_VarGen;
+}
+
+/* STATIC s$ LENGTH n: the variable's length too. */
+void bc_bridge_global_length(BCVMState * vm, uint16_t slot, int length) {
+    if (bridge_slot_bound(vm, slot)) VREC(slot_to_vartbl[slot])->size = (unsigned char)length;
 }
 
 int bc_bridge_interrupt_target(BCVMState * vm, unsigned char * intaddr, uint8_t ** code, const uint8_t ** name,
@@ -606,9 +626,8 @@ static int bridge_static_global(BCVMState * vm, BCSubFun * sf, BCLocalMeta * met
         if (!vm->arrays[g].data) return -1;
         return sync_resolve_array_slot(g, slot, namebuf, nlen);
     }
-    int vi = sync_resolve_scalar_slot(g, slot, namebuf);
-    if (slot->type == T_STR && vm->global_str_max[g]) VREC(vi)->size = vm->global_str_max[g];
-    return vi;
+    if (!bridge_slot_bound(vm, g)) bridge_take_record(vm, g, bridge_find_var(vm, g, 1), 1);
+    return slot_to_vartbl[g];
 }
 
 /*
@@ -707,32 +726,18 @@ static int sync_vm_locals_to_mmbasic(BCVMState * vm, int * local_map) {
         if (vm->local_ref_val[slot]) {
             /* A by-reference parameter becomes a pointer variable, as the
              * interpreter binds one: writes go straight to the caller's
-             * storage, so nothing is copied back afterwards. A caller global
-             * is reached through its interpreter variable, which is what
-             * syncs back to the VM. */
-            int g = (int)(cell - vm->globals);
-            int vi = -1;
-            if (cell >= vm->globals && g < cs->slot_count && slot_to_vartbl[g] >= 0 &&
-                slot_vartbl_entry_matches(slot_to_vartbl[g], &cs->slots[g], 0))
-                vi = slot_to_vartbl[g];
+             * storage (a global's is its record), so nothing is copied back
+             * afterwards. */
             if (meta->type == T_STR) {
                 if (v->val.s && !(v->type & T_PTR) && !VAR_INLINE_STR(v)) FreeMemorySafe((void **)&v->val.s);
-                if (vi >= 0) {
-                    v->val.s = VREC(vi)->val.s;
-                } else {
-                    if (!cell->s) {
-                        cell->s = BC_ALLOC(STRINGSIZE);
-                        if (!cell->s) error("Not enough memory");
-                        cell->s[0] = 0;
-                    }
-                    v->val.s = cell->s;
+                if (!cell->s) {
+                    cell->s = BC_ALLOC(STRINGSIZE);
+                    if (!cell->s) error("Not enough memory");
+                    cell->s[0] = 0;
                 }
-                if (!v->val.s) {
-                    local_map[slot] = -1;
-                    continue;
-                }
+                v->val.s = cell->s;
             } else {
-                v->val.s = (vi >= 0) ? (unsigned char *)&VREC(vi)->val : (unsigned char *)cell;
+                v->val.s = (unsigned char *)cell;
             }
             v->type |= T_PTR;
             local_map[slot] = -1;
@@ -866,7 +871,7 @@ void bc_bridge_call_cmd(BCVMState * vm, const uint8_t * tok, uint16_t len) {
          * the interpreter's table even under OPTION EXPLICIT. */
         int saved_explicit = OptionExplicit;
         OptionExplicit = false;
-        sync_vm_to_mmbasic(vm);
+        bridge_before(vm);
         bridge_level = sync_vm_locals_to_mmbasic(vm, local_map);
         OptionExplicit = saved_explicit;
     }
@@ -924,7 +929,7 @@ void bc_bridge_call_cmd(BCVMState * vm, const uint8_t * tok, uint16_t len) {
     /* Sync modified variables back to VM.
      *
      * Order matters: drop the bridge-synthesised local frame BEFORE
-     * sync_mmbasic_to_vm.  The array-rebinding pass in sync_mmbasic_to_vm
+     * bridge_after.  The array-rebinding pass in bridge_adopt
      * calls findvar() to re-resolve global arrays by name (`snd%()`), and
      * findvar's local-search runs first at g_LocalIndex.  If a bridged SUB
      * declares a scalar parameter whose name collides with a global array
@@ -940,7 +945,7 @@ void bc_bridge_call_cmd(BCVMState * vm, const uint8_t * tok, uint16_t len) {
     {
         int saved_explicit = OptionExplicit;
         OptionExplicit = false;
-        sync_mmbasic_to_vm(vm);
+        bridge_after(vm);
         OptionExplicit = saved_explicit;
     }
 
@@ -993,7 +998,7 @@ void bc_bridge_call_fun(BCVMState * vm, uint16_t fun_idx, const uint8_t * args, 
          * the interpreter's table even under OPTION EXPLICIT. */
         int saved_explicit = OptionExplicit;
         OptionExplicit = false;
-        sync_vm_to_mmbasic(vm);
+        bridge_before(vm);
         bridge_level = sync_vm_locals_to_mmbasic(vm, local_map);
         OptionExplicit = saved_explicit;
     }
@@ -1026,7 +1031,7 @@ void bc_bridge_call_fun(BCVMState * vm, uint16_t fun_idx, const uint8_t * args, 
         {
             int saved_explicit = OptionExplicit;
             OptionExplicit = false;
-            sync_mmbasic_to_vm(vm);
+            bridge_after(vm);
             OptionExplicit = saved_explicit;
         }
         bc_bridge_last_vm_line = 0;
@@ -1057,14 +1062,14 @@ void bc_bridge_call_fun(BCVMState * vm, uint16_t fun_idx, const uint8_t * args, 
     memcpy(ErrNext, saved_err_next, sizeof(jmp_buf));
 
     /* Sync modified variables back to VM.  See bc_bridge_call_cmd for why
-     * the local frame must be dropped before sync_mmbasic_to_vm. */
+     * the local frame must be dropped before bridge_after. */
     sync_mmbasic_locals_to_vm(vm, local_map);
     if (bridge_level) ClearVars(bridge_level, 1);
     g_LocalIndex = saved_local_index;
     {
         int saved_explicit = OptionExplicit;
         OptionExplicit = false;
-        sync_mmbasic_to_vm(vm);
+        bridge_after(vm);
         OptionExplicit = saved_explicit;
     }
     bc_bridge_last_vm_line = 0;

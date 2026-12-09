@@ -96,6 +96,7 @@ extern void port_error_restore_console_surface(void);
 extern void port_error_show_lcd_banner(int line_num, const char * source_line, const char * err_msg);
 struct s_vartbl * g_slotrec[MAXVARS];                                   // the record of each variable number (VREC)
 struct s_varmem g_varmem;                                               // the records' chunks (MMBasic.h)
+unsigned g_VarGen;                                                      // changes when a global's record comes or goes (MMBasic.h)
 static struct s_vartbl g_emptyrec;                                      // every free slot's record
 static struct s_vartbl g_blockedrec = {.name = "~", .type = T_BLOCKED}; // every blocked one's (see erase)
 int g_varcnt = 0;                                                       // number of variables
@@ -596,6 +597,7 @@ static void VarLocalChunk(int c) {
 void VarChunksForget(void) {
     memset(&g_varmem, 0, sizeof(g_varmem));
     InitVarSlots();
+    g_VarGen++;
 }
 
 // the globals have gone (CLEAR, RUN...; their data already freed): every
@@ -609,6 +611,7 @@ static void VarRecordsReset(void) {
     g_varmem.next = g_varmem.chunks ? g_varmem.chunk[0] : NULL;
     g_varmem.end = g_varmem.chunks ? g_varmem.chunk[0] + VARCHUNK : NULL;
     InitVarSlots();
+    g_VarGen++;
 }
 
 // one chunk of globals' records and one of locals' at RUN, at the top of the
@@ -652,6 +655,7 @@ static void VarRecordTake(int slot) {
         g_slotrec[slot] = r;
     }
     memset(r, 0, sizeof(struct s_vartbl));
+    g_VarGen++;
 }
 
 // ERASE: the global in slot has gone, its data freed; its record goes on the
@@ -662,6 +666,7 @@ void VarRecordRelease(int slot, bool blocked) {
     memcpy(r->name, &g_varmem.free, sizeof(g_varmem.free));
     g_varmem.free = r;
     g_slotrec[slot] = blocked ? &g_blockedrec : &g_emptyrec;
+    g_VarGen++;
 }
 
 // For a command that keeps a pointer to the variable it was given, for an

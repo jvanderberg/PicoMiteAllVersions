@@ -189,7 +189,6 @@ void port_bc_runtime_free_source(const char ** source);
 #define BC_RUN_PROGRAM 0x2   /* RUN / bare FRUN: ProgMemory and subfun[] are already \
                               * prepared; `source` is a BC_ALLOC'd listing of them \
                               * that bc_run_core frees */
-#define BC_RUN_IMPORT 0x4    /* CHAIN: start with the interpreter's variables */
 #define BC_RUN_COMPILED 0x8  /* RUN under OPTION COMPILE: RUN's caller takes its \
                               * RUN and CHAIN requests, not FRUN */
 
@@ -339,7 +338,7 @@ void bc_vm_trace_print(unsigned line) {
 /* Compiles `source` and runs it on the VM. Returns -1 when the program
  * could not be started (only with `fail`, which then holds the reason),
  * otherwise whether the source buffer was released. */
-static int bc_run_execute(BCRun * r, int import);
+static int bc_run_execute(BCRun * r);
 static void bc_run_finish(BCRun * r, int stopped);
 
 static int bc_run_core(const char * source, const char * source_name, int flags, char * name,
@@ -584,7 +583,7 @@ static int bc_run_core(const char * source, const char * source_name, int flags,
     if (bridge_copy) run.prog_memory = bc_bridge_get_prog_buf();
 
     bc_crash_checkpoint(BC_CK_VM_EXECUTE, "bc_vm_execute");
-    int stopped = bc_run_execute(&run, (flags & BC_RUN_IMPORT) != 0);
+    int stopped = bc_run_execute(&run);
     g_run_errored = stopped;
     bc_crash_checkpoint(BC_CK_VM_CLEANUP, "vm_execute returned");
     VMRUN_DBG("VM: returned\r\n");
@@ -594,8 +593,9 @@ static int bc_run_core(const char * source, const char * source_name, int flags,
 
 /* Runs r's VM from where it stands until its program ends, stops on an
  * error or a break, or leaves for a RUN or CHAIN. Returns 1 when it
- * stopped. import: first take the interpreter's variables. */
-static int bc_run_execute(BCRun * r, int import) {
+ * stopped. Its variables are the interpreter's: CHAIN keeps them, and
+ * CONTINUE sees what was changed at the prompt. */
+static int bc_run_execute(BCRun * r) {
     BCVMState * vm = r->vm;
     const int from_program = (r->flags & BC_RUN_PROGRAM) != 0;
     jmp_buf saved_mark;
@@ -616,7 +616,7 @@ static int bc_run_execute(BCRun * r, int import) {
     g_vm_depth++;
     if (setjmp(mark) == 0) {
         mark_armed = 1;
-        if (import) bc_bridge_import(vm);
+        bc_bridge_bind(vm);
         bc_vm_execute(vm);
     } else {
         error_in_recovery = 0;
@@ -756,7 +756,7 @@ int bc_run_continue(void) {
     }
     if (!(r.flags & BC_RUN_PROGRAM)) bc_bridge_show_subfun();
     bc_vm_prepare_continue(r.vm);
-    const int stopped = bc_run_execute(&r, 1);
+    const int stopped = bc_run_execute(&r);
     g_run_errored = stopped;
     bc_run_finish(&r, stopped);
     if (stopped) longjmp(mark, 1);
@@ -816,7 +816,7 @@ static char * bc_list_program_memory(void) {
  * reason goes to MM.INFO(COMPILE)). When the VM run ends in an error, the
  * error has been reported and control returns to the prompt as it would
  * from the interpreter. */
-int bc_run_compiled_program(int keep_vars) {
+int bc_run_compiled_program(void) {
     char why[112];
     g_compile_line = 0;
     if (Option.Compile != 1) {
@@ -832,7 +832,7 @@ int bc_run_compiled_program(int keep_vars) {
         bc_compile_status_set(BC_COMPILE_STATUS_TEXT, "not enough memory to compile");
         return 0;
     }
-    const int flags = BC_RUN_PROGRAM | BC_RUN_COMPILED | (keep_vars ? BC_RUN_IMPORT : 0);
+    const int flags = BC_RUN_PROGRAM | BC_RUN_COMPILED;
     if (bc_run_core(source, "RUN", flags, NULL, why, sizeof(why)) < 0) {
         bc_compile_status_set(BC_COMPILE_STATUS_TEXT,
                               strncmp(why, "NEM", 3) == 0 ? "not enough memory to compile" : why);
@@ -978,17 +978,17 @@ static char * bc_load_source_via_hal(const char * fname_buf) {
 }
 
 /* One FRUN: the file name, or ("") the program in memory, on the VM. */
-static void bc_frun_start(char * name, int flags) {
+static void bc_frun_start(char * name) {
     if (!*name) {
         PrepareProgram(true);
         if (*ProgMemory != T_NEWLINE) error("No program to run");
         char * source = bc_list_program_memory();
         if (!source) error("Not enough memory");
-        bc_run_core(source, "FRUN", BC_RUN_PROGRAM | flags, name, NULL, 0);
+        bc_run_core(source, "FRUN", BC_RUN_PROGRAM, name, NULL, 0);
         return;
     }
     char * source = bc_load_source_via_hal(name);
-    if (!bc_run_core(source, name, flags, name, NULL, 0)) {
+    if (!bc_run_core(source, name, 0, name, NULL, 0)) {
         FreeMemory((unsigned char *)source);
     }
 }
@@ -1013,7 +1013,7 @@ static void bc_frun_requests(char * name) {
             ClearRuntime(true);
         CtoM((unsigned char *)args);
         Mstrcpy(cmdlinebuff, (unsigned char *)args);
-        bc_frun_start(name, kind == BC_REQUEST_CHAIN ? BC_RUN_IMPORT : 0);
+        bc_frun_start(name);
         if (g_run_errored) longjmp(mark, 1);
     }
 }
@@ -1040,7 +1040,7 @@ void cmd_frun(void) {
      * the interpreter bridge, so stale prompt/program options such as
      * OPTION EXPLICIT must not leak into the next file. */
     ClearRuntime(true);
-    bc_frun_start(name, 0);
+    bc_frun_start(name);
     if (g_run_errored) longjmp(mark, 1); /* to the prompt, as RUN's error does */
     bc_frun_requests(name);
 }

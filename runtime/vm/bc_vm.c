@@ -102,7 +102,7 @@ static uint8_t * bc_vm_string_lvalue(BCVMState * vm, uint8_t is_local, uint16_t 
     } else {
         if (slot >= BC_MAX_SLOTS)
             bc_vm_error(vm, "Global slot out of range");
-        value = &vm->globals[slot];
+        value = vm->gref[slot];
         type = &vm->global_types[slot];
         *max_out = vm->global_str_max[slot];
     }
@@ -165,7 +165,8 @@ static void bc_vm_bind_scalar_ref(BCVMState * vm, BCCallFrame * cf, int slot, ui
         str_max = vm->local_str_max[caller_abs];
     } else if (st == BC_STK_SREF_G) {
         int g = (int)(packed & 0xFFFF);
-        tgt_val = &vm->globals[g];
+        vm->global_valid[g] = 1; /* passed by reference: in use, as the interpreter's variable would be */
+        tgt_val = vm->gref[g];
         tgt_typ = &vm->global_types[g];
         str_max = vm->global_str_max[g];
     } else if (st == BC_STK_SREF_SELEM) {
@@ -305,12 +306,14 @@ int bc_vm_alloc(BCVMState * vm) {
     vm->globals = (BCValue *)BC_ALLOC(BC_MAX_SLOTS * sizeof(BCValue));
     vm->global_types = (uint8_t *)BC_ALLOC(BC_MAX_SLOTS);
     vm->global_valid = (uint8_t *)BC_ALLOC(BC_MAX_SLOTS);
+    vm->gref = (BCValue **)BC_ALLOC(BC_MAX_SLOTS * sizeof(BCValue *));
+    vm->unbound = (uint16_t *)BC_ALLOC(BC_MAX_SLOTS * sizeof(uint16_t));
     vm->global_str_max = (uint8_t *)BC_ALLOC(BC_MAX_SLOTS);
     vm->arrays = (BCArray *)BC_ALLOC(BC_MAX_SLOTS * sizeof(BCArray));
     vm->locals = (BCValue *)BC_ALLOC(VM_MAX_LOCALS * sizeof(BCValue));
     vm->local_types = (uint8_t *)BC_ALLOC(VM_MAX_LOCALS);
     vm->local_arrays = (BCArray *)BC_ALLOC(VM_MAX_LOCALS * sizeof(BCArray));
-    if (!vm->globals || !vm->global_types || !vm->global_valid || !vm->global_str_max || !vm->arrays ||
+    if (!vm->globals || !vm->global_types || !vm->global_valid || !vm->gref || !vm->unbound || !vm->global_str_max || !vm->arrays ||
         !vm->locals || !vm->local_types || !vm->local_arrays) {
         bc_vm_free(vm);
         return -1;
@@ -336,6 +339,12 @@ void bc_vm_free(BCVMState * vm) {
     }
     if (vm->global_valid) {
         BC_FREE(vm->global_valid);
+    }
+    if (vm->gref) {
+        BC_FREE(vm->gref);
+    }
+    if (vm->unbound) {
+        BC_FREE(vm->unbound);
     }
     if (vm->global_str_max) {
         BC_FREE(vm->global_str_max);
@@ -363,6 +372,8 @@ void bc_vm_free(BCVMState * vm) {
     vm->globals = NULL;
     vm->global_types = NULL;
     vm->global_valid = NULL;
+    vm->gref = NULL;
+    vm->unbound = NULL;
     vm->global_str_max = NULL;
     vm->arrays = NULL;
     vm->locals = NULL;
@@ -400,6 +411,11 @@ void bc_vm_init(BCVMState * vm, BCCompiler * cs) {
         memset(vm->global_types, 0, BC_MAX_SLOTS);
     if (vm->global_valid)
         memset(vm->global_valid, 0, BC_MAX_SLOTS);
+    if (vm->gref)
+        for (int i = 0; i < BC_MAX_SLOTS; i++) vm->gref[i] = &vm->globals[i]; /* until bound to a record */
+    vm->unbound_count = 0;
+    vm->arrays_dirty = 0;
+    vm->var_gen = 0;
     if (vm->global_str_max)
         memset(vm->global_str_max, 0, BC_MAX_SLOTS);
     if (vm->locals)
@@ -430,6 +446,9 @@ void bc_vm_init(BCVMState * vm, BCCompiler * cs) {
         vm->global_types[i] = cs->slots[i].type;
         /* Zero out the value */
         vm->globals[i].i = 0;
+        /* a constant the code holds in place of its slot: its variable is
+         * made for bridged statements from the first one */
+        if (cs->slots[i].is_const) vm->global_valid[i] = 1;
         /* For string slots, allocate a buffer */
         if ((cs->slots[i].type & (T_NBR | T_INT | T_STR)) == T_STR && !cs->slots[i].is_array) {
             /* Point to a zeroed temp; will be overwritten on first STORE_S */
@@ -2247,19 +2266,22 @@ op_push_one:
 
 op_load_i: {
     uint16_t slot = READ_U16();
-    PUSH_I(vm->globals[slot].i);
+    vm->global_valid[slot] = 1; /* in use: its interpreter variable is made at the next bridged statement */
+    PUSH_I(vm->gref[slot]->i);
     DISPATCH();
 }
 
 op_load_f: {
     uint16_t slot = READ_U16();
-    PUSH_F(vm->globals[slot].f);
+    vm->global_valid[slot] = 1; /* in use: its interpreter variable is made at the next bridged statement */
+    PUSH_F(vm->gref[slot]->f);
     DISPATCH();
 }
 
 op_load_s: {
     uint16_t slot = READ_U16();
-    uint8_t * s = vm->globals[slot].s;
+    uint8_t * s = vm->gref[slot]->s;
+    vm->global_valid[slot] = 1;
     PUSH_S(s ? s : vm_empty_string);
     DISPATCH();
 }
@@ -2267,9 +2289,9 @@ op_load_s: {
 op_store_i: {
     uint16_t slot = READ_U16();
     if (vm->stack_types[vm->sp] == T_NBR)
-        vm->globals[slot].i = (int64_t)POP_F();
+        vm->gref[slot]->i = (int64_t)POP_F();
     else
-        vm->globals[slot].i = POP_I();
+        vm->gref[slot]->i = POP_I();
     vm->global_valid[slot] = 1;
     DISPATCH();
 }
@@ -2277,9 +2299,9 @@ op_store_i: {
 op_store_f: {
     uint16_t slot = READ_U16();
     if (vm->stack_types[vm->sp] == T_INT)
-        vm->globals[slot].f = (MMFLOAT)POP_I();
+        vm->gref[slot]->f = (MMFLOAT)POP_I();
     else
-        vm->globals[slot].f = POP_F();
+        vm->gref[slot]->f = POP_F();
     vm->global_valid[slot] = 1;
     DISPATCH();
 }
@@ -2289,11 +2311,11 @@ op_store_s: {
     uint8_t * src = POP_S();
     /* Allocate persistent storage for this global string if needed */
     bc_vm_check_str_max(vm, vm->global_str_max[slot], src);
-    if (!vm->globals[slot].s) {
-        vm->globals[slot].s = BC_ALLOC(STRINGSIZE);
-        if (!vm->globals[slot].s) bc_vm_error(vm, "Out of memory for string");
+    if (!vm->gref[slot]->s) {
+        vm->gref[slot]->s = BC_ALLOC(STRINGSIZE);
+        if (!vm->gref[slot]->s) bc_vm_error(vm, "Out of memory for string");
     }
-    Mstrcpy(vm->globals[slot].s, src);
+    Mstrcpy(vm->gref[slot]->s, src);
     vm->global_valid[slot] = 1;
     DISPATCH();
 }
@@ -2972,13 +2994,14 @@ op_mov_var: {
         uint8_t * st;
         src = bc_vm_local_cell(vm, vm->frame_base + src_slot, &st);
     } else {
-        src = &vm->globals[src_slot];
+        src = vm->gref[src_slot];
+        vm->global_valid[src_slot] = 1;
     }
 
     if (dst_is_local) {
         dst = bc_vm_local_cell(vm, vm->frame_base + dst_slot, &dst_type);
     } else {
-        dst = &vm->globals[dst_slot];
+        dst = vm->gref[dst_slot];
     }
 
     switch (kind) {
@@ -3065,10 +3088,10 @@ op_for_init_i: {
     vm->fsp++;
 
     /* Check if already past limit */
-    BCValue * var_ptr = var_is_local ? &vm->locals[vm->frame_base + var_slot] : &vm->globals[var_slot];
+    BCValue * var_ptr = var_is_local ? &vm->locals[vm->frame_base + var_slot] : vm->gref[var_slot];
     int64_t val = var_ptr->i;
-    int64_t lim = lim_is_local ? vm->locals[vm->frame_base + lim_slot].i : vm->globals[lim_slot].i;
-    int64_t step = step_is_local ? vm->locals[vm->frame_base + step_slot].i : vm->globals[step_slot].i;
+    int64_t lim = lim_is_local ? vm->locals[vm->frame_base + lim_slot].i : vm->gref[lim_slot]->i;
+    int64_t step = step_is_local ? vm->locals[vm->frame_base + step_slot].i : vm->gref[step_slot]->i;
     /* STEP 0 counts as upward, as in the interpreter */
     if ((step >= 0 && val > lim) || (step < 0 && val < lim)) {
         vm->fsp--;
@@ -3089,14 +3112,14 @@ op_for_next_i: {
     uint16_t lim_slot = raw_lim & 0x7FFF;
     int step_is_local = (raw_step & 0x8000) != 0;
     uint16_t step_slot = raw_step & 0x7FFF;
-    BCValue * var_ptr = var_is_local ? &vm->locals[vm->frame_base + var_slot] : &vm->globals[var_slot];
+    BCValue * var_ptr = var_is_local ? &vm->locals[vm->frame_base + var_slot] : vm->gref[var_slot];
 
-    int64_t step = step_is_local ? vm->locals[vm->frame_base + step_slot].i : vm->globals[step_slot].i;
+    int64_t step = step_is_local ? vm->locals[vm->frame_base + step_slot].i : vm->gref[step_slot]->i;
     var_ptr->i += step;
     if (!var_is_local) vm->global_valid[var_slot] = 1;
 
     int64_t val = var_ptr->i;
-    int64_t lim = lim_is_local ? vm->locals[vm->frame_base + lim_slot].i : vm->globals[lim_slot].i;
+    int64_t lim = lim_is_local ? vm->locals[vm->frame_base + lim_slot].i : vm->gref[lim_slot]->i;
 
     int past;
     if (step >= 0)
@@ -3143,10 +3166,10 @@ op_for_init_f: {
     fe->var_type = T_NBR;
     vm->fsp++;
 
-    BCValue * var_ptr = var_is_local ? &vm->locals[vm->frame_base + var_slot] : &vm->globals[var_slot];
+    BCValue * var_ptr = var_is_local ? &vm->locals[vm->frame_base + var_slot] : vm->gref[var_slot];
     MMFLOAT val = var_ptr->f;
-    MMFLOAT lim = lim_is_local ? vm->locals[vm->frame_base + lim_slot].f : vm->globals[lim_slot].f;
-    MMFLOAT step = step_is_local ? vm->locals[vm->frame_base + step_slot].f : vm->globals[step_slot].f;
+    MMFLOAT lim = lim_is_local ? vm->locals[vm->frame_base + lim_slot].f : vm->gref[lim_slot]->f;
+    MMFLOAT step = step_is_local ? vm->locals[vm->frame_base + step_slot].f : vm->gref[step_slot]->f;
     /* STEP 0 counts as upward, as in the interpreter */
     if ((step >= 0.0 && val > lim) || (step < 0.0 && val < lim)) {
         vm->fsp--;
@@ -3167,14 +3190,14 @@ op_for_next_f: {
     uint16_t lim_slot = raw_lim & 0x7FFF;
     int step_is_local = (raw_step & 0x8000) != 0;
     uint16_t step_slot = raw_step & 0x7FFF;
-    BCValue * var_ptr = var_is_local ? &vm->locals[vm->frame_base + var_slot] : &vm->globals[var_slot];
+    BCValue * var_ptr = var_is_local ? &vm->locals[vm->frame_base + var_slot] : vm->gref[var_slot];
 
-    MMFLOAT step = step_is_local ? vm->locals[vm->frame_base + step_slot].f : vm->globals[step_slot].f;
+    MMFLOAT step = step_is_local ? vm->locals[vm->frame_base + step_slot].f : vm->gref[step_slot]->f;
     var_ptr->f += step;
     if (!var_is_local) vm->global_valid[var_slot] = 1;
 
     MMFLOAT val = var_ptr->f;
-    MMFLOAT lim = lim_is_local ? vm->locals[vm->frame_base + lim_slot].f : vm->globals[lim_slot].f;
+    MMFLOAT lim = lim_is_local ? vm->locals[vm->frame_base + lim_slot].f : vm->gref[lim_slot]->f;
 
     int past;
     if (step >= 0.0)
@@ -3799,6 +3822,7 @@ op_dim_arr_i: {
     uint8_t ndim = *vm->pc++;
     BCArray * arr = &vm->arrays[slot];
     if (arr->data) bc_vm_error(vm, "Array already dimensioned");
+    vm->arrays_dirty = 1; /* the interpreter's variable points at it before the next bridged statement */
     arr->ndims = ndim;
     arr->elem_type = T_INT;
     uint32_t total = 1;
@@ -3823,6 +3847,7 @@ op_dim_arr_f: {
     uint8_t ndim = *vm->pc++;
     BCArray * arr = &vm->arrays[slot];
     if (arr->data) bc_vm_error(vm, "Array already dimensioned");
+    vm->arrays_dirty = 1; /* the interpreter's variable points at it before the next bridged statement */
     arr->ndims = ndim;
     arr->elem_type = T_NBR;
     uint32_t total = 1;
@@ -3846,6 +3871,7 @@ op_dim_arr_s: {
     uint8_t ndim = *vm->pc++;
     BCArray * arr = &vm->arrays[slot];
     if (arr->data) bc_vm_error(vm, "Array already dimensioned");
+    vm->arrays_dirty = 1; /* the interpreter's variable points at it before the next bridged statement */
     arr->ndims = ndim;
     arr->elem_type = T_STR;
     arr->str_stride = 0;
@@ -3881,6 +3907,7 @@ op_local_length: {
 op_global_length: {
     uint16_t slot = READ_U16();
     vm->global_str_max[slot] = (uint8_t)bc_vm_int_arg(vm, POP_NUMERIC_I(), 1, MAXSTRLEN);
+    bc_bridge_global_length(vm, slot, vm->global_str_max[slot]);
     DISPATCH();
 }
 
@@ -4572,7 +4599,7 @@ op_inc_i: {
         if (idx >= VM_MAX_LOCALS) bc_vm_error(vm, "Local variable overflow");
         dst = &vm->locals[idx];
     } else {
-        dst = &vm->globals[slot];
+        dst = vm->gref[slot];
     }
 
     dst->i += delta;
@@ -4592,7 +4619,7 @@ op_inc_f: {
         if (idx >= VM_MAX_LOCALS) bc_vm_error(vm, "Local variable overflow");
         dst = &vm->locals[idx];
     } else {
-        dst = &vm->globals[slot];
+        dst = vm->gref[slot];
     }
 
     dst->f += delta;
@@ -5113,7 +5140,7 @@ op_fast_loop: {
         memcpy(&slot, vm->pc, 2);
         vm->pc += 2;
         global_slots[i] = slot;
-        regs[nlocals + i] = vm->globals[slot].i;
+        regs[nlocals + i] = vm->gref[slot]->i;
     }
 
     /* Load array references */
@@ -5513,7 +5540,7 @@ fast_loop_done:
 
     /* Write back globals */
     for (int i = 0; i < nglobals; i++) {
-        vm->globals[global_slots[i]].i = regs[nlocals + i];
+        vm->gref[global_slots[i]]->i = regs[nlocals + i];
         vm->global_valid[global_slots[i]] = 1;
     }
 

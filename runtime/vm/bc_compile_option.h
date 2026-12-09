@@ -10,9 +10,9 @@
 #include <stddef.h>
 
 /* Called by RUN and CHAIN after PrepareProgram. Returns 1 when the VM ran
- * the program, 0 when the caller must interpret it. keep_vars (CHAIN):
- * the program starts with the interpreter's variables. */
-int bc_run_compiled_program(int keep_vars);
+ * the program, 0 when the caller must interpret it. The program's
+ * variables are the interpreter's, so CHAIN's are kept. */
+int bc_run_compiled_program(void);
 
 /* RUN and CHAIN while the VM runs a program: bc_run_request unwinds the
  * VM, and the RUN, FRUN or CONTINUE that started it takes the request

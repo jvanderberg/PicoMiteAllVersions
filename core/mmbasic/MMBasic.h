@@ -191,6 +191,9 @@ struct s_varmem {
     struct s_vartbl * free;                                // erased globals' records, newest first, linked through the name
 };
 extern struct s_varmem g_varmem; // (SAVE CONTEXT keeps it with g_slotrec)
+// changes whenever a global's record is made, erased or cleared, or the
+// records are replaced: a pointer kept to one is checked when it changes
+extern unsigned g_VarGen;
 void InitVarSlots(void);
 void VarChunksForget(void);
 void VarChunkSeed(void);

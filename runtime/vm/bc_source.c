@@ -5057,8 +5057,9 @@ static int source_lookup_known_var(BCCompiler * cs, const char * name, int name_
 /* If the next argument is a simple scalar variable or a scalar array element
  * whose type matches a non-BYVAL parameter, emit a by-reference handle so the
  * callee's writes reach the caller's storage (matching the interpreter).
- * Returns 1 (and advances *pp) when a reference was emitted; 0 to fall back to
- * compiling the argument by value. */
+ * Returns 1 (and advances *pp) when the argument has been compiled, by
+ * reference or, for a name not used before that is not a new variable of the
+ * parameter's type, by value; 0 to fall back to compiling it by value. */
 static int source_try_emit_ref_arg(BCSourceFrontend * fe, BCCompiler * cs, const char ** pp,
                                    int sf_idx, int argi) {
     if (sf_idx < 0) return 0;
@@ -5117,17 +5118,36 @@ static int source_try_emit_ref_arg(BCSourceFrontend * fe, BCCompiler * cs, const
         return 1;
     }
 
-    /* Simple scalar variable: must be the whole argument, and must already be a
-     * declared scalar of the parameter's type. Anything else — a CONST, an
-     * undeclared name, an array, a type mismatch — is compiled by value. */
+    /* Simple scalar variable: must be the whole argument, and a scalar of the
+     * parameter's type. Anything else — a CONST, an array, a type mismatch —
+     * is compiled by value. */
     if (!(*q == ',' || *q == ')' || *q == '\0' || *q == '\'')) return 0;
 
     uint16_t slot;
     int is_local, is_array;
     uint8_t actual_type;
-    if (!source_lookup_known_var(cs, name, name_len, &slot, &is_local, &actual_type, &is_array))
+    if (!source_lookup_known_var(cs, name, name_len, &slot, &is_local, &actual_type, &is_array)) {
+        /* A name the program has not used yet: compiled as an expression it
+         * is a new variable or something else (a function, a constant). A
+         * new variable is made here and passed, as the interpreter does; its
+         * load becomes the reference. */
+        uint32_t start = cs->code_len;
+        const char * e = p;
+        (void)source_parse_expression(fe, cs, &e);
+        *pp = e;
+        if (cs->has_error) return 1;
+        if (e != q || cs->code_len != start + 3 ||
+            !source_lookup_known_var(cs, name, name_len, &slot, &is_local, &actual_type, &is_array) || is_local ||
+            is_array || actual_type != param_type)
+            return 1; // (compiled by value)
+        uint8_t op = cs->code[start];
+        uint16_t loaded;
+        memcpy(&loaded, &cs->code[start + 1], 2); // (as bc_emit_u16 wrote it)
+        if (loaded != slot || !(op == OP_LOAD_I || op == OP_LOAD_F || op == OP_LOAD_S)) return 1;
+        cs->code_len = start;
+    } else if (is_array || actual_type != param_type) {
         return 0;
-    if (is_array || actual_type != param_type) return 0;
+    }
 
     bc_emit_byte(cs, is_local ? OP_PUSHREF_L : OP_PUSHREF_G);
     bc_emit_u16(cs, slot);

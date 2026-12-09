@@ -994,11 +994,20 @@ typedef struct {
     uint8_t stack_types[VM_STACK_SIZE];
     int sp; /* stack pointer (-1 = empty) */
 
-    /* Global variable storage (allocated: BC_MAX_SLOTS entries) */
+    /* Global variable storage (allocated: BC_MAX_SLOTS entries). A named
+     * scalar's value is its interpreter variable's (gref points into the
+     * record) once the variable exists, made at the first bridged statement
+     * after the VM uses it, as the interpreter makes one at its first use;
+     * until then, and for a slot without a name, gref is its cell in globals. */
+    BCValue ** gref;
     BCValue * globals;
     uint8_t * global_types;   /* tracks what's stored */
-    uint8_t * global_valid;   /* slot has runtime state to sync */
+    uint8_t * global_valid;   /* the VM has used the slot (read, written or passed) */
     uint8_t * global_str_max; /* a string's LENGTH; 0 = MAXSTRLEN */
+    uint16_t * unbound;       /* the named scalar slots still on their own cells */
+    uint16_t unbound_count;
+    unsigned var_gen;     /* g_VarGen when the slots were last bound to records */
+    uint8_t arrays_dirty; /* a global array has been dimensioned since the interpreter last saw them */
 
     /* Array storage for globals (allocated: BC_MAX_SLOTS entries) */
     BCArray * arrays; /* parallel to globals[], used if is_array */
@@ -1111,7 +1120,8 @@ void bc_bridge_call_cmd(BCVMState * vm, const uint8_t * tok, uint16_t len);
 void bc_bridge_call_fun(BCVMState * vm, uint16_t fun_idx, const uint8_t * args, uint16_t arg_len, uint8_t ret_type);
 void bc_bridge_reset_sync(void);
 void bc_bridge_publish(BCVMState * vm);
-void bc_bridge_import(BCVMState * vm);
+void bc_bridge_bind(BCVMState * vm);
+void bc_bridge_global_length(BCVMState * vm, uint16_t slot, int length);
 /* An interrupt's target, which points into the bridge's copy of the program:
  * returns the compiled SUB it names (its name in *name, *name_len), or -1
  * with *code the code of the label or numbered line it names (NULL if it
