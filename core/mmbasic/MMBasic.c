@@ -3951,7 +3951,7 @@ void MIPS16 error(char * msg, ...) {
     }
     if (MMCharPos > 1) MMPrintString("\r\n");
     extern int bc_bridge_last_vm_line;
-    extern char bc_bridge_last_stmt[80];
+    extern const char * bc_bridge_last_stmt(void);
     {
         /* A program running on the VM: report the program line it is on. */
         unsigned char * vm_line = bc_vm_error_line_ptr();
@@ -4014,12 +4014,13 @@ void MIPS16 error(char * msg, ...) {
     // error was raised inside a bridged-from-FRUN command — CurrentLinePtr
     // points into the bridge buffer and isn't meaningful by itself.
     if (bc_bridge_last_vm_line > 0) {
-        sprintf(tstr, "Error (FRUN line %d in `%s`) : %s\r\n",
-                bc_bridge_last_vm_line,
-                bc_bridge_last_stmt,
-                *MMErrMsg ? MMErrMsg : "");
+        const char * stmt = bc_bridge_last_stmt();
+        if (*stmt)
+            sprintf(tstr, "Error (FRUN line %d in `%s`) : %s\r\n", bc_bridge_last_vm_line, stmt,
+                    *MMErrMsg ? MMErrMsg : "");
+        else
+            sprintf(tstr, "Error (FRUN line %d) : %s\r\n", bc_bridge_last_vm_line, *MMErrMsg ? MMErrMsg : "");
         bc_bridge_last_vm_line = 0;
-        bc_bridge_last_stmt[0] = 0;
     } else if (*MMErrMsg) {
         sprintf(tstr, "Error : %s\r\n", MMErrMsg);
     } else {

@@ -179,6 +179,12 @@ immediate_expect "exec_var_str"          'a$ = "hi" : PRINT a$' 'hi'
 immediate_expect "exec_var_float"        'a! = 3.14 : PRINT a!' ' 3.14'
 immediate_expect "exec_multi_var"        'a = 1 : b = 2 : PRINT a + b' ' 3'
 
+# An error in a bridged statement names the command, and only a command
+immediate_expect "exec_bridged_cmd_error" 'Option Base 0 : Option Base 7' \
+    'Error (FRUN line 1 in `Option Base 7`) : 7 is invalid (valid is 0 to 1)'
+immediate_expect "exec_bridged_fun_error" 'Option Angle Radians : Print Bin2Str$(99,1)' \
+    'Error (FRUN line 1) : Syntax'
+
 # Control flow (single-line)
 immediate_expect "exec_if_true"          'IF 1 > 0 THEN PRINT "yes"'     'yes'
 immediate_expect "exec_if_false"         'IF 0 > 1 THEN PRINT "yes"'     ''

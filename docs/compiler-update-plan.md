@@ -345,8 +345,22 @@ Remove sync for globals so falling back costs little (C13). The prerequisite is 
   - A declaration pass declares the main program's DIMs before the compile, so a SUB earlier in the source, which runs after them, compiles its uses with the declared type (`Dim x As Integer` after a SUB that prints x printed 2.6 for 3).
   - A compile error under FRUN of the program in memory is reported as the interpreter reports one, on its line; FRUN of a file says `Line N: message` (the old prefix cut messages short at MM.ErrMsg$'s 63 characters).
   - Tests `t346`, `t347`; `c21_one_name_one_type` and `c21_var_named_like_sub` are fixed.
-- [ ] **Point the bridge at `ProgMemory`** (or the RUN image) instead of keeping a second tokenised copy (C13, `bc_bridge.c:897`). This saves program-size RAM on the RP2040.
-- [ ] Re-measure the benchmarks; bridging cost per statement recorded.
+- [x] **Point the bridge at `ProgMemory`** (or the RUN image) instead of keeping a second tokenised copy (C13). RUN under OPTION COMPILE and FRUN of the program in memory already bridge into `ProgMemory` and `subfun[]` as RUN prepared them (`BC_RUN_PROGRAM`), with no copy. Only FRUN of a file, and the host and ansi runners that run a source file, tokenise the program into a buffer of their own (`bc_bridge_prepare_subfun`): the program is in no other place, and FRUN must not replace the program in memory.
+- [x] Re-measure the benchmarks; bridging cost per statement recorded.
+  - A bridged command no longer lists its text on every call for an error message that seldom comes; the error lists it (`bc_bridge_last_stmt()`). Bridged commands are 0.26 → 0.16 µs (`Option Base 0`) and 0.34 → 0.24 µs (`Poke Var`). An error in a bridged function showed the last bridged command's text; it shows none.
+  - Host `-O2`, µs per statement with the loop's own cost taken off:
+
+    | Statement | Interpreted | VM, bridged |
+    |---|---|---|
+    | `Option Base 0` | 0.21 | 0.16 |
+    | `Option Angle Radians` | 0.23 | 0.19 |
+    | `Poke Var x%, 0, 1` | 0.28 | 0.23 |
+    | `r$ = Bin2Str$(INT8, 1)` | 0.31 | 0.22 |
+    | In a SUB with 31 locals: `Option Base 0` | 0.21 | 0.21 |
+    | In a SUB with 31 locals: `Poke Var n3, 0, 1` | 0.29 | 0.31 |
+    | In a SUB with 31 locals: `r$ = Bin2Str$(INT8, n3)` | 0.33 | 0.31 |
+
+  - Tests: `exec_bridged_cmd_error`, `exec_bridged_fun_error` (`run_immediate_tests.sh`).
 
 Exit: a statement that falls back costs about as much as interpreting it, plus the referenced-locals sync.
 

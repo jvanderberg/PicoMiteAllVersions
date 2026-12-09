@@ -36,9 +36,31 @@ static int slot_map_initialized = 0;
  * bridge because ProgMemory points at a single tokenised buffer. */
 extern void cmd_trace(void);
 int bc_bridge_last_vm_line = 0;
-/* First 80 chars of the de-tokenised bridge statement, for error diag. */
-char bc_bridge_last_stmt[80] = {0};
+/* The start of the bridged command being run, as tokens ending in a double
+ * zero, and once listed for an error, as text. Empty in a bridged function. */
+static unsigned char bridge_stmt[80];
+static uint8_t bridge_stmt_listed;
 extern unsigned char * llist(unsigned char * b, unsigned char * p);
+
+static void bridge_note_stmt(const uint8_t * tok, uint16_t len) {
+    size_t n = len < sizeof(bridge_stmt) - 2 ? len : sizeof(bridge_stmt) - 2;
+    if (n) memcpy(bridge_stmt, tok, n);
+    bridge_stmt[n] = 0;
+    bridge_stmt[n + 1] = 0;
+    bridge_stmt_listed = 0;
+}
+
+/* The bridged command being run, listed when an error reports it. */
+const char * bc_bridge_last_stmt(void) {
+    if (!bridge_stmt_listed) {
+        unsigned char out[STRINGSIZE];
+        llist(out, bridge_stmt);
+        strncpy((char *)bridge_stmt, (char *)out, sizeof(bridge_stmt) - 1);
+        bridge_stmt[sizeof(bridge_stmt) - 1] = 0;
+        bridge_stmt_listed = 1;
+    }
+    return (const char *)bridge_stmt;
+}
 
 void bc_bridge_reset_sync(void) {
     memset(slot_to_vartbl, -1, sizeof(slot_to_vartbl));
@@ -879,19 +901,7 @@ void bc_bridge_call_cmd(BCVMState * vm, const uint8_t * tok, uint16_t len) {
     int bridge_level = 0;
 
     bc_bridge_last_vm_line = (int)vm->current_line;
-    /* De-tokenise into bc_bridge_last_stmt for error diagnostic.  Need
-     * a copy with a double-zero terminator because llist walks until it
-     * sees one — buf has only a single trailing zero and llist would
-     * read past into adjacent temp memory. */
-    {
-        unsigned char detok_buf[STRINGSIZE];
-        size_t n = (len < sizeof(detok_buf) - 2) ? len : sizeof(detok_buf) - 2;
-        memcpy(detok_buf, buf, n);
-        detok_buf[n] = 0;
-        detok_buf[n + 1] = 0;
-        llist((unsigned char *)bc_bridge_last_stmt, detok_buf);
-        bc_bridge_last_stmt[sizeof(bc_bridge_last_stmt) - 1] = 0;
-    }
+    bridge_note_stmt(tok, len);
 
     {
         /* The VM's variables are declared from its side: mirror them into
@@ -1020,6 +1030,7 @@ void bc_bridge_call_fun(BCVMState * vm, uint16_t fun_idx, const uint8_t * args, 
     int bridge_level = 0;
 
     bc_bridge_last_vm_line = (int)vm->current_line;
+    bridge_note_stmt(NULL, 0);
 
     /* Sync VM variables to MMBasic table */
     {

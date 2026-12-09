@@ -15,7 +15,9 @@
 #include "bc_compile_option.h"
 
 int bc_bridge_last_vm_line = 0;
-char bc_bridge_last_stmt[80] = {0};
+const char * bc_bridge_last_stmt(void) {
+    return "";
+}
 
 void cmd_frun(void) {
     error("FRUN not available in this build");
