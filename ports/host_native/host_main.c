@@ -580,11 +580,47 @@ static int run_repl(void) {
     return 0;
 }
 
+/* --vm-report: the statements compiled with a bridge, why, and how often a
+ * bridge ran on their line */
+#define VM_REPORT_MAX 256
+static struct {
+    int line;
+    char why[40];
+} vm_report[VM_REPORT_MAX];
+static int vm_report_count;
+static unsigned vm_report_runs[65536];
+
+static void vm_report_bridge(int line, const char * why) {
+    for (int i = 0; i < vm_report_count; i++)
+        if (vm_report[i].line == line && strcmp(vm_report[i].why, why) == 0) return;
+    if (vm_report_count >= VM_REPORT_MAX) return;
+    vm_report[vm_report_count].line = line;
+    snprintf(vm_report[vm_report_count].why, sizeof(vm_report[0].why), "%s", why);
+    vm_report_count++;
+}
+
+static void vm_report_run(int line) {
+    vm_report_runs[line & 0xFFFF]++;
+}
+
+static void vm_report_print(void) {
+    int stmts, bridged;
+    bc_compile_coverage(&stmts, &bridged);
+    printf("\n--- VM report ---\n");
+    printf("%d statements, %d compiled, %d bridged", stmts, stmts - bridged, bridged);
+    if (stmts) printf(" (%d%% compiled)", (stmts - bridged) * 100 / stmts);
+    printf("\n");
+    for (int i = 0; i < vm_report_count; i++)
+        printf("  line %d: %s, bridged %u times\n", vm_report[i].line, vm_report[i].why,
+               vm_report_runs[vm_report[i].line & 0xFFFF]);
+}
+
 int main(int argc, char ** argv) {
     HostMode mode = MODE_SOURCE_COMPARE;
     int timeout_ms = 0;
     const char * screenshot_path = NULL;
     int dump_vm_disasm = 0;
+    int report_vm = 0;
     int opt_level = 1;
     const char * immediate_line = NULL;
     bc_debug_disasm_hook = bc_disassemble;
@@ -601,6 +637,7 @@ int main(int argc, char ** argv) {
         printf("  %s program.bas --interp Run interpreter oracle only\n", argv[0]);
         printf("  %s program.bas --vm     Run raw-source VM only\n", argv[0]);
         printf("  %s program.bas --vm-disasm Dump VM disassembly, then run VM\n", argv[0]);
+        printf("  %s program.bas --vm-report Run VM, then list the bridged statements\n", argv[0]);
         printf("  %s program.bas --vm -O0 Disable VM frontend peephole opts\n", argv[0]);
         printf("  %s program.bas --vm -O1 Enable VM frontend peephole opts\n", argv[0]);
         printf("  %s program.bas --vm-source Alias for --vm\n", argv[0]);
@@ -723,6 +760,9 @@ int main(int argc, char ** argv) {
         else if (strcmp(argv[i], "--vm-disasm") == 0) {
             mode = MODE_VM_SOURCE_ONLY;
             dump_vm_disasm = 1;
+        } else if (strcmp(argv[i], "--vm-report") == 0) {
+            mode = MODE_VM_SOURCE_ONLY;
+            report_vm = 1;
         } else if (strcmp(argv[i], "-O0") == 0)
             opt_level = 0;
         else if (strcmp(argv[i], "-O1") == 0)
@@ -968,10 +1008,15 @@ int main(int argc, char ** argv) {
 
     if (mode == MODE_VM_SOURCE_ONLY) {
         bc_debug_enabled = dump_vm_disasm ? 1 : 0;
+        if (report_vm) {
+            bc_report_bridge_hook = vm_report_bridge;
+            bc_report_run_hook = vm_report_run;
+        }
         printf("--- Bytecode VM Source Frontend ---\n");
         int rc = run_bytecode_vm_source(source_text, filename, vm_output, CAPTURE_SIZE);
         bc_debug_enabled = 0;
         printf("%s", vm_output);
+        if (report_vm) vm_report_print();
         int pixel_failures = (rc == 0) ? check_pixel_assertions("Bytecode VM Source", pixel_asserts, pixel_assert_count) : 0;
         if (rc == 2)
             printf("\n--- Timed Out ---\n");

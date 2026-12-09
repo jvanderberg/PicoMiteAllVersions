@@ -902,6 +902,7 @@ void bc_bridge_call_cmd(BCVMState * vm, const uint8_t * tok, uint16_t len) {
 
     bc_bridge_last_vm_line = (int)vm->current_line;
     bridge_note_stmt(tok, len);
+    if (bc_report_run_hook) bc_report_run_hook((int)vm->current_line);
 
     {
         /* The VM's variables are declared from its side: mirror them into
@@ -1032,6 +1033,7 @@ void bc_bridge_call_fun(BCVMState * vm, uint16_t fun_idx, const uint8_t * args, 
 
     bc_bridge_last_vm_line = (int)vm->current_line;
     bridge_note_stmt(NULL, 0);
+    if (bc_report_run_hook) bc_report_run_hook((int)vm->current_line);
 
     /* Sync VM variables to MMBasic table */
     {

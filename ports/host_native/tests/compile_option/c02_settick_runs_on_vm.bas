@@ -5,7 +5,7 @@ SetTick 5, T
 Pause 60
 SetTick 0, T
 If n = 0 Then Error "SETTICK interrupt never ran"
-If MM.Info(Compile) <> "VM" Then Error MM.Info(Compile)
+If Left$(MM.Info(Compile), 2) <> "VM" Then Error MM.Info(Compile)
 Print "ok"
 End
 

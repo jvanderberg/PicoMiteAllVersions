@@ -14,17 +14,21 @@
  * variables are the interpreter's, so CHAIN's are kept. */
 int bc_run_compiled_program(void);
 
-/* RUN and CHAIN while the VM runs a program: bc_run_request unwinds the
- * VM, and the RUN, FRUN or CONTINUE that started it takes the request
+/* RUN, CHAIN and FRUN while the VM runs a program: bc_run_request unwinds
+ * the VM, and the RUN, FRUN or CONTINUE that started it takes the request
  * (bc_run_take_request) and starts the next program. */
 #define BC_REQUEST_RUN 1
 #define BC_REQUEST_RUN_CMM2 2
 #define BC_REQUEST_CHAIN 3
+#define BC_REQUEST_FRUN 4 /* file "": the program in memory */
 int bc_vm_running(void);
 void bc_run_request(int kind, const char * file, const char * args);
 /* The request, as RUN's "file",args in buf (MAXSTRLEN + 1 bytes) with the
  * arguments at buf + *args_at; 0 when there is none. */
 int bc_run_take_request(char * buf, int * args_at);
+/* FRUN of file ("": the program in memory), and the RUN, CHAIN and FRUN
+ * it ends with. */
+void bc_frun_file(const char * file);
 
 /* CONTINUE after the VM's program stopped on an error or a break: returns
  * 0 when ContinuePoint is not the VM's, else goes on with the program and

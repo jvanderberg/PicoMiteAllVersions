@@ -35,6 +35,7 @@ PASSED=0
 FAILED=0
 ERRORS=""
 COMPILED_VM=0
+COMPILED_FULL=0
 COMPILED_TEXT=0
 COMPILED_TEXT_LIST=""
 
@@ -95,8 +96,9 @@ run_one_test() {
     # Tally which engine RUN under OPTION COMPILE ON picked.
     local compiled
     compiled=$(echo "$output" | sed -n 's/^Compiled RUN: [A-Z]* \[\(.*\)\]$/\1/p' | tail -1)
-    if [ "$compiled" = "VM" ]; then
+    if [ "$compiled" = "VM" ] || [ "${compiled#VM: }" != "$compiled" ]; then
         COMPILED_VM=$((COMPILED_VM + 1))
+        [ "$compiled" = "VM" ] && COMPILED_FULL=$((COMPILED_FULL + 1))
     elif [ -n "$compiled" ]; then
         COMPILED_TEXT=$((COMPILED_TEXT + 1))
         COMPILED_TEXT_LIST="${COMPILED_TEXT_LIST}  ${name}: ${compiled}\n"
@@ -175,7 +177,7 @@ done
 echo ""
 echo "Results: $PASSED passed, $FAILED failed"
 if [ $((COMPILED_VM + COMPILED_TEXT)) -gt 0 ]; then
-    echo "RUN under OPTION COMPILE ON: $COMPILED_VM on the VM, $COMPILED_TEXT interpreted"
+    echo "RUN under OPTION COMPILE ON: $COMPILED_VM on the VM ($COMPILED_FULL of them wholly compiled), $COMPILED_TEXT interpreted"
     if [ -n "${VERBOSE_COMPILE:-}" ] && [ -n "$COMPILED_TEXT_LIST" ]; then
         echo -e "$COMPILED_TEXT_LIST"
     fi

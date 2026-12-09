@@ -384,7 +384,14 @@ Exit: a statement that falls back costs about as much as interpreting it, plus t
   - Tests `t352`, `t353`.
 - [x] **Control flow stays native.** GOTO, GOSUB, RETURN, EXIT, IRETURN and block statements are always compiled (C10). If one can't be compiled, that's a hard error or a whole-program fallback, never a statement bridge.
   - The three whole-statement bridges kept from before (a statement naming a SUB or FUNCTION with a structure parameter, one with CTRLVAL, one with a file number in a variable) bridged a control statement whole: `If Not Eof(#f) Then GoTo there` fell through, and `Do While Area(p) < 30` lost its DO ("LOOP without matching DO"). A control statement (`source_stmt_is_control`) is compiled, its condition bridged as an expression and the statements in a single-line IF bridged one by one.
-- [ ] **Coverage counters:** compiled vs bridged statements, executed counts, and the first bridge reason per line, for `MM.INFO(COMPILE)` and a `--vm-report` host flag.
+- [x] **Coverage counters:** compiled vs bridged statements, executed counts, and the first bridge reason per line, for `MM.INFO(COMPILE)` and a `--vm-report` host flag.
+  - The compiler counts the statements it compiles and those holding a bridge of their own (`stmt_count`, `stmt_bridged`; a single-line IF counts the statements in it, not itself), and keeps the first bridged statement's line and reason: the compile error it fell back on, the interpreter function or command it calls, or "expression". Asking `MM.INFO(COMPILE)` is not counted.
+  - `MM.INFO(COMPILE)` is `VM` when every statement is compiled, else `VM: 66% compiled, line 6: Bin2str$`.
+  - `mmbasic_test file.bas --vm-report` runs the VM, then lists the totals and each bridged statement's line and reason with how often a bridge ran on it (`bc_report_bridge_hook`, `bc_report_run_hook`, NULL on every other build).
+  - Test `c11_coverage`. `c02` and `c09` test for the `VM` prefix; `c06` falls back on a limit (more LOCALs in a SUB than the compiler holds), now that an unknown form is bridged.
+- Also fixed:
+  - FRUN in a program the VM runs started a nested run on the C stack each time: a program that FRUNs itself crashed the host. It is a request, as RUN and CHAIN are: the VM leaves its program and what started it runs FRUN's (`BC_REQUEST_FRUN`, `bc_frun_file`). FRUN in an interpreted program ends it, as RUN does; it went on with the next statement. Test `t354`.
+  - ON with no target, or none after a comma, compiled (`On 1 GoSub` did nothing); it is "Syntax", as in the interpreter. Test `t355`.
 
 Exit: every program in `ports/host_native/tests/` and the benchmark corpus compiles. Unsupported forms appear as bridges in the coverage report, not as compile errors.
 

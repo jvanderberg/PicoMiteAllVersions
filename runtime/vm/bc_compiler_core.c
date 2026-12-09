@@ -238,6 +238,7 @@ static int bc_keep_bridge_sites(BCCompiler * cs) {
 
 /* Called as a bridged statement is emitted, at its first byte. */
 void bc_note_bridge_site(BCCompiler * cs) {
+    cs->bridges++;
     if (cs->current_subfun < 0 || cs->bsite_pending_count >= BC_MAX_BRIDGE_SITES) return; // (given all the locals)
     BCBridgePending * b = &cs->bsite_pending[cs->bsite_pending_count++];
     b->offset = (uint16_t)cs->code_len;
@@ -360,6 +361,8 @@ void bc_compiler_init(BCCompiler * cs) {
     cs->error_msg[0] = '\0';
     cs->has_error = 0;
     cs->error_hard = 0;
+    cs->stmt_count = cs->stmt_bridged = cs->bridges = cs->bridge_line = 0;
+    cs->bridge_why[0] = '\0';
 }
 
 /* ------------------------------------------------------------------ */
@@ -996,7 +999,10 @@ void bc_emit_load_var(BCCompiler * cs, uint16_t slot, uint8_t type, int is_local
             bc_emit_byte(cs, OP_LOAD_LOCAL_S);
             break;
         default:
-            bc_set_error(cs, "Unknown type 0x%02X in load local", type);
+            if (type == T_STRUCT)
+                bc_set_error(cs, "A whole structure as a value");
+            else
+                bc_set_error(cs, "Unknown type 0x%02X in load local", type);
             return;
         }
     } else {
@@ -1011,7 +1017,10 @@ void bc_emit_load_var(BCCompiler * cs, uint16_t slot, uint8_t type, int is_local
             bc_emit_byte(cs, OP_LOAD_S);
             break;
         default:
-            bc_set_error(cs, "Unknown type 0x%02X in load global", type);
+            if (type == T_STRUCT)
+                bc_set_error(cs, "A whole structure as a value");
+            else
+                bc_set_error(cs, "Unknown type 0x%02X in load global", type);
             return;
         }
         bc_slot_scalar_use(cs, slot);
@@ -1032,7 +1041,10 @@ void bc_emit_store_var(BCCompiler * cs, uint16_t slot, uint8_t type, int is_loca
             bc_emit_byte(cs, OP_STORE_LOCAL_S);
             break;
         default:
-            bc_set_error(cs, "Unknown type 0x%02X in store local", type);
+            if (type == T_STRUCT)
+                bc_set_error(cs, "A whole structure as a value");
+            else
+                bc_set_error(cs, "Unknown type 0x%02X in store local", type);
             return;
         }
     } else {
@@ -1047,7 +1059,10 @@ void bc_emit_store_var(BCCompiler * cs, uint16_t slot, uint8_t type, int is_loca
             bc_emit_byte(cs, OP_STORE_S);
             break;
         default:
-            bc_set_error(cs, "Unknown type 0x%02X in store global", type);
+            if (type == T_STRUCT)
+                bc_set_error(cs, "A whole structure as a value");
+            else
+                bc_set_error(cs, "Unknown type 0x%02X in store global", type);
             return;
         }
         bc_slot_scalar_use(cs, slot);

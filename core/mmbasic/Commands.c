@@ -688,15 +688,21 @@ void MIPS16 ListProgram(unsigned char * p, int all) {
 
 bool ProgramRunStarted = false; // set where do_run starts the program; running off its end is an implied END
 /* Loads the program in buf ("file",args, the arguments at pcmd_args) and
- * starts it: kind BC_REQUEST_RUN or _RUN_CMM2 as RUN does, afresh, or
- * BC_REQUEST_CHAIN keeping the variables. Under OPTION COMPILE the VM runs
- * it, and the RUN or CHAIN it ends with is started here in turn; otherwise
- * nextstmt points at it for the interpreter. kind 0: the VM has run the
- * program (CONTINUE) and there is nothing to start. */
+ * starts it: kind BC_REQUEST_RUN or _RUN_CMM2 as RUN does, afresh,
+ * BC_REQUEST_CHAIN keeping the variables, or BC_REQUEST_FRUN on the VM.
+ * Under OPTION COMPILE the VM runs it, and the RUN or CHAIN it ends with is
+ * started here in turn; otherwise nextstmt points at it for the
+ * interpreter. kind 0: the VM has run the program (CONTINUE) and there is
+ * nothing to start. */
 static void start_program(int kind, unsigned char * buf, unsigned char * pcmd_args, bool from_prompt) {
     static unsigned char program_end[2] = {0, 0};
     int args_at;
     while (kind) {
+        if (kind == BC_REQUEST_FRUN) {
+            pcmd_args[-2] = 0; // the file name's closing quote
+            bc_frun_file((char *)buf + 1);
+            break;
+        }
         if (kind == BC_REQUEST_CHAIN) {
             do_end(false);
             SaveContext();

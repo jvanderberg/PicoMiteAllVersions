@@ -201,8 +201,9 @@ typedef enum {
 } BCCompileStatus;
 
 static uint8_t g_compile_status = BC_COMPILE_STATUS_NONE;
-static int g_compile_line;        /* > 0: the reason is a compile error on this line */
-static char g_compile_reason[40]; /* kept short: every device build carries it */
+static int g_compile_line;                          /* > 0: the reason is a compile error, or the first bridge, on this line */
+static char g_compile_reason[40];                   /* kept short: every device build carries it */
+static uint16_t g_compile_stmts, g_compile_bridged; /* statements compiled, and bridged, on the VM */
 
 /* src into dst (len bytes), cut short to fit */
 static void bc_copy_cut(char * dst, size_t len, const char * src) {
@@ -563,7 +564,12 @@ static int bc_run_core(const char * source, const char * source_name, int flags,
     bc_vm_init(vm, cs);
     bc_bridge_reset_sync();
     VMRUN_DBG("VM: execute\r\n");
-    if (!is_immediate) bc_compile_status_set(BC_COMPILE_STATUS_VM, NULL);
+    if (!is_immediate) {
+        bc_compile_status_set(BC_COMPILE_STATUS_VM, cs->bridge_why);
+        g_compile_line = cs->bridge_line;
+        g_compile_stmts = cs->stmt_count;
+        g_compile_bridged = cs->stmt_bridged;
+    }
 
     BCRun run;
     memset(&run, 0, sizeof(run));
@@ -845,7 +851,12 @@ int bc_run_compiled_program(void) {
 void bc_compile_status(char * out, size_t len) {
     switch (g_compile_status) {
     case BC_COMPILE_STATUS_VM:
-        snprintf(out, len, "VM");
+        if (g_compile_bridged && g_compile_stmts) {
+            unsigned pct = (unsigned)(g_compile_stmts - g_compile_bridged) * 100u / g_compile_stmts;
+            snprintf(out, len, "VM: %u%% compiled, line %d: %s", pct, g_compile_line, g_compile_reason);
+        } else {
+            snprintf(out, len, "VM");
+        }
         break;
     case BC_COMPILE_STATUS_TEXT:
         if (g_compile_line > 0)
@@ -860,6 +871,13 @@ void bc_compile_status(char * out, size_t len) {
         snprintf(out, len, "%s", Option.Compile == 1 ? "ON" : "OFF");
         break;
     }
+}
+
+/* The statements of the program run last on the VM, and how many of them
+ * hold a bridge. */
+void bc_compile_coverage(int * stmts, int * bridged) {
+    *stmts = g_compile_stmts;
+    *bridged = g_compile_bridged;
 }
 
 int bc_compile_mminfo(unsigned char * ep) {
@@ -1006,6 +1024,8 @@ static void bc_frun_requests(char * name) {
             strncpy(name, buf + 1, STRINGSIZE - 5);
             name[STRINGSIZE - 5] = '\0';
             if (!strchr(name, '.')) strcat(name, ".bas");
+        } else if (kind == BC_REQUEST_FRUN) {
+            name[0] = '\0'; /* the program in memory */
         }
         if (kind == BC_REQUEST_CHAIN)
             do_end(false);
@@ -1028,10 +1048,23 @@ static void bc_frun_requests(char * name) {
 void cmd_frun(void) {
     skipspace(cmdline);
     unsigned char * filename = (*cmdline && *cmdline != '\'') ? getCstring(cmdline) : (unsigned char *)"";
+    /* In a program the VM runs, the VM leaves it first and what started it
+     * runs this one, as for RUN. */
+    if (bc_vm_running()) bc_run_request(BC_REQUEST_FRUN, (const char *)filename, "");
+    const int in_program = CurrentLinePtr != NULL;
+    bc_frun_file((const char *)filename);
+    if (in_program) {
+        /* FRUN does not come back to the program it was in, as RUN does not */
+        do_end(false);
+        longjmp(mark, 1);
+    }
+}
+
+void bc_frun_file(const char * file) {
     char name[STRINGSIZE];
     name[0] = '\0';
-    if (*filename) {
-        strncpy(name, (const char *)filename, STRINGSIZE - 5);
+    if (*file) {
+        strncpy(name, file, STRINGSIZE - 5);
         name[STRINGSIZE - 5] = '\0';
         if (!strchr(name, '.')) strcat(name, ".bas");
     }

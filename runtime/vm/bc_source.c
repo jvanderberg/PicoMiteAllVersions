@@ -108,6 +108,7 @@ static int source_compile_call_args(BCSourceFrontend * fe, BCCompiler * cs, cons
                                     int require_parens, int sf_idx);
 static int source_parse_array_indices(BCSourceFrontend * fe, BCCompiler * cs, const char ** pp);
 static void source_emit_bridge_for_stmt(BCCompiler * cs, const char * stmt);
+static void source_bridge_because_fun(int tok_idx);
 static uint8_t source_parse_condition(BCSourceFrontend * fe, BCCompiler * cs, const char ** pp);
 static uint8_t source_parse_expression_bridged(BCSourceFrontend * fe, BCCompiler * cs, const char ** pp,
                                                const char * end, uint8_t want);
@@ -128,6 +129,9 @@ static const char * source_rhs_start = NULL;
 /* The compiler bc_compile_source is running, for the name parser's errors. */
 static BCCompiler * source_active_cs = NULL;
 static uint8_t source_rhs_type = 0;
+/* Why the statement being compiled holds a bridge, for the coverage report
+ * (MM.INFO(COMPILE), --vm-report): its first bridge's reason. */
+static char source_bridge_why[40];
 
 static void source_skip_space(const char ** pp) {
     while (**pp == ' ' || **pp == '\t') (*pp)++;
@@ -1829,6 +1833,7 @@ static void source_emit_bridge_fun_args(BCCompiler * cs, uint8_t bridge_op, int 
     }
     tok_len = (uint16_t)(tp - tp_start);
 
+    source_bridge_because_fun(tok_idx);
     bc_note_bridge_site(cs);
     bc_emit_byte(cs, bridge_op);
     bc_emit_u16(cs, (uint16_t)tok_idx);
@@ -2013,7 +2018,12 @@ static uint8_t source_parse_primary(BCSourceFrontend * fe, BCCompiler * cs, cons
                 *pp = q;
                 return 0;
             }
+            /* asking how much of the program is compiled is not counted */
+            char saved_why[sizeof(source_bridge_why)];
+            memcpy(saved_why, source_bridge_why, sizeof(saved_why));
             source_emit_bridge_fun_args(cs, OP_BRIDGE_FUN_S, tok_idx, info_paren, q + 1);
+            memcpy(source_bridge_why, saved_why, sizeof(saved_why));
+            cs->bridges--;
             *pp = q + 1;
             return T_STR;
         } else {
@@ -2731,6 +2741,7 @@ static uint8_t source_parse_primary(BCSourceFrontend * fe, BCCompiler * cs, cons
                     p = scan; /* advance past closing ')' */
                 } else {
                     /* T_FNA: no arguments */
+                    source_bridge_because_fun(tok_idx);
                     bc_note_bridge_site(cs);
                     bc_emit_byte(cs, bridge_op);
                     bc_emit_u16(cs, (uint16_t)tok_idx);
@@ -4129,7 +4140,10 @@ static void source_compile_on(BCSourceFrontend * fe, BCCompiler * cs, const char
     int64_t idx = 1;
     while (!cs->has_error) {
         source_skip_space(&p);
-        if (*p == '\0' || *p == '\'' || *p == ':') break;
+        if (*p == '\0' || *p == '\'' || *p == ':') {
+            bc_set_error(cs, "Syntax"); /* no target, or none after a comma, as the interpreter says */
+            break;
+        }
 
         bc_emit_load_var(cs, slot, T_INT, is_local);
         bc_emit_byte(cs, OP_PUSH_INT);
@@ -4249,6 +4263,29 @@ static int source_peek_dim_struct_type(const char * p) {
     return -1;
 }
 
+static void source_bridge_because(const char * why, size_t len) {
+    if (source_bridge_why[0]) return;
+    if (len >= sizeof(source_bridge_why)) len = sizeof(source_bridge_why) - 1;
+    memcpy(source_bridge_why, why, len);
+    source_bridge_why[len] = 0;
+}
+
+/* An interpreter function the compiler calls through the bridge */
+static void source_bridge_because_fun(int tok_idx) {
+    const char * name = (const char *)tokentbl[tok_idx].name;
+    size_t len = strlen(name);
+    if (len > 1 && name[len - 1] == '(') len--;
+    source_bridge_because(name, len);
+}
+
+/* A statement the compiler hands to the interpreter: its first word */
+static void source_bridge_because_stmt(const char * stmt) {
+    while (*stmt == ' ' || *stmt == '\t') stmt++;
+    size_t len = 0;
+    while (stmt[len] && stmt[len] != ' ' && stmt[len] != '(' && stmt[len] != '=') len++;
+    source_bridge_because(stmt, len);
+}
+
 /* Tokenise inpbuf into tknbuf as the interpreter does. An error the
  * tokeniser raises is caught, and its message left in msg. */
 static int source_tokenise_quietly(char * msg, size_t msg_len) {
@@ -4300,6 +4337,7 @@ static int source_try_bridge_stmt(BCCompiler * cs, const char * stmt, char * msg
             snprintf(msg, msg_len, "Unable to tokenise statement");
             ok = 0;
         } else {
+            source_bridge_because_stmt(stmt);
             bc_note_bridge_site(cs);
             bc_emit_byte(cs, OP_BRIDGE_CMD);
             bc_emit_u16(cs, tok_len);
@@ -4349,6 +4387,7 @@ static int source_try_bridge_expr(BCCompiler * cs, const char * expr, uint8_t ty
             tp++;
         }
         uint16_t tok_len = (uint16_t)(tp - start);
+        source_bridge_because("expression", 10);
         bc_note_bridge_site(cs);
         bc_emit_byte(cs, type == T_STR ? OP_BRIDGE_FUN_S : type == T_INT ? OP_BRIDGE_FUN_I
                                                                          : OP_BRIDGE_FUN_F);
@@ -8991,7 +9030,9 @@ typedef struct {
     uint32_t code_len, const_pool_len, stmt_link;
     uint16_t const_count, slot_count, next_hidden_slot, subfun_count, fixup_count, linemap_count;
     uint16_t labelmap_count, local_count, local_meta_count, data_count, bsite_pending_count;
+    uint16_t bridges;
     int nest_depth;
+    char why[sizeof(source_bridge_why)];
     const char * rhs_start;
     uint8_t rhs_type;
     int ctrlval_hint;
@@ -9012,7 +9053,9 @@ static void source_checkpoint(const BCCompiler * cs, SourceCheckpoint * ck) {
     ck->local_meta_count = cs->local_meta_count;
     ck->data_count = cs->data_count;
     ck->bsite_pending_count = cs->bsite_pending_count;
+    ck->bridges = cs->bridges;
     ck->nest_depth = cs->nest_depth;
+    memcpy(ck->why, source_bridge_why, sizeof(ck->why));
     ck->rhs_start = source_rhs_start;
     ck->rhs_type = source_rhs_type;
     ck->ctrlval_hint = source_ctrlval_numeric_hint;
@@ -9033,7 +9076,9 @@ static void source_rollback(BCCompiler * cs, const SourceCheckpoint * ck) {
     cs->local_meta_count = ck->local_meta_count;
     cs->data_count = ck->data_count;
     cs->bsite_pending_count = ck->bsite_pending_count;
+    cs->bridges = ck->bridges;
     cs->nest_depth = ck->nest_depth;
+    memcpy(source_bridge_why, ck->why, sizeof(source_bridge_why));
     source_rhs_start = ck->rhs_start;
     source_rhs_type = ck->rhs_type;
     source_ctrlval_numeric_hint = ck->ctrlval_hint;
@@ -9083,7 +9128,19 @@ static int source_stmt_may_bridge(const BCSourceFrontend * fe, const char * stmt
  * interpreter only finds when the statement runs (a form the compiler does
  * not know, a type error), is run by the interpreter instead: a statement
  * that never runs does not stop the program. */
-static void source_compile_stmt(BCSourceFrontend * fe, BCCompiler * cs, const char * stmt) {
+/* A statement compiled with a bridge in it of its own (not only in a
+ * statement inside it, as in a single-line IF): counted, and reported. */
+static void source_note_bridged_stmt(BCCompiler * cs) {
+    const char * why = source_bridge_why[0] ? source_bridge_why : "bridged";
+    cs->stmt_bridged++;
+    if (!cs->bridge_line) {
+        cs->bridge_line = cs->current_line;
+        snprintf(cs->bridge_why, sizeof(cs->bridge_why), "%s", why);
+    }
+    if (bc_report_bridge_hook) bc_report_bridge_hook(cs->current_line, why);
+}
+
+static void source_compile_stmt_or_bridge(BCSourceFrontend * fe, BCCompiler * cs, const char * stmt) {
     if (cs->has_error || !source_stmt_may_bridge(fe, stmt)) {
         source_compile_statement(fe, cs, stmt);
         return;
@@ -9097,6 +9154,7 @@ static void source_compile_stmt(BCSourceFrontend * fe, BCCompiler * cs, const ch
     const int error_line = cs->error_line;
     memcpy(error_msg, cs->error_msg, sizeof(error_msg));
     source_rollback(cs, &ck);
+    source_bridge_because(error_msg, strlen(error_msg));
     char msg[MAXERRMSG];
     if (!source_try_bridge_stmt(cs, stmt, msg, sizeof(msg))) {
         source_rollback(cs, &ck);
@@ -9104,6 +9162,23 @@ static void source_compile_stmt(BCSourceFrontend * fe, BCCompiler * cs, const ch
         cs->error_line = error_line;
         memcpy(cs->error_msg, error_msg, sizeof(error_msg));
     }
+}
+
+/* Compile one statement. One the compiler cannot compile, for a reason the
+ * interpreter only finds when the statement runs (a form the compiler does
+ * not know, a type error), is run by the interpreter instead: a statement
+ * that never runs does not stop the program. */
+static void source_compile_stmt(BCSourceFrontend * fe, BCCompiler * cs, const char * stmt) {
+    char saved_why[sizeof(source_bridge_why)];
+    memcpy(saved_why, source_bridge_why, sizeof(saved_why));
+    source_bridge_why[0] = 0;
+    const uint16_t bridges = cs->bridges, bridged = cs->stmt_bridged;
+    source_compile_stmt_or_bridge(fe, cs, stmt);
+    if (!cs->has_error) {
+        cs->stmt_count++;
+        if (cs->bridges != bridges && cs->stmt_bridged == bridged) source_note_bridged_stmt(cs);
+    }
+    memcpy(source_bridge_why, saved_why, sizeof(saved_why));
 }
 
 /* The type of an expression the interpreter evaluates where a number or a
@@ -9144,6 +9219,10 @@ static uint8_t source_parse_expression_bridged(BCSourceFrontend * fe, BCCompiler
     const int had_error = cs->has_error, error_line = cs->error_line;
     memcpy(error_msg, cs->error_msg, sizeof(error_msg));
     source_rollback(cs, &ck);
+    if (had_error)
+        source_bridge_because(error_msg, strlen(error_msg));
+    else
+        source_bridge_because("a string where a number goes", 28);
     if (!end) end = start + strlen(start);
     size_t len = (size_t)(end - start);
     while (len > 0 && (start[len - 1] == ' ' || start[len - 1] == '\t')) len--;
@@ -10233,47 +10312,11 @@ static void source_compile_statement(BCSourceFrontend * fe, BCCompiler * cs, con
         }
     }
 
-    /* Unsupported command: bridge to interpreter.
-     * Tokenize the source statement and embed the tokenized form
-     * in the bytecode stream so the VM can hand it to the interpreter. */
+    /* Any other command: the interpreter runs it. */
     {
-        unsigned char saved_inpbuf[STRINGSIZE];
-        unsigned char saved_tknbuf[STRINGSIZE];
-        memcpy(saved_inpbuf, inpbuf, STRINGSIZE);
-        memcpy(saved_tknbuf, tknbuf, STRINGSIZE);
-
-        /* Copy statement into inpbuf for tokenise() */
-        size_t slen = strlen(stmt);
-        if (slen >= STRINGSIZE) slen = STRINGSIZE - 1;
-        memcpy(inpbuf, stmt, slen);
-        inpbuf[slen] = 0;
-
-        tokenise(1); /* console mode: no T_NEWLINE prefix */
-
-        /* tknbuf now has: cmd_token(2 bytes) + tokenized args + 0x00 terminator.
-         * Find the length of the tokenized form. */
-        unsigned char * tp = tknbuf;
-        while (*tp) {
-            if (*tp == T_LINENBR) {
-                tp += 3;
-                continue;
-            }
-            tp++;
-        }
-        uint16_t tok_len = (uint16_t)(tp - tknbuf);
-
-        if (tok_len < 2) {
+        char msg[MAXERRMSG];
+        if (!source_try_bridge_stmt(cs, stmt, msg, sizeof(msg)))
             bc_set_error(cs, "Unsupported source command near: %.24s", p);
-        } else {
-            bc_note_bridge_site(cs);
-            bc_emit_byte(cs, OP_BRIDGE_CMD);
-            bc_emit_u16(cs, tok_len);
-            for (uint16_t i = 0; i < tok_len; i++)
-                bc_emit_byte(cs, tknbuf[i]);
-        }
-
-        memcpy(inpbuf, saved_inpbuf, STRINGSIZE);
-        memcpy(tknbuf, saved_tknbuf, STRINGSIZE);
     }
 }
 

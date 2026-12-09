@@ -882,6 +882,13 @@ typedef struct {
     char error_msg[128];
     int has_error;
     uint8_t error_hard; /* the error is a limit of the compiler's (bc_set_limit_error) */
+
+    /* Coverage: the statements compiled, those holding a bridge of their
+     * own, the bridges emitted, and the first bridged statement's line and
+     * reason (MM.INFO(COMPILE)) */
+    uint16_t stmt_count, stmt_bridged, bridges;
+    uint16_t bridge_line;
+    char bridge_why[40];
 } BCCompiler;
 
 /*
@@ -1215,6 +1222,11 @@ void bc_patch_u32(BCCompiler * cs, uint32_t addr, uint32_t v);
 extern int bc_debug_enabled; /* set to 1 to dump the disassembly on VM run */
 /* Host debugging aids (bc_disasm.c); NULL where the port doesn't link them. */
 extern void (*bc_debug_disasm_hook)(BCCompiler * cs);
+/* Coverage report hooks (NULL unless a host installs them): a statement
+ * compiled with a bridge, with why; and a bridge run on a line. */
+extern void (*bc_report_bridge_hook)(int line, const char * why);
+extern void (*bc_report_run_hook)(int line);
+void bc_compile_coverage(int * stmts, int * bridged);
 extern void (*bc_debug_state_hook)(BCVMState * vm);
 extern int bc_opt_level; /* host/device frontend optimization level (default 1) */
 void bc_disassemble(BCCompiler * cs);

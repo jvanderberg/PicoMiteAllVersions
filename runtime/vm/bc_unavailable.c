@@ -43,6 +43,10 @@ int bc_run_take_request(char * buf, int * args_at) {
     return 0;
 }
 
+void bc_frun_file(const char * file) {
+    (void)file;
+}
+
 int bc_run_continue(void) {
     return 0;
 }
