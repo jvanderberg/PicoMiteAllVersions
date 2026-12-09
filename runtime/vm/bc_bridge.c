@@ -630,11 +630,36 @@ static int bridge_static_global(BCVMState * vm, BCSubFun * sf, BCLocalMeta * met
     return slot_to_vartbl[g];
 }
 
+/* The locals the bridged statement whose operands start at tok names, from
+ * the table the compiler made: *list and the count, or -1 for all of them
+ * (a statement not in the table: one outside a SUB's own code). */
+static int bridge_site_locals(BCVMState * vm, const uint8_t * tok, int header, const uint16_t ** list) {
+    const BCCompiler * cs = vm->compiler;
+    if (!cs->bsite_count || tok < vm->bytecode + header || tok >= vm->bytecode + vm->bytecode_len) return -1;
+    uint32_t off = (uint32_t)(tok - vm->bytecode) - (uint32_t)header;
+    int lo = 0, hi = cs->bsite_count - 1;
+    while (lo <= hi) {
+        int mid = (lo + hi) / 2;
+        const BCBridgeSite * b = &cs->bsites[mid];
+        if (b->offset == off) {
+            if (b->count == BC_BRIDGE_ALL_LOCALS) return -1;
+            *list = cs->bsite_locals ? &cs->bsite_locals[b->first] : NULL;
+            return b->count;
+        }
+        if (b->offset < off)
+            lo = mid + 1;
+        else
+            hi = mid - 1;
+    }
+    return -1;
+}
+
 /*
- * Sync VM locals -> MMBasic local variables (pre-bridge-call).
+ * Sync VM locals -> MMBasic local variables (pre-bridge-call): those the
+ * statement names (count of them in list), or all of them (count -1).
  * Returns the local scope level (for ClearVars cleanup).
  */
-static int sync_vm_locals_to_mmbasic(BCVMState * vm, int * local_map) {
+static int sync_vm_locals_to_mmbasic(BCVMState * vm, int * local_map, const uint16_t * list, int count) {
     BCCompiler * cs = vm->compiler;
     if (!cs || vm->csp <= 0) return 0;
 
@@ -648,7 +673,9 @@ static int sync_vm_locals_to_mmbasic(BCVMState * vm, int * local_map) {
     g_LocalIndex++;
     for (int i = 0; i < VM_MAX_LOCALS; i++) local_map[i] = -1;
 
-    for (uint16_t i = 0; i < sf->nlocals; i++) {
+    const int n = count < 0 ? sf->nlocals : count;
+    for (int k = 0; k < n; k++) {
+        uint16_t i = count < 0 ? (uint16_t)k : list[k];
         int slot = vm->frame_base + i;
         if (slot < 0 || slot >= VM_MAX_LOCALS) continue;
 
@@ -872,7 +899,9 @@ void bc_bridge_call_cmd(BCVMState * vm, const uint8_t * tok, uint16_t len) {
         int saved_explicit = OptionExplicit;
         OptionExplicit = false;
         bridge_before(vm);
-        bridge_level = sync_vm_locals_to_mmbasic(vm, local_map);
+        const uint16_t * list = NULL;
+        int count = bridge_site_locals(vm, tok, 3, &list);
+        bridge_level = sync_vm_locals_to_mmbasic(vm, local_map, list, count);
         OptionExplicit = saved_explicit;
     }
 
@@ -999,7 +1028,9 @@ void bc_bridge_call_fun(BCVMState * vm, uint16_t fun_idx, const uint8_t * args, 
         int saved_explicit = OptionExplicit;
         OptionExplicit = false;
         bridge_before(vm);
-        bridge_level = sync_vm_locals_to_mmbasic(vm, local_map);
+        const uint16_t * list = NULL;
+        int count = bridge_site_locals(vm, args, 5, &list);
+        bridge_level = sync_vm_locals_to_mmbasic(vm, local_map, list, count);
         OptionExplicit = saved_explicit;
     }
 
@@ -1295,4 +1326,70 @@ void bc_bridge_show_subfun(void) {
 /* The heap was cleared, and the buffer with it. */
 void bc_bridge_forget_subfun_buffer(void) {
     g_bridge_prog_buf = NULL;
+}
+
+/* ------------------------------------------------------------------ */
+/*  The locals a bridged statement names                              */
+/* ------------------------------------------------------------------ */
+
+extern void cmd_execute(void);
+extern void fun_eval(void);
+
+/* The locals of SUB or FUNCTION sf that the bridged statement at offset
+ * names, into out (at most max): their count, or -1 when it can reach any
+ * of them, through EXECUTE or EVAL. A name inside a string counts, so
+ * nothing the statement may reach is missed. */
+int bc_bridge_site_scan(const BCCompiler * cs, uint16_t offset, int sf, uint16_t * out, int max) {
+    const uint8_t * op = cs->code + offset;
+    const uint8_t * p;
+    uint16_t len;
+    if (*op == OP_BRIDGE_CMD) {
+        memcpy(&len, op + 1, 2);
+        p = op + 3;
+    } else {
+        uint16_t fi;
+        memcpy(&fi, op + 1, 2);
+        memcpy(&len, op + 3, 2);
+        p = op + 5;
+        if (fi < TokenTableSize && tokentbl[fi].fptr == fun_eval) return -1;
+    }
+    int exec = -1;
+    for (int c = 0; c < CommandTableSize; c++)
+        if (commandtbl[c].fptr == cmd_execute) exec = c;
+    const uint8_t exec0 = (uint8_t)((exec & 0x7f) | 0x80), exec1 = (uint8_t)(((exec >> 7) & 0x7f) | 0x80);
+
+    const BCSubFun * f = &cs->subfuns[sf];
+    const BCLocalMeta * meta = &cs->local_meta[cs->subfun_locals_base[sf]];
+    const uint8_t * end = p + len;
+    int n = 0;
+    for (const uint8_t * q = p; q < end;) {
+        if (*q >= C_BASETOKEN) {
+            if (tokenfunction(*q) == fun_eval) return -1;
+            if (exec >= 0 && q + 1 < end && q[0] == exec0 && q[1] == exec1) return -1;
+            q++;
+            continue;
+        }
+        if (!isnamestart(*q) || (q > p && isnamechar(q[-1]))) {
+            q++;
+            continue;
+        }
+        const uint8_t * w = q;
+        while (q < end && isnamechar(*q)) q++;
+        for (const uint8_t * a = w; a < q;) { // each part of a dotted name
+            const uint8_t * b = a;
+            while (b < q && *b != '.') b++;
+            int wl = (int)(b - a);
+            for (int i = 0; i < f->nlocals; i++) {
+                if (slot_name_len_for_vartbl(meta[i].name) != wl || strncasecmp(meta[i].name, (const char *)a, wl) != 0)
+                    continue;
+                int seen = 0;
+                for (int k = 0; k < n && !seen; k++) seen = out[k] == i;
+                if (seen) continue;
+                if (n >= max) return -1;
+                out[n++] = (uint16_t)i;
+            }
+            a = b + 1;
+        }
+    }
+    return n;
 }

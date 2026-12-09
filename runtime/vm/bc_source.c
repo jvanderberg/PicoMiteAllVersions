@@ -1826,6 +1826,7 @@ static void source_emit_bridge_fun_args(BCCompiler * cs, uint8_t bridge_op, int 
     }
     tok_len = (uint16_t)(tp - tp_start);
 
+    bc_note_bridge_site(cs);
     bc_emit_byte(cs, bridge_op);
     bc_emit_u16(cs, (uint16_t)tok_idx);
     bc_emit_u16(cs, tok_len);
@@ -2727,6 +2728,7 @@ static uint8_t source_parse_primary(BCSourceFrontend * fe, BCCompiler * cs, cons
                     p = scan; /* advance past closing ')' */
                 } else {
                     /* T_FNA: no arguments */
+                    bc_note_bridge_site(cs);
                     bc_emit_byte(cs, bridge_op);
                     bc_emit_u16(cs, (uint16_t)tok_idx);
                     bc_emit_u16(cs, 0);
@@ -4273,6 +4275,7 @@ static void source_emit_bridge_for_stmt(BCCompiler * cs, const char * stmt) {
     if (tok_len < 2) {
         bc_set_error(cs, "Unable to tokenise DIM statement");
     } else {
+        bc_note_bridge_site(cs);
         bc_emit_byte(cs, OP_BRIDGE_CMD);
         bc_emit_u16(cs, tok_len);
         for (uint16_t i = 0; i < tok_len; i++) bc_emit_byte(cs, tknbuf[i]);
@@ -9993,6 +9996,7 @@ static void source_compile_statement(BCSourceFrontend * fe, BCCompiler * cs, con
         if (tok_len < 2) {
             bc_set_error(cs, "Unsupported source command near: %.24s", p);
         } else {
+            bc_note_bridge_site(cs);
             bc_emit_byte(cs, OP_BRIDGE_CMD);
             bc_emit_u16(cs, tok_len);
             for (uint16_t i = 0; i < tok_len; i++)

@@ -662,6 +662,24 @@ typedef struct {
     uint32_t offset;
 } BCLineTarget;
 
+/* A bridged statement in a SUB or FUNCTION: while compiling, where it
+ * starts; after compact, the locals its text names (count of them from
+ * bsite_locals[first]), which are all the interpreter is given for it.
+ * BC_BRIDGE_ALL_LOCALS: it can reach any of them (EXECUTE, EVAL). */
+#ifndef BC_MAX_BRIDGE_SITES
+#define BC_MAX_BRIDGE_SITES 256
+#endif
+#define BC_BRIDGE_ALL_LOCALS 0xFFFF
+typedef struct {
+    uint16_t offset;
+    uint16_t subfun;
+} BCBridgePending;
+typedef struct {
+    uint16_t offset;
+    uint16_t first;
+    uint16_t count;
+} BCBridgeSite;
+
 /* OP_TARGET's operand: what to do with the line number (or, for
  * BC_TARGET_RESTORE_LABEL, the label's name) on the stack. */
 #define BC_TARGET_GOTO 0
@@ -818,6 +836,13 @@ typedef struct {
     uint16_t line_target_count;
     BCLabelMap * run_labels;
     uint16_t run_label_count;
+    /* The bridged statements in SUBs and FUNCTIONs (BCBridgeSite): pending
+     * while compiling, then in order of offset. */
+    BCBridgePending * bsite_pending;
+    uint16_t bsite_pending_count;
+    BCBridgeSite * bsites;
+    uint16_t bsite_count;
+    uint16_t * bsite_locals;
 
     /* Label map (allocated: BC_MAX_LABELS entries) */
     BCLabelMap * labelmap;
@@ -1122,6 +1147,7 @@ void bc_bridge_reset_sync(void);
 void bc_bridge_publish(BCVMState * vm);
 void bc_bridge_bind(BCVMState * vm);
 void bc_bridge_global_length(BCVMState * vm, uint16_t slot, int length);
+int bc_bridge_site_scan(const BCCompiler * cs, uint16_t offset, int sf, uint16_t * out, int max);
 /* An interrupt's target, which points into the bridge's copy of the program:
  * returns the compiled SUB it names (its name in *name, *name_len), or -1
  * with *code the code of the label or numbered line it names (NULL if it
@@ -1160,6 +1186,7 @@ int bc_find_subfun(BCCompiler * cs, const char * name, int name_len);
 uint16_t bc_add_constant_string(BCCompiler * cs, const uint8_t * data, int len);
 int bc_add_linemap_entry(BCCompiler * cs, uint16_t lineno, uint32_t offset, int numbered);
 int bc_commit_locals(BCCompiler * cs, int sf_idx);
+void bc_note_bridge_site(BCCompiler * cs);
 uint32_t bc_linemap_lookup(BCCompiler * cs, uint16_t lineno);
 
 /* Output capture API (for FTEST comparison) */

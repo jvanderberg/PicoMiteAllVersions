@@ -26,6 +26,7 @@ int bc_compiler_alloc(BCCompiler * cs) {
      * middle of the alive cluster and the post-compact heap is split
      * into ~50% contiguous + scattered fragments. */
     cs->fixups = (BCFixup *)BC_COMPILER_ALLOC(BC_MAX_FIXUPS * sizeof(BCFixup));
+    cs->bsite_pending = (BCBridgePending *)BC_COMPILER_ALLOC(BC_MAX_BRIDGE_SITES * sizeof(BCBridgePending));
     cs->linemap = (BCLineMap *)BC_COMPILER_ALLOC(BC_MAX_LINEMAP * sizeof(BCLineMap));
     cs->labelmap = (BCLabelMap *)BC_COMPILER_ALLOC(BC_MAX_LABELS * sizeof(BCLabelMap));
     cs->nest_stack = (BCNestEntry *)BC_COMPILER_ALLOC(BC_MAX_NEST * sizeof(BCNestEntry));
@@ -40,7 +41,7 @@ int bc_compiler_alloc(BCCompiler * cs) {
     cs->data_pool = (BCDataItem *)BC_COMPILER_ALLOC(BC_MAX_DATA_ITEMS * sizeof(BCDataItem));
     if (!cs->code || !cs->constants || !cs->const_pool || !cs->slots || !cs->subfuns ||
         !cs->subfun_locals_base ||
-        !cs->fixups || !cs->linemap || !cs->labelmap || !cs->nest_stack || !cs->locals ||
+        !cs->fixups || !cs->bsite_pending || !cs->linemap || !cs->labelmap || !cs->nest_stack || !cs->locals ||
         !cs->local_meta ||
         !cs->data_pool) {
         bc_compiler_free(cs);
@@ -93,6 +94,14 @@ void bc_compiler_free(BCCompiler * cs) {
         else
             BC_FREE(cs->fixups);
     }
+    if (cs->bsite_pending) {
+        if (bc_compile_owns(cs->bsite_pending))
+            BC_COMPILER_FREE(cs->bsite_pending);
+        else
+            BC_FREE(cs->bsite_pending);
+    }
+    if (cs->bsites) BC_FREE(cs->bsites);
+    if (cs->bsite_locals) BC_FREE(cs->bsite_locals);
     if (cs->line_starts) BC_FREE(cs->line_starts);
     if (cs->line_targets) BC_FREE(cs->line_targets);
     if (cs->run_labels) BC_FREE(cs->run_labels);
@@ -178,6 +187,63 @@ static int bc_keep_run_targets(BCCompiler * cs) {
     return 0;
 }
 
+/* Each bridged statement in a SUB or FUNCTION, with the locals its text
+ * names. A statement compiled more than once (the compiler went back over
+ * it) is taken at its last place; one that did not stay is not there. */
+static int bc_keep_bridge_sites(BCCompiler * cs) {
+    uint16_t n = 0, nloc = 0;
+    uint16_t names[VM_MAX_LOCALS];
+    for (int k = cs->bsite_pending_count - 1; k >= 0; k--) {
+        BCBridgePending * b = &cs->bsite_pending[k];
+        uint8_t op = b->offset < cs->code_len ? cs->code[b->offset] : 0;
+        if (op < OP_BRIDGE_CMD || op > OP_BRIDGE_FUN_S) continue;
+        int dup = 0;
+        for (int j = k + 1; j < cs->bsite_pending_count && !dup; j++) dup = cs->bsite_pending[j].offset == b->offset;
+        if (dup) {
+            b->subfun = 0xFFFF; // (a later one stands for it)
+            continue;
+        }
+        int c = bc_bridge_site_scan(cs, b->offset, b->subfun, names, VM_MAX_LOCALS);
+        n++;
+        if (c > 0) nloc = (uint16_t)(nloc + c);
+    }
+    if (n == 0) return 0;
+    BCBridgeSite * sites = (BCBridgeSite *)BC_ALLOC((size_t)n * sizeof(BCBridgeSite));
+    uint16_t * locals = nloc ? (uint16_t *)BC_ALLOC((size_t)nloc * sizeof(uint16_t)) : NULL;
+    if (!sites || (nloc && !locals)) {
+        if (sites) BC_FREE(sites);
+        if (locals) BC_FREE(locals);
+        return 0; // (every bridged statement is given all the locals)
+    }
+    uint16_t j = 0, at = 0;
+    for (uint16_t k = 0; k < cs->bsite_pending_count; k++) {
+        BCBridgePending * b = &cs->bsite_pending[k];
+        uint8_t op = b->offset < cs->code_len ? cs->code[b->offset] : 0;
+        if (b->subfun == 0xFFFF || op < OP_BRIDGE_CMD || op > OP_BRIDGE_FUN_S) continue;
+        int c = bc_bridge_site_scan(cs, b->offset, b->subfun, names, VM_MAX_LOCALS);
+        BCBridgeSite e = {b->offset, at, c < 0 ? BC_BRIDGE_ALL_LOCALS : (uint16_t)c};
+        if (c > 0) {
+            memcpy(&locals[at], names, (size_t)c * sizeof(uint16_t));
+            at = (uint16_t)(at + c);
+        }
+        uint16_t i = j++;
+        for (; i > 0 && sites[i - 1].offset > e.offset; i--) sites[i] = sites[i - 1];
+        sites[i] = e;
+    }
+    cs->bsites = sites;
+    cs->bsite_count = j;
+    cs->bsite_locals = locals;
+    return 0;
+}
+
+/* Called as a bridged statement is emitted, at its first byte. */
+void bc_note_bridge_site(BCCompiler * cs) {
+    if (cs->current_subfun < 0 || cs->bsite_pending_count >= BC_MAX_BRIDGE_SITES) return; // (given all the locals)
+    BCBridgePending * b = &cs->bsite_pending[cs->bsite_pending_count++];
+    b->offset = (uint16_t)cs->code_len;
+    b->subfun = (uint16_t)cs->current_subfun;
+}
+
 int bc_compiler_compact(BCCompiler * cs) {
     int ok = 1;
     /* 1. Free arrays only needed during compilation */
@@ -186,6 +252,11 @@ int bc_compiler_compact(BCCompiler * cs) {
         cs->fixups = NULL;
     }
     if (cs->run_targets && bc_keep_run_targets(cs) != 0) ok = 0;
+    if (cs->bsite_pending) {
+        bc_keep_bridge_sites(cs);
+        BC_COMPILER_FREE(cs->bsite_pending);
+        cs->bsite_pending = NULL;
+    }
     if (cs->linemap) {
         if (!cs->stmt_markers && cs->linemap_count > 0) {
             cs->line_starts = (uint16_t *)BC_ALLOC((size_t)cs->linemap_count * sizeof(uint16_t));
@@ -268,6 +339,8 @@ void bc_compiler_init(BCCompiler * cs) {
     cs->subfun_count = 0;
     if (cs->subfun_locals_base) memset(cs->subfun_locals_base, 0, BC_MAX_SUBFUNS * sizeof(uint16_t));
     cs->fixup_count = 0;
+    cs->bsite_pending_count = 0;
+    cs->bsite_count = 0;
     cs->linemap_count = 0;
     cs->lines_end = 0;
     cs->stmt_link = BC_NO_STMT_LINK;
