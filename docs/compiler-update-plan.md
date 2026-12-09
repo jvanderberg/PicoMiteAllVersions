@@ -395,6 +395,8 @@ Exit: a statement that falls back costs about as much as interpreting it, plus t
 
 Exit: every program in `ports/host_native/tests/` and the benchmark corpus compiles. Unsupported forms appear as bridges in the coverage report, not as compile errors.
 
+Status: every test program compiles but those whose error is the test's point (a DIM, GOTO, STATIC or SUB name the interpreter also refuses, ON without a target) and `c06`, which exceeds a compiler limit on purpose. Of the benchmark corpus, `solar_eclipse` does not: its 1994 lines exceed the line map (C14, Phase 9).
+
 ## Phase 8 — SHADOW on device
 
 - [ ] `OPTION COMPILE SHADOW`: wherever the VM computes a value (assignment right-hand side, IF/ELSEIF/DO/LOOP condition, drawing arguments), re-evaluate it with the interpreter and stop at the first bit that differs: `SHADOW: compiled 3.5, text 3.25`.
