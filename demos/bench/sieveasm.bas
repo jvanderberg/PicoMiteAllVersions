@@ -15,7 +15,7 @@ Const MaxN = 6000
 
 Dim sieve%(MaxN)
 Dim t0%, t1%
-Dim count%, largest%
+Dim nprimes%, largest%
 
 Sub ClearSieve(s%(), n%)
   Local i%
@@ -93,10 +93,10 @@ t0% = TIMER
 
 ClearSieve sieve%(), MaxN
 RunSieve   sieve%(), MaxN
-count% = Count%(sieve%(), MaxN)
+nprimes% = Count%(sieve%(), MaxN)
 
 t1% = TIMER
 
-PRINT count%;     " primes up to"; MaxN
+PRINT nprimes%;   " primes up to"; MaxN
 PRINT "largest prime ="; largest%
 PRINT "elapsed"; (t1% - t0%); "ms"

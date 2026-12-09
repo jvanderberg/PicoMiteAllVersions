@@ -71,7 +71,7 @@ Confirmed gaps, in addition to survey §2.3 (V1–V11):
 | C22 | The VM keeps its own table of open files (`vm_files`), so a file function it bridges (`INPUT$(n, #f)`) runs in the interpreter, which finds the file closed: "File number is not open". | `vm_sys_file.c`, `bc_bridge.c` |
 
 Constraints:
-- **RP2040 compile tables:** 16 KB code, 128 slots, 32 SUBs (`ports/bc_tables_rp2040.h`), against a 128 KB heap. FRUN together with FASTGFX already doesn't fit.
+- **RP2040 compile tables:** 16 KB code, 128 slots, 64 SUBs (`ports/bc_tables_rp2040.h`), against a 128 KB heap. FRUN together with FASTGFX already doesn't fit.
 - **esp32_cyd tables** are smaller: 10 KB code, 64 slots.
 - **pc386** is at the 1.44 MB floppy limit, with `bc_source.c`/`bc_vm.c` already built `-Os`.
 - **Ports that link the VM:** 10 RP2040/RP2350 ports, esp32_s3, esp32_cyd, host_native, host_wasm, mmbasic_stdio, mmbasic_ansi and pc386.
@@ -419,12 +419,18 @@ Exit: every test program runs under SHADOW with no difference reported (390 in c
 
 Only after fidelity is done and measured:
 
-- Re-run the device benchmark comparison against upstream Route B.
-- Raise the RP2040 compile-table limits if `OPTION COMPILE` programs hit them, within the heap gained in 4.7.
-- **Line map (C14):** store it compactly (line deltas, or entries only where a jump or error lookup needs them) so `solar_eclipse.bas` compiles on RP2350.
-- **LOCAL arrays:** a SUB that creates three LOCAL arrays is slower in the VM than in the interpreter (baseline: 3.29 µs against 2.40 µs per call).
-- Check the pc386 floppy size after each phase.
+- [ ] Re-run the device benchmark comparison against upstream Route B. Needs PicoCalc RP2040 and RP2350 boards.
+- [x] Raise the RP2040 compile-table limits if `OPTION COMPILE` programs hit them, within the heap gained in 4.7.
+  - Measured by compiling every test and every program under `demos/` with the RP2040 tables (a host build with `ports/bc_tables_rp2040.h` forced in) and comparing `MM.INFO(COMPILE)` with the normal host build. Only the SUB/FUNCTION table was hit: `t339` (65 SUBs) stopped at the 33rd, and `solar_eclipse` has 33.
+  - `BC_MAX_SUBFUNS` on the RP2040 goes from 32 to 64. An entry is 58 bytes there (with its locals base), so the compiler's peak heap grows by 1.9 KB; `bc_compiler_compact` shrinks the table to the SUBs used once the compile is done, so a running program pays nothing. `t339` now stops at its 65th SUB.
+  - Nothing else in the suite or the demos reaches an RP2040 limit. The CYD keeps its own smaller tables.
+- [ ] ~~**Line map (C14):** store it compactly so `solar_eclipse.bas` compiles on RP2350.~~ Dropped: `solar_eclipse` is not a target program.
+- [x] **LOCAL arrays:** a SUB that creates three LOCAL arrays is slower in the VM than in the interpreter (baseline: 3.29 µs against 2.40 µs per call).
+  - Resolved by the earlier phases: 2.19 µs interpreted, 0.27 µs compiled (8.0×, `bench_micro`, host).
+- [x] Check the pc386 floppy size after each phase: 8,704 bytes free after Phases 8 and 9 (12,800 before Phase 8).
 - Revisit save-time symbols only if RUN-mode interpretation still matters once `OPTION COMPILE ON` is common.
+- Also fixed:
+  - The VM compiled a DIM'd global with the name of a SUB or FUNCTION defined later in the program; the interpreter refuses it ("A sub/fun has the same name"). After the declaration pass, `bc_check_global_names` compares every global with the SUB/FUNCTION names, and the error is reported on the DIM's line. Test `t357`. The `sieveasm` benchmark had this clash (`count%` and `FUNCTION count`) and stopped under both engines; its variable is now `nprimes%`.
 
 ## Order
 

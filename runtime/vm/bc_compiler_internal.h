@@ -64,6 +64,7 @@ static inline void bc_set_limit_error(BCCompiler * cs, const char * fmt, ...) {
 
 /* Names: without their type suffix, and the default type (bc_compiler_core.c) */
 int bc_name_base(const char * name, int name_len, uint8_t * suffix);
+int bc_check_global_names(BCCompiler * cs);
 uint8_t bc_default_type(const BCCompiler * cs);
 void bc_slot_scalar_use(BCCompiler * cs, uint16_t slot);
 void bc_slot_make_array(BCCompiler * cs, uint16_t slot);

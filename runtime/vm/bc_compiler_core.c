@@ -544,6 +544,19 @@ static int bc_name_is_subfun(BCCompiler * cs, const char * name, int name_len) {
     return 1;
 }
 
+/* The main program's DIMs declare their globals before the SUBs and
+ * FUNCTIONs are known: the first of them with a SUB's or FUNCTION's name is
+ * the error the interpreter gives when that DIM runs. Returns its slot, or
+ * -1. */
+int bc_check_global_names(BCCompiler * cs) {
+    for (uint16_t i = 0; i < cs->slot_count; i++) {
+        const char * n = cs->slots[i].name;
+        if (n[0] == '#') continue; // (the compiler's own)
+        if (bc_name_is_subfun(cs, n, (int)strlen(n))) return i;
+    }
+    return -1;
+}
+
 uint16_t bc_add_slot(BCCompiler * cs, const char * name, int name_len, uint8_t type, int is_array) {
     if (bc_name_is_subfun(cs, name, name_len)) return 0xFFFF;
     if (cs->slot_count >= BC_MAX_SLOTS) {

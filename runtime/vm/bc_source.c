@@ -11355,6 +11355,28 @@ static int source_program_uses_struct_extract_insert(const char * source) {
     return source_program_uses_struct_subcmd(source, wanted);
 }
 
+/* The line of the main program's first DIM naming name (as a whole word,
+ * suffix or not), or 0. */
+static int source_dim_line(const char * source, const char * name) {
+    uint8_t suffix;
+    const int nl = bc_name_base(name, (int)strlen(name), &suffix);
+    int physical_line = 1, line_no = 1;
+    unsigned char continuation = 0;
+    const char * src = source;
+    char line[STRINGSIZE + 1];
+    while (source_read_logical_line(&src, line, sizeof(line), &physical_line, &line_no, &continuation, NULL)) {
+        const char * q = line;
+        source_skip_space(&q);
+        if (!source_keyword(&q, "DIM")) continue;
+        for (const char * w = q; *w; w++) {
+            if ((w == line || !isnamechar((unsigned char)w[-1])) && strncasecmp(w, name, (size_t)nl) == 0 &&
+                !isnamechar((unsigned char)w[nl]))
+                return line_no;
+        }
+    }
+    return 0;
+}
+
 static int bc_compile_source_body(BCCompiler * cs, const char * source, const char * source_name) {
     BCSourceFrontend fe;
     memset(&fe, 0, sizeof(fe));
@@ -11368,6 +11390,10 @@ static int bc_compile_source_body(BCCompiler * cs, const char * source, const ch
     source_prescan_types(cs, source);
     source_declare_pass(cs, source);
     source_predeclare_subfuns(cs, source);
+    if (!cs->has_error) {
+        int clash = bc_check_global_names(cs);
+        if (clash >= 0) cs->error_line = (uint16_t)source_dim_line(source, cs->slots[clash].name);
+    }
     cs->stmt_markers = (uint8_t)source_program_needs_line_markers(source);
     fe.uses_struct_extract_insert = source_program_uses_struct_extract_insert(source);
     if (cs->has_error) {
