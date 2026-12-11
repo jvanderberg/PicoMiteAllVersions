@@ -8,6 +8,32 @@ lfs_t lfs;
 lfs_dir_t lfs_dir;
 struct lfs_info lfs_info;
 #ifdef rp2350
+/* Flash (M0) timing: COOLDOWN=1, MIN_DESELECT=6, RXDELAY=2, CLKDIV=4; it
+ * reads the flash at the boot clock and at every speed above it, so it
+ * holds while the clock changes. */
+#define FLASH_TIMING_SLOW 0x40006204u
+/* The flash's SCK at most 116 MHz, the bus's limit with the PSRAM on it. */
+#define QMI_MAX_KHZ 116000u
+
+/* Flash (M0) timing at sys_khz. At 288 MHz and below, CLKDIV=2 and
+ * RXDELAY=2. Above it, CLKDIV gives an SCK of at most QMI_MAX_KHZ and
+ * RXDELAY (in half system clocks) is at least 5.7 ns, at most one SCK
+ * period less half a system clock: 0x40006403 at 336 MHz. */
+static uint32_t flash_timing(unsigned sys_khz) {
+    if (sys_khz <= 288000) return 0x40006202u;
+    uint32_t clkdiv = (sys_khz + QMI_MAX_KHZ - 1) / QMI_MAX_KHZ;
+    uint32_t rxdelay = (sys_khz / 1000 * 114 + 9999) / 10000;
+    if (rxdelay > 2 * clkdiv - 1) rxdelay = 2 * clkdiv - 1;
+    return 1u << QMI_M0_TIMING_COOLDOWN_LSB | 6u << QMI_M0_TIMING_MIN_DESELECT_LSB |
+           rxdelay << QMI_M0_TIMING_RXDELAY_LSB | clkdiv << QMI_M0_TIMING_CLKDIV_LSB;
+}
+
+/* Changes the timing of the flash it would otherwise run from, so it runs
+ * from RAM. */
+static void __no_inline_not_in_flash_func(flash_timing_set)(uint32_t timing) {
+    qmi_hw->m[0].timing = timing;
+}
+
 extern unsigned int psmap[];
 extern const unsigned int psmap_size_bytes;
 
@@ -134,8 +160,14 @@ int MIPS16 main() {
         watchdog_enable(1, 1);
         while (1);
     } else {
+        /* Armed until the display is running: a CPU speed (or the display
+         * mode it selects) the board can't run resets to the default. */
         _excep_code = RESET_CLOCKSPEED;
-        watchdog_enable(1000, 1);
+#ifdef rp2350
+        watchdog_enable(15000, 1);
+#else
+        watchdog_enable(8000, 1); /* the RP2040 watchdog's longest */
+#endif
     }
 #ifdef rp2350
     if (!rp2350a) {
@@ -145,20 +177,16 @@ int MIPS16 main() {
         }
     }
 #endif
-    vreg_disable_voltage_limit();
-    if (Option.CPU_Speed <= 200000)
+    /* The clock the board runs at: a display mode's speed option can name
+     * a different (nearby) value from the clock it needs. */
+    const unsigned sys_khz = port_video_sys_clock_khz(Option.CPU_Speed);
+    /* The core at 1.30 V at most, whatever the speed: the regulator's limit
+     * stays locked, so the chip refuses anything higher too. A speed that
+     * can't run at 1.30 V resets to the default (the watchdog above). */
+    if (sys_khz <= 200000)
         vreg_set_voltage(VREG_VOLTAGE_1_15);
-    else if (Option.CPU_Speed > 200000 && Option.CPU_Speed <= 320000)
+    else
         vreg_set_voltage(VREG_VOLTAGE_1_30); // Std default @ boot is 1_10
-#ifdef rp2350
-    else if (Option.CPU_Speed > 320000 && Option.CPU_Speed <= 360000)
-        vreg_set_voltage(VREG_VOLTAGE_1_40); // Std default @ boot is 1_10
-    else
-        vreg_set_voltage(VREG_VOLTAGE_1_60); // Std default @ boot is 1_10
-#else
-    else
-        vreg_set_voltage(VREG_VOLTAGE_1_30);
-#endif
     sleep_ms(10);
 #ifdef rp2350
     pads_qspi_hw->io[0] = 0x67;
@@ -167,12 +195,12 @@ int MIPS16 main() {
     pads_qspi_hw->io[3] = 0x6B;
     pads_qspi_hw->io[4] = 0x6B;
     pads_qspi_hw->io[5] = 0x6B;
-    if (Option.CPU_Speed <= 288000) qmi_hw->m[0].timing = 0x40006202;
+    flash_timing_set(sys_khz <= 288000 ? 0x40006202 : FLASH_TIMING_SLOW);
     sleep_ms(2);
 #endif
-    set_sys_clock_khz(port_video_sys_clock_khz(Option.CPU_Speed), false);
+    set_sys_clock_khz(sys_khz, false);
 #ifdef rp2350
-    if (Option.CPU_Speed <= 288000) qmi_hw->m[0].timing = 0x40006202;
+    flash_timing_set(flash_timing(sys_khz));
     sleep_ms(2);
 #endif
     PWM_FREQ = 44100;
@@ -187,7 +215,7 @@ int MIPS16 main() {
         clk_adc,
         0,                                                // No glitchless mux
         CLOCKS_CLK_PERI_CTRL_AUXSRC_VALUE_CLKSRC_PLL_SYS, // System PLL on AUX mux
-        Option.CPU_Speed * 1000,                          // Input frequency
+        sys_khz * 1000,                                   // Input frequency
         ADC_CLK_SPEED                                     // Output (must be same as no divider)
     );
     hal_adc_set_default_clock(500000);
@@ -214,12 +242,10 @@ int MIPS16 main() {
     }
 #endif
     uSec(100);
-    hw_clear_bits(&watchdog_hw->ctrl, WATCHDOG_CTRL_ENABLE_BITS);
-    _excep_code = excep;
     port_video_post_clock_init();
     systick_hw->csr = 0x5;
     systick_hw->rvr = 0x00FFFFFF;
-    ticks_per_second = Option.CPU_Speed * 1000;
+    ticks_per_second = sys_khz * 1000;
     // The serial clock won't vary from this point onward, so we can configure
     // the UART etc.
     LoadOptions();
@@ -285,6 +311,8 @@ int MIPS16 main() {
     /* core1 launch + post-launch display prep dispatched per port via
      * hal_main_init.h. */
     port_main_launch_core1();
+    hw_clear_bits(&watchdog_hw->ctrl, WATCHDOG_CTRL_ENABLE_BITS);
+    _excep_code = excep;
     strcpy((char *)banner, MES_SIGNON);
 #ifdef rp2350
     /* Stamp the package suffix (A/B) over the trailing space of

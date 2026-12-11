@@ -102,8 +102,10 @@ target_sources(PicoMite PRIVATE
 
 )
 
-# USB-A in host mode for a USB keyboard.
-usb_role(KEYBOARD)
+# USB-A in host mode for a USB keyboard. DVIWIFI_USB_ROLE=CDC builds the
+# same firmware with a USB serial console instead (bring-up and testing).
+set(DVIWIFI_USB_ROLE KEYBOARD CACHE STRING "USB role of the DVIWIFIRP2350 build: KEYBOARD or CDC")
+usb_role(${DVIWIFI_USB_ROLE})
 
 set_source_files_properties(${CMAKE_SOURCE_DIR}/third_party/cjson/cJSON.c PROPERTIES COMPILE_FLAGS -Os)
 

@@ -32,7 +32,9 @@
  * not yet root-caused. Use lower-numbered I²S pins or skip I²S on
  * this port until the conflict is understood. */
 #define HAL_PORT_AUDIO_I2S_PIO_NUM 2
-#define HAL_PORT_DEFAULT_CPU_SPEED_KHZ 378000
+/* The speed an unrunnable CPU speed falls back to: 252 MHz, the 640x480
+ * default (port_set_default_options), which every board runs. */
+#define HAL_PORT_DEFAULT_CPU_SPEED_KHZ 252000
 
 #define HAL_PORT_HAS_I2C_KEYPAD 0
 #define HAL_PORT_BACKLIGHT_VIA_KEYPAD_I2C 0

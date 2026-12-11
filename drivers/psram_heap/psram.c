@@ -62,22 +62,24 @@
    to reliably send "direct" mode commands during setup. */
 #define PSRAM_MAX_CSR_CLK 5000000 /* 5MHz max clock for "direct" mode */
 
+/* The PSRAM's SCK at most 116 MHz, the flash's limit on the same bus:
+   both chips have run there, at a 348 MHz clock / 3. */
+#define PSRAM_MAX_CLK 116000000
+
 struct psram_type_t {
     uint8_t mfid;
     const char * mfname;
-    uint32_t max_clk;
     uint64_t max_select_fs;
     uint32_t min_deselect_fs;
-    int min_deselect_cs;
 };
 
 /* PSRAM timings by chip manufacturer */
 
 static const struct psram_type_t psram_chip_types[] = {
-    /* ID             Name        Max Clk (Mhz)   tCEM (fs)    tCPM (fs)   tCPM (cs) */
-    {MFID_APMEMORY, "AP Memory", 109000000, 8000000000, 18000000, -1},
-    {MFID_ISSI, "ISSI", 104000000, 4000000000, 0, 1},
-    {0, "Unknown", 109000000, 8000000000, 50000000, -1}};
+    /* ID             Name         tCEM (fs)    tCPH (fs) */
+    {MFID_APMEMORY, "AP Memory", 8000000000, 18000000},
+    {MFID_ISSI, "ISSI", 4000000000, 18000000},
+    {0, "Unknown", 8000000000, 50000000}};
 
 #ifdef PSRAMCSPIN
 
@@ -284,11 +286,8 @@ static int psram_init(int pin, bool clear_memory) {
             psram_sz = 8;
         break;
     case MFID_ISSI:
-        psram_sz = 1;
-        if (density == 1)
-            psram_sz = 2;
-        else if (density == 2)
-            psram_sz = 4;
+        /* 2^density MB: 0 is 8 Mbit, 4 is 128 Mbit (16 MB) */
+        psram_sz = 1 << density;
         break;
     default:
         psram_sz = 1;
@@ -298,13 +297,14 @@ static int psram_init(int pin, bool clear_memory) {
     psram_sz <<= 20;
 
     /* Calculate clock divider to get as close as possible to the max supported clock speed */
-    uint8_t clkdiv = (sys_clk + chip->max_clk - 1) / chip->max_clk;
+    uint8_t clkdiv = (sys_clk + PSRAM_MAX_CLK - 1) / PSRAM_MAX_CLK;
 
-    /* Calculate PSRAM timings */
-    uint8_t max_select = (chip->max_select_fs >> 6) / clock_period_fs;
+    /* Calculate PSRAM timings. MAX_SELECT counts 64 system clocks, less two
+       so a cache line read already under way still ends within tCEM. */
+    uint32_t max_select = (chip->max_select_fs >> 6) / clock_period_fs;
+    max_select = max_select > 63 ? 61 : max_select < 3 ? 1
+                                                       : max_select - 2;
     uint8_t min_deselect = (chip->min_deselect_fs + clock_period_fs - 1) / clock_period_fs;
-    if (chip->min_deselect_cs >= 0)
-        min_deselect = chip->min_deselect_cs;
     uint8_t rxdelay = 1 + (sys_clk > 150000000 ? clkdiv : 1);
 
     /* Enable PSRAM */
