@@ -4265,11 +4265,11 @@ op_str_val: {
     memcpy(tmp, s + 1, s[0]);
     tmp[s[0]] = '\0';
     MMFLOAT f;
-    long long int i;
+    int64_t i;
     if (StrVal((unsigned char *)tmp, &f, &i))
         PUSH_F(f);
     else
-        PUSH_I((int64_t)i);
+        PUSH_I(i);
     DISPATCH();
 }
 

@@ -882,7 +882,7 @@ unsigned char * StrHexOctBin(unsigned char * dst, unsigned long long int i, int 
 
 // VAL() on a C string. Returns non-zero when the answer is a float (left in
 // *f) and zero when it is an integer (in *i).
-int StrVal(const unsigned char * p, MMFLOAT * f, long long int * i) {
+int StrVal(const unsigned char * p, MMFLOAT * f, int64_t * i) {
     unsigned char *t1, *t2;
     *f = 0;
     *i = 0;
