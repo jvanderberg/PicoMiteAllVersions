@@ -35,8 +35,24 @@ END SUB
 
 `'!ASM` must appear on its own line (like `'!FAST`).  All subsequent source
 lines are consumed as assembly until a line containing `'!ENDASM` is reached.
-Both directives look like comments to a stock interpreter, preserving
-backwards compatibility of source files.
+The directives themselves are comments to the interpreter; the assembly lines
+between them are not BASIC.
+
+## Running a program with `'!ASM`
+
+Only compiled code runs assembly:
+
+- `RUN` under `OPTION COMPILE ON` (or `SHADOW`), the program in memory or
+  `RUN "file"`, AUTORUN and the editor's run key alike.
+- `FRUN "file"`, or `FRUN` alone for the program in memory.
+
+`RUN` under `OPTION COMPILE OFF` stops before the program starts:
+`'!ASM needs OPTION COMPILE ON or FRUN`. When the compiler refuses the
+program, `RUN` stops with its reason, on the line it stopped at
+(`'!ASM not compiled: Too many local variables (max 64)`), instead of
+interpreting the program as it would one without `'!ASM`. A program using a
+library is not compiled (`'!ASM not compiled: library in use`).
+`MM.INFO(COMPILE)` gives the reason in full.
 
 `'!ASM` is **not** attached to a DO/WHILE loop.  It stands alone and emits a
 single `OP_FAST_LOOP` block at the current code position.

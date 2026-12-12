@@ -731,6 +731,10 @@ void bc_run_request(int kind, const char * file, const char * args) {
     memcpy(req + flen + 1, args, alen + 1);
     g_request = req;
     g_request_kind = kind;
+    /* The bridged statement making the request ends here without error: an
+     * error in the run it starts is not this statement's. */
+    extern int bc_bridge_last_vm_line;
+    bc_bridge_last_vm_line = 0;
     longjmp(mark, 1);
 }
 
@@ -823,7 +827,51 @@ static char * bc_list_program_memory(void) {
  * reason goes to MM.INFO(COMPILE)). When the VM run ends in an error, the
  * error has been reported and control returns to the prompt as it would
  * from the interpreter. */
+/* Whether the program in memory holds an '!ASM block. Only the VM runs one:
+ * the interpreter would stop at the first assembly line. */
+static int bc_program_has_asm(void) {
+    unsigned char * p = ProgMemory;
+    while (*p == T_NEWLINE) {
+        p++;
+        if (*p == T_LINENBR) p += 3;
+        skipspace(p);
+        if (p[0] == T_LABEL) {
+            p += p[1] + 2;
+            skipspace(p);
+        }
+        if (strncasecmp((char *)p, "'!ASM", 5) == 0 && !isnamechar(p[5])) return 1;
+        skipline(p);
+    }
+    return 0;
+}
+
+/* Line n (from 1) of the program in memory, or NULL past its end. The
+ * compiler numbers the lines of the listing, one for each program line. */
+static unsigned char * bc_program_line(int n) {
+    unsigned char * p = ProgMemory;
+    while (*p == T_NEWLINE) {
+        if (--n == 0) return p;
+        p++;
+        skipline(p);
+    }
+    return NULL;
+}
+
+static int bc_run_program_on_vm(void);
+
 int bc_run_compiled_program(void) {
+    if (bc_run_program_on_vm()) return 1;
+    if (bc_program_has_asm()) {
+        if (g_compile_status == BC_COMPILE_STATUS_OFF) error("'!ASM needs OPTION COMPILE ON or FRUN");
+        /* The error shows the line the compiler stopped at, as the
+         * interpreter's own errors do. */
+        if (g_compile_line > 0) CurrentLinePtr = bc_program_line(g_compile_line);
+        error("'!ASM not compiled: $", g_compile_reason);
+    }
+    return 0;
+}
+
+static int bc_run_program_on_vm(void) {
     char why[112];
     g_compile_line = 0;
     if (Option.Compile != OPTION_COMPILE_ON && Option.Compile != OPTION_COMPILE_SHADOW) {

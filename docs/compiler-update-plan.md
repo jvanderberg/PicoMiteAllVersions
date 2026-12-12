@@ -481,6 +481,8 @@ Only after fidelity is done and measured:
 
 - [x] Re-run the device benchmark comparison against upstream Route B on an RP2350: [Device results](#device-results-2026-12-11-rp2350b-336-mhz).
   - The run found `'!ASM` labels undefined in a program run from memory: RUN under OPTION COMPILE ON and FRUN with no file name compile a listing of the tokenised program, where `.name:` has become `.name`. A `.name` alone on its line, or followed only by a comment, now defines the label. Tests `c14`, `c15`.
+  - A program with an `'!ASM` block that RUN would interpret (OPTION COMPILE OFF, a library loaded, or the compiler refusing it) failed at its first assembly line with "Invalid character: .". RUN now stops before the program starts, with `'!ASM needs OPTION COMPILE ON or FRUN` or `'!ASM not compiled: <reason>` on the line the compiler stopped at. Tests `c16`, `c17`.
+  - An error in a program started by RUN from a compiled program was tagged with the VM line of that RUN (``Error (FRUN line 4 in `Run`)``). A run request now clears the bridged statement's line. Test `c17`.
 - [ ] The same on an RP2040.
 - [x] Raise the RP2040 compile-table limits if `OPTION COMPILE` programs hit them, within the heap gained in 4.7.
   - Measured by compiling every test and every program under `demos/` with the RP2040 tables (a host build with `ports/bc_tables_rp2040.h` forced in) and comparing `MM.INFO(COMPILE)` with the normal host build. Only the SUB/FUNCTION table was hit: `t339` (65 SUBs) stopped at the 33rd, and `solar_eclipse` has 33.
