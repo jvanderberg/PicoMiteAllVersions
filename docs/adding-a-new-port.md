@@ -593,22 +593,17 @@ the `-Drp2350` flag, USB stdio config — stays the same.
 
 ### Step 8 — add `mymite` to `buildall.sh`
 
-`buildall.sh` still drives `cmake -DCOMPILE=…` for the historical
-multi-board targets, so the TARGETS list is uppercase. Single-board
-new ports get added the same way (the COMPILE→PORT inference shim in
-`CMakeLists.txt` falls through to a `FATAL_ERROR`, so for a new port
-you instead want buildall.sh to call `-DPORT=mymite` directly).
-
-A simple way: add a small branch in buildall.sh that handles new
-single-board PORTs separately, or extend buildall.sh's invocation to
-prefer `-DPORT` when the target name doesn't match a legacy COMPILE
-value. Either way add the directory-style name to TARGETS:
+Add the lowercase port directory name to `TARGETS`. The script passes it
+as `-DPORT=mymite`. Names containing uppercase letters, including
+`rp2350HDMI`, use the `-DCOMPILE` mapping in `CMakeLists.txt`.
+The RAM check and release packaging read the same list with
+`./buildall.sh --list`.
 
 ```bash
 TARGETS=(
     PICO PICOUSB VGA VGAUSB WEB
     PICORP2350 PICOUSBRP2350 VGARP2350 VGAUSBRP2350
-    HDMI WEBRP2350
+    rp2350HDMI WEBRP2350
     VGAWIFIRP2350
 +   mymite
 )

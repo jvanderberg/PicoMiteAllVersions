@@ -32,14 +32,7 @@ BASELINE_DIR="$REPO_ROOT/tools"
 BUILD_ALL="$REPO_ROOT/build_all"
 BSS_THRESHOLD=64  # bytes of BSS growth before failing
 
-TARGETS=(
-    PICO PICOUSB VGA VGAUSB WEB
-    PICORP2350 PICOUSBRP2350 VGARP2350 VGAUSBRP2350
-    HDMI WEBRP2350
-    VGAWIFIRP2350
-    picocalc_rp2040 picocalc_wifi_rp2040
-    picocalc_rp2350 picocalc_wifi_rp2350
-)
+targets=$("$REPO_ROOT/buildall.sh" --list)
 
 mode="check"
 if [[ "${1:-}" == "--capture" ]]; then
@@ -51,8 +44,9 @@ fi
 fail=0
 heap_fail=0
 
-for t in "${TARGETS[@]}"; do
+for t in $targets; do
     elf="$BUILD_ALL/$t/PicoMite.elf"
+    if [[ "$t" == rp2350HDMI ]]; then elf="$BUILD_ALL/$t/$t.elf"; fi
     baseline="$BASELINE_DIR/ram_baseline_${t}.txt"
 
     if [[ ! -f "$elf" ]]; then

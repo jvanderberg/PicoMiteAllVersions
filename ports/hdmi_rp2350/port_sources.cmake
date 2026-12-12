@@ -1,6 +1,9 @@
 # Single HDMI image with boot-selected USB role and CYW43 support.
 # CYW43 and lwIP are polled on the main thread when the radio is enabled.
 
+set_target_properties(PicoMite PROPERTIES OUTPUT_NAME rp2350HDMI)
+pico_set_program_name(PicoMite "rp2350HDMI")
+
 target_include_directories(PicoMite PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}
     ${CMAKE_SOURCE_DIR}/ports/pico_sdk_common
@@ -132,8 +135,8 @@ target_compile_options(PicoMite PRIVATE -DPICO_HEAP_SIZE=0x2000 -DPICO_CORE0_STA
 # OPTION CPUSPEED the user has set without leaving headroom on the
 # table at low CPU speeds — at 252 MHz we now run gSPI at 42 MHz
 # instead of the previous fixed 31 MHz.
-target_compile_options(PicoMite PRIVATE -DCYW43_HOST_NAME="PicoMiteHDMI"
-                                        -DHAL_PORT_DEVICE_NAME="PicoMiteHDMI"
+target_compile_options(PicoMite PRIVATE -DCYW43_HOST_NAME="rp2350HDMI"
+                                        -DHAL_PORT_DEVICE_NAME="rp2350HDMI"
                                         -DCYW43_PIO_CLOCK_DIV_DYNAMIC=1
                                         -DCYW43_SPI_PROGRAM_NAME=spi_gap0_sample1
                                         )

@@ -3,7 +3,7 @@
 # script — green across all targets is the gate.
 #
 # Two target-name conventions:
-#   - UPPERCASE entries (PICO, HDMI, ...) are legacy COMPILE values.
+#   - Entries containing uppercase letters (PICO, rp2350HDMI, ...) are legacy COMPILE values.
 #     buildall passes them as -DCOMPILE=<NAME>; CMakeLists.txt's shim
 #     resolves them to the matching ports/<dir>.
 #   - lowercase entries (e.g. mymite, my_board_v2) are direct port
@@ -15,11 +15,17 @@ set -euo pipefail
 TARGETS=(
     PICO PICOUSB VGA VGAUSB WEB
     PICORP2350 PICOUSBRP2350 VGARP2350 VGAUSBRP2350
-    HDMI WEBRP2350
+    rp2350HDMI WEBRP2350
     VGAWIFIRP2350
     picocalc_rp2040 picocalc_wifi_rp2040
     picocalc_rp2350 picocalc_wifi_rp2350
 )
+
+# Release packaging reads this list instead of scanning stale build directories.
+if [[ "${1:-}" == --list ]]; then
+    printf '%s\n' "${TARGETS[@]}"
+    exit 0
+fi
 
 root="$(cd "$(dirname "$0")" && pwd)"
 fail=0
@@ -53,8 +59,8 @@ for t in "${TARGETS[@]}"; do
     rm -rf "$d" && mkdir -p "$d"
     printf '=== %s ===\n' "$t"
 
-    # Uppercase target → legacy -DCOMPILE; lowercase → direct -DPORT.
-    if [[ "$t" =~ ^[A-Z0-9_]+$ ]]; then
+    # Any uppercase letter → legacy -DCOMPILE; lowercase → direct -DPORT.
+    if [[ "$t" =~ [A-Z] ]]; then
         select_arg="-DCOMPILE=$t"
     else
         select_arg="-DPORT=$t"

@@ -8,7 +8,7 @@ from elftools.elf.elffile import ELFFile
 from unicorn import Uc, UcError, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_HOOK_CODE
 from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_SP
 
-path = Path(sys.argv[1] if len(sys.argv) > 1 else "build_all/HDMI/PicoMite.elf")
+path = Path(sys.argv[1] if len(sys.argv) > 1 else "build_all/rp2350HDMI/rp2350HDMI.elf")
 with path.open("rb") as file:
     elf = ELFFile(file)
     symbols = {s.name: s for s in elf.get_section_by_name(".symtab").iter_symbols()}

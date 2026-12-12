@@ -45,13 +45,13 @@ This isn't a perfect port of every upstream feature. Some of the newer commands 
 | `PICOUSBRP2350` | optional SPI LCD | USB host keyboard | no | |
 | `VGARP2350` | VGA via PIO | USB CDC console | no | |
 | `VGAUSBRP2350` | VGA via PIO | USB host keyboard | no | |
-| `HDMI` | HDMI via HSTX | USB CDC or USB host, optional PS/2 with CDC | optional | [Boot options and upgrade notes](ports/hdmi_rp2350/README.md) |
+| `rp2350HDMI` | HDMI via HSTX | USB CDC or USB host, optional PS/2 with CDC | optional | [Boot options and upgrade notes](ports/hdmi_rp2350/README.md) |
 | `WEBRP2350` | optional SPI LCD | USB CDC console | yes | Pico 2 W |
 | `VGAWIFIRP2350` | VGA via PIO | USB CDC console | yes | Pico 2 W |
 | `picocalc_rp2350` | PicoCalc SPI LCD | PicoCalc I2C keyboard | no | ClockworkPi PicoCalc |
 | `picocalc_wifi_rp2350` | PicoCalc SPI LCD | PicoCalc I2C keyboard | yes | ClockworkPi PicoCalc with Pico 2 W |
 
-After `./buildall.sh`, the `.uf2` for each target lands in `build_all/<TARGET>/PicoMite.uf2`. The `.elf` is alongside it (used by SWD flashing).
+After `./buildall.sh`, the HDMI image is `build_all/rp2350HDMI/rp2350HDMI.uf2`. Other targets use `build_all/<TARGET>/PicoMite.uf2`. The `.elf` is alongside it (used by SWD flashing).
 
 **Upgrading HDMI or HDMIUSB firmware?** Back up programs, flash slots and drive A: first. The unified HDMI image uses the DVI WiFi flash layout. See the [migration notes](ports/hdmi_rp2350/README.md).
 

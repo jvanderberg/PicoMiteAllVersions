@@ -1,6 +1,12 @@
 # RP2350 HDMI firmware
 
-Build with `-DPORT=hdmi_rp2350` or select `HDMI` in the build matrix.
+Build `rp2350HDMI.uf2` with the same target name used by the release workflow.
+
+```sh
+cmake -S . -B build_all/rp2350HDMI -DCOMPILE=rp2350HDMI
+cmake --build build_all/rp2350HDMI -j8
+```
+
 One UF2 includes USB host and device support, PS/2, CYW43 WiFi, SD,
 audio and PSRAM. Fresh settings give you 640×480 video at 252 MHz and
 a USB serial console. WiFi, PS/2, SD, audio and PSRAM start off.
@@ -70,7 +76,7 @@ They have no comparable permanent buffer to reclaim. Playback buffers
 are allocated on demand.
 
 With Python packages `unicorn` and `pyelftools` installed, run
-`python3 tools/test_hdmi_boot.py build_all/HDMI/PicoMite.elf` from the
+`python3 tools/test_hdmi_boot.py build_all/rp2350HDMI/rp2350HDMI.elf` from the
 repository root. This exercises the ARM option parser and allocator
 with hardware calls intercepted. On a board, compare `MEMORY` after
 each switch, then check keyboard input, network access, card reads and

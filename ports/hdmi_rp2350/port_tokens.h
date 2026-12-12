@@ -1,5 +1,5 @@
 /*
- * ports/hdmi_rp2350/port_tokens.h — COMPILE=HDMI.
+ * ports/hdmi_rp2350/port_tokens.h — COMPILE=rp2350HDMI.
  */
 
 #ifndef PORT_TOKENS_H

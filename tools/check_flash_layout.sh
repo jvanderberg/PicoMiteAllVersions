@@ -31,7 +31,7 @@ TARGET_ROWS=(
     "PICOUSBRP2350:pico_rp2350:HAL_PORT_FLASH_TARGET_OFFSET_USB"
     "VGARP2350:vga_rp2350:HAL_PORT_FLASH_TARGET_OFFSET"
     "VGAUSBRP2350:vga_rp2350:HAL_PORT_FLASH_TARGET_OFFSET_USB"
-    "HDMI:hdmi_rp2350:HAL_PORT_FLASH_TARGET_OFFSET"
+    "rp2350HDMI:hdmi_rp2350:HAL_PORT_FLASH_TARGET_OFFSET"
     "WEBRP2350:web_rp2350:HAL_PORT_FLASH_TARGET_OFFSET"
     "VGAWIFIRP2350:vga_wifi_rp2350:HAL_PORT_FLASH_TARGET_OFFSET"
     "picocalc_rp2040:picocalc_rp2040:HAL_PORT_FLASH_TARGET_OFFSET"
@@ -129,6 +129,7 @@ check_one() {
     IFS=: read -r _ port macro <<< "$row"
 
     local elf="$dir/PicoMite.elf"
+    if [[ "$target" == rp2350HDMI ]]; then elf="$dir/$target.elf"; fi
     if [[ ! -f "$elf" ]]; then
         printf '%-22s SKIP (no ELF at %s)\n' "$target" "$elf"
         return 0

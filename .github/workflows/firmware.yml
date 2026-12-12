@@ -60,28 +60,21 @@ jobs:
         run: ./buildall.sh
 
       - name: Stage firmware artifacts
-        # Every target's executable is named PicoMite, so build_all/<target>/
-        # PicoMite.uf2 would collide when flattened. Rename each by its
-        # build_all/ directory name (the canonical buildall TARGET).
+        # Only stage declared targets, even when old build directories exist.
         run: |
           mkdir -p artifacts
-          for d in build_all/*/; do
-            t=$(basename "$d")
-            uf2=$(find "$d" -maxdepth 2 -name '*.uf2' | head -1)
-            if [ -n "$uf2" ]; then
-              cp -v "$uf2" "artifacts/PicoMite-${t}.uf2"
+          targets=$(./buildall.sh --list)
+          for t in $targets; do
+            if [[ "$t" == rp2350HDMI ]]; then
+              cp -v "build_all/$t/$t.uf2" "artifacts/$t.uf2"
             else
-              echo "no .uf2 for target $t" >&2
+              cp -v "build_all/$t/PicoMite.uf2" "artifacts/PicoMite-$t.uf2"
             fi
           done
-          ls -la artifacts
-          expected=$(find build_all -maxdepth 1 -mindepth 1 -type d | wc -l)
+          expected=$(wc -w <<< "$targets")
           count=$(find artifacts -name '*.uf2' | wc -l)
           echo "Staged $count of $expected firmware images"
-          if [ "$count" -ne "$expected" ]; then
-            echo "Expected $expected .uf2 images, got $count" >&2
-            exit 1
-          fi
+          test "$count" -eq "$expected"
 
       - uses: actions/upload-artifact@v4
         with:
