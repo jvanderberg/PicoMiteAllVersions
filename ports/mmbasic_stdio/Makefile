@@ -29,6 +29,9 @@ THIRD_PARTY_CFLAGS := -I$(REPO_ROOT)/third_party/aes \
 # Compiler-table sizes come from ports/host_native/port_config.h via
 # the include path.  No build-flag dispatch.
 
+# pthread_getattr_np needs _GNU_SOURCE before the forced host_platform.h.
+%/host_stack.o: CFLAGS += -D_GNU_SOURCE
+
 CFLAGS = -std=gnu11 -g -Os -flto -Wall -Wno-unused-variable -Wno-unused-function \
          -Wno-unused-but-set-variable -Wno-misleading-indentation \
          -Wno-missing-braces -funsigned-char \
