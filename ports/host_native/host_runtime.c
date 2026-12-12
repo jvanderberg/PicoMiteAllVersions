@@ -343,7 +343,6 @@ bool screen320 = 0;
 
 /* Function pointers for draw */
 
-
 /* Host has no USB host stack — USB hooks return 0 (no devices). The
  * full HID[4] array (≈336 B BSS) lives only in USBKeyboard.c on USB
  * device builds. */

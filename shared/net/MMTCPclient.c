@@ -39,7 +39,7 @@ static int64_t * pico_tcp_stream_write;
 
 bool tcp_stream_uses_variable(VariableRange range) {
     return pico_tcp_stream_active && (variable_contains(range, pico_tcp_stream_buf) ||
-           variable_contains(range, pico_tcp_stream_read) || variable_contains(range, pico_tcp_stream_write));
+                                      variable_contains(range, pico_tcp_stream_read) || variable_contains(range, pico_tcp_stream_write));
 }
 
 void close_tcpclient(void) {

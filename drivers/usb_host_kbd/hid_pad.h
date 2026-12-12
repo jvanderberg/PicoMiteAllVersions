@@ -21,5 +21,5 @@ typedef struct {
     uint16_t buttons;
 } PadState;
 
-bool hid_pad_parse(HidPad *pad, const uint8_t *desc, unsigned len, uint16_t vid, uint16_t pid);
-bool hid_pad_read(const HidPad *pad, const uint8_t *data, unsigned len, PadState *out);
+bool hid_pad_parse(HidPad * pad, const uint8_t * desc, unsigned len, uint16_t vid, uint16_t pid);
+bool hid_pad_read(const HidPad * pad, const uint8_t * data, unsigned len, PadState * out);

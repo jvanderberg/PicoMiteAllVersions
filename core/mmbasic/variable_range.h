@@ -10,7 +10,7 @@ typedef struct {
     size_t bytes;
 } VariableRange;
 
-static inline bool variable_contains(VariableRange range, const volatile void *ptr) {
+static inline bool variable_contains(VariableRange range, const volatile void * ptr) {
     return (uintptr_t)ptr - range.start < range.bytes;
 }
 

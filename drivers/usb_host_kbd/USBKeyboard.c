@@ -1402,7 +1402,7 @@ void process_generic_gamepad(uint8_t const * report, uint16_t len, uint8_t n) {
     if (Gamepads[i].pid == 0) {
 #ifdef HDMI_RUNTIME_OPTIONS
         PadState state;
-        if (!hid_pad_read(&hid_pads[n-1], report, len, &state)) return;
+        if (!hid_pad_read(&hid_pads[n - 1], report, len, &state)) return;
         nunstruct[n].type = SNES;
         nunstruct[n].ax = state.lx;
         nunstruct[n].ay = state.ly;
@@ -1778,8 +1778,8 @@ void tuh_hid_umount_cb(uint8_t dev_addr, uint8_t instance) {
     memset(&hid_pads[i], 0, sizeof hid_pads[i]);
 #endif
     if (HID[i].Device_type == SNES) {
-        volatile struct s_nunstruct *pad = &nunstruct[i+1];
-        if (pad->x0 & pad->x1) nunfoundc[i+1] = 1;
+        volatile struct s_nunstruct * pad = &nunstruct[i + 1];
+        if (pad->x0 & pad->x1) nunfoundc[i + 1] = 1;
         pad->x0 = pad->type = 0;
         pad->ax = pad->ay = pad->Z = pad->C = 128;
         pad->L = pad->R = 0;

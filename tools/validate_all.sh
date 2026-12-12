@@ -8,7 +8,7 @@
 #   4. mmbasic_ansi build (no test suite exists for ansi)
 #   5. host_wasm build, IF emcc is on PATH; otherwise skipped with a
 #      clear "skipped — run on CI" note.
-#   6. buildall.sh (18 device variants).
+#   6. buildall.sh (all declared firmware targets).
 #
 # Failures are recorded and reported at the end. Dependent tests are
 # skipped when their prerequisite build fails; independent stages
@@ -120,8 +120,8 @@ else
     SECTIONS+=("SKIP: host_wasm build (emcc not installed)")
 fi
 
-# ---- 6. Device buildall (14 variants) ----------------------------------
-run_section "buildall.sh (18 device variants)" \
+# ---- 6. Device buildall ----------------------------------
+run_section "buildall.sh (all declared firmware targets)" \
     bash -c "SKIP_HAL_PURITY=1 '$ROOT/buildall.sh'"
 
 # ---- summary -----------------------------------------------------------

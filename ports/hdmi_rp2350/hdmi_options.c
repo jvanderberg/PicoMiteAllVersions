@@ -12,8 +12,12 @@ void cmd_update(void) {
 /* Latch ownership once. OPTION changes, resets and repeated LoadOptions()
  * must never activate a driver whose storage is live BASIC memory. */
 static bool wifi_enabled, usb_console, cdc_ready;
-bool port_radio_enabled(void) { return wifi_enabled; }
-bool hdmi_usb_console(void) { return usb_console; }
+bool port_radio_enabled(void) {
+    return wifi_enabled;
+}
+bool hdmi_usb_console(void) {
+    return usb_console;
+}
 
 extern unsigned char __hdmi_wifi_start[], __hdmi_hid_start[], __hdmi_hid_end[];
 
@@ -45,12 +49,15 @@ void port_configure_boot_memory(void) {
 /* The HDMI port owns these bytes of Option.extensions. OFF moves the
  * active pin assignments here. ResetOptions clears both sets. Use the
  * same saved-option layout regardless of which drivers are running. */
-enum { SD_SAVED = 0, AUDIO_SAVED = 8 };
+enum { SD_SAVED = 0,
+       AUDIO_SAVED = 8 };
 static bool audio_configured(void) {
     return Option.AUDIO_L || Option.AUDIO_CLK_PIN || Option.audio_i2s_bclk;
 }
 
-uint32_t port_program_capacity(void) { return MAX_PROG_SIZE; }
+uint32_t port_program_capacity(void) {
+    return MAX_PROG_SIZE;
+}
 
 void port_memory_report_extra(void) {
     MMPrintString("\r\nOn-chip BASIC heap: ");
@@ -124,8 +131,7 @@ static void toggle_audio(bool on) {
         &Option.AUDIO_L, &Option.AUDIO_R, &Option.AUDIO_CLK_PIN, &Option.AUDIO_CS_PIN,
         &Option.AUDIO_MOSI_PIN, &Option.AUDIO_MISO_PIN, &Option.AUDIO_DCS_PIN,
         &Option.AUDIO_DREQ_PIN, &Option.AUDIO_RESET_PIN, &Option.audio_i2s_data,
-        &Option.audio_i2s_bclk
-    };
+        &Option.audio_i2s_bclk};
     const int count = sizeof(pins) / sizeof(pins[0]);
     if (on == audio_configured()) return;
     if (!on) {
@@ -181,8 +187,10 @@ int port_boot_option(unsigned char * line) {
                 Option.extensions[sd ? SD_SAVED : AUDIO_SAVED] = 0;
             return 0; /* existing pin setters and DISABLE */
         }
-        if (sd) toggle_sd(on);
-        else toggle_audio(on);
+        if (sd)
+            toggle_sd(on);
+        else
+            toggle_audio(on);
     }
     SaveOptions();
     _excep_code = RESET_COMMAND;

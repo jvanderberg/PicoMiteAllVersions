@@ -29,7 +29,7 @@ char * streambuffer = NULL;
 
 bool audio_stream_uses_variable(VariableRange range) {
     return CurrentlyPlaying == P_STREAM && (variable_contains(range, streambuffer) ||
-           variable_contains(range, streamreadpointer) || variable_contains(range, streamwritepointer));
+                                            variable_contains(range, streamreadpointer) || variable_contains(range, streamwritepointer));
 }
 
 static const char toneheader[44] = {

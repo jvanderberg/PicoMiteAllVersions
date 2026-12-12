@@ -22,7 +22,7 @@ int bc_run_compiled_program(void);
 #define BC_REQUEST_CHAIN 3
 #define BC_REQUEST_FRUN 4 /* file "": the program in memory */
 int bc_vm_running(void);
-int bc_variable_in_use(const void *data, size_t bytes);
+int bc_variable_in_use(const void * data, size_t bytes);
 void bc_run_request(int kind, const char * file, const char * args);
 /* The request, as RUN's "file",args in buf (MAXSTRLEN + 1 bytes) with the
  * arguments at buf + *args_at; 0 when there is none. */

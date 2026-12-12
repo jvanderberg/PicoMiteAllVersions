@@ -34,7 +34,6 @@ static void __no_inline_not_in_flash_func(flash_timing_set)(uint32_t timing) {
     qmi_hw->m[0].timing = timing;
 }
 
-
 static void psram_boot_init(void) {
     if (!Option.PSRAM_CS_PIN) return;
 

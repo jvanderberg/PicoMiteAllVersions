@@ -168,7 +168,9 @@ int port_setter_pico_pins(unsigned char * cmdline) {
 #include "hal/hal_main_init.h"
 extern int startupcomplete;
 
-__attribute__((weak)) bool port_radio_enabled(void) { return true; }
+__attribute__((weak)) bool port_radio_enabled(void) {
+    return true;
+}
 
 void port_repl_wifi_arch_init_and_connect(void) {
     if (!port_radio_enabled()) return;

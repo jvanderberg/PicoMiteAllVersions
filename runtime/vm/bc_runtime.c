@@ -274,18 +274,18 @@ static int g_vm_depth; /* VM runs in progress */
 static BCVMState * g_program_vm;
 static BCVMState * active_vm; // includes VM runs without a tokenised program
 
-int bc_variable_in_use(const void *data, size_t bytes) {
-    BCVMState *vm = active_vm ? active_vm : g_stopped.vm;
+int bc_variable_in_use(const void * data, size_t bytes) {
+    BCVMState * vm = active_vm ? active_vm : g_stopped.vm;
     if (!vm) return 0;
     uintptr_t start = (uintptr_t)data;
     for (int i = 0; i < vm->locals_top; i++) {
-        BCValue *ref = vm->local_ref_val[i];
+        BCValue * ref = vm->local_ref_val[i];
         if (ref && ((uintptr_t)ref - start < bytes ||
                     (vm->local_types[i] == T_STR && (uintptr_t)ref->s - start < bytes))) return 1;
         if (vm->local_array_is_alias[i] && (uintptr_t)vm->local_arrays[i].data - start < bytes) return 1;
     }
     for (int i = 0; i < vm->fsp; i++) {
-        BCForEntry *loop = &vm->for_stack[i];
+        BCForEntry * loop = &vm->for_stack[i];
         if (!loop->is_local && (uintptr_t)vm->gref[loop->var_slot] - start < bytes) return 1;
     }
     return 0;
@@ -638,7 +638,7 @@ static int bc_run_execute(BCRun * r) {
     BCVMState * saved_program_vm = g_program_vm;
     g_program_vm = (from_program || (r->prog_memory && ProgMemory != saved_prog_memory)) ? vm : NULL;
 
-    BCVMState *saved_active = active_vm;
+    BCVMState * saved_active = active_vm;
     active_vm = vm;
     g_vm_depth++;
     if (setjmp(mark) == 0) {

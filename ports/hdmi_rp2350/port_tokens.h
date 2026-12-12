@@ -32,9 +32,9 @@
     {(unsigned char *)"Ram", T_CMD, 0, cmd_psram},
 
 /* Append to preserve saved DVI WiFi command numbers. */
-#define HAL_PORT_RP2350_PIC_MAP_CMD_TOKENS \
+#define HAL_PORT_RP2350_PIC_MAP_CMD_TOKENS         \
     {(unsigned char *)"Draw3D", T_CMD, 0, cmd_3D}, \
-    {(unsigned char *)"Update Firmware", T_CMD, 0, cmd_update},
+        {(unsigned char *)"Update Firmware", T_CMD, 0, cmd_update},
 
 #define HAL_PORT_VIDEO_FUN_TOKENS                                            \
     {(unsigned char *)"DRAW3D(", T_FUN | T_INT, 0, fun_3D},                  \

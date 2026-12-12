@@ -22,7 +22,7 @@ void port_set_default_options(void) {
     /* A fresh board is reachable from a computer without a keyboard,
      * radio or PSRAM. */
     Option.USBKeyboard = CONFIG_US;
-    HDMI_USB_HOST = 0; /* CDC */
+    HDMI_USB_HOST = 0;     /* CDC */
     HDMI_WIFI_ENABLED = 0; /* radio disabled */
     Option.numlock = 1;
     Option.ColourCode = 1;

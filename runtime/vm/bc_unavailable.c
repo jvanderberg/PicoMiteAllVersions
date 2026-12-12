@@ -27,7 +27,11 @@ int bc_run_compiled_program(void) {
     return 0;
 }
 
-int bc_variable_in_use(const void *data, size_t bytes) { (void)data; (void)bytes; return 0; }
+int bc_variable_in_use(const void * data, size_t bytes) {
+    (void)data;
+    (void)bytes;
+    return 0;
+}
 
 int bc_vm_running(void) {
     return 0;

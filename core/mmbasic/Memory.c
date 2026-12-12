@@ -74,7 +74,9 @@ __attribute__((weak)) void port_memory_report_extra(void) {}
 
 /* Simulated memory profiles use their selected heap as the program budget.
  * A port with independent flash slots can supply the actual slot size. */
-__attribute__((weak)) uint32_t port_program_capacity(void) { return heap_memory_size; }
+__attribute__((weak)) uint32_t port_program_capacity(void) {
+    return heap_memory_size;
+}
 
 /* Last failed allocation diagnostics.  Updated by TryGetMemory on OOM. */
 unsigned int bc_alloc_fail_size = 0;

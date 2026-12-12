@@ -1316,37 +1316,58 @@ void MIPS16 cmd_new(void) {
 }
 
 // Ports without the corresponding driver retain no pointers for it.
-__attribute__((weak)) bool external_uses_variable(VariableRange range) { (void)range; return false; }
-__attribute__((weak)) bool adc_uses_variable(VariableRange range) { (void)range; return false; }
-__attribute__((weak)) bool pio_uses_variable(VariableRange range) { (void)range; return false; }
-__attribute__((weak)) bool audio_array_uses_variable(VariableRange range) { (void)range; return false; }
-__attribute__((weak)) bool audio_stream_uses_variable(VariableRange range) { (void)range; return false; }
-__attribute__((weak)) bool tcp_stream_uses_variable(VariableRange range) { (void)range; return false; }
+__attribute__((weak)) bool external_uses_variable(VariableRange range) {
+    (void)range;
+    return false;
+}
+__attribute__((weak)) bool adc_uses_variable(VariableRange range) {
+    (void)range;
+    return false;
+}
+__attribute__((weak)) bool pio_uses_variable(VariableRange range) {
+    (void)range;
+    return false;
+}
+__attribute__((weak)) bool audio_array_uses_variable(VariableRange range) {
+    (void)range;
+    return false;
+}
+__attribute__((weak)) bool audio_stream_uses_variable(VariableRange range) {
+    (void)range;
+    return false;
+}
+__attribute__((weak)) bool tcp_stream_uses_variable(VariableRange range) {
+    (void)range;
+    return false;
+}
 
 // Check before freeing either the backing allocation or the record.
 // A BYREF argument or loop counter can point inside an array, not only
 // at its first element. VM-owned arrays may lie outside the BASIC heap.
 static void require_unreferenced(int slot) {
-    struct s_vartbl *v = VREC(slot);
+    struct s_vartbl * v = VREC(slot);
     uintptr_t start = (uintptr_t)&v->val;
     size_t bytes = sizeof(v->val);
     if (v->dims[0] || (v->type & (T_STR | T_STRUCT))) {
         start = (uintptr_t)v->val.s;
         if (!start) return;
-        bytes = (v->type & T_STR) ? (size_t)v->size + 1 : (v->type & T_INT) ? sizeof(int64_t) : sizeof(MMFLOAT);
-        if (v->type & T_STRUCT) bytes = MemSize(v->val.s);
-        else for (int d = 0; d < MAXDIM && v->dims[d]; d++)
-            bytes *= v->dims[d] + 1 - g_OptionBase;
+        bytes = (v->type & T_STR) ? (size_t)v->size + 1 : (v->type & T_INT) ? sizeof(int64_t)
+                                                                            : sizeof(MMFLOAT);
+        if (v->type & T_STRUCT)
+            bytes = MemSize(v->val.s);
+        else
+            for (int d = 0; d < MAXDIM && v->dims[d]; d++)
+                bytes *= v->dims[d] + 1 - g_OptionBase;
     }
     VariableRange range = {start, bytes};
     for (int i = 0; i < g_forindex; i++)
         if (variable_contains(range, g_forstack[i].var)) error("Variable in use");
     for (int i = 0; i < g_hashlistpointer; i++) {
         if (g_hashlist[i].level < 0) continue;
-        struct s_vartbl *local = VREC(g_hashlist[i].hash);
+        struct s_vartbl * local = VREC(g_hashlist[i].hash);
         if ((local->type & T_PTR) && variable_contains(range, local->val.s)) error("Variable in use");
     }
-    extern unsigned short *usertable;
+    extern unsigned short * usertable;
     for (int i = 1; i <= MAXPID; i++)
         if (PIDchannels[i].interrupt && variable_contains(range, PIDchannels[i].PIDparams))
             error("Variable in use");

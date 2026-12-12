@@ -418,7 +418,7 @@ void MIPS16 cmd_pio(void) {
         if (s_nbr == 0) channel_config_set_chain_to(&c, dma_rx_chan2); //When this channel completes, it will trigger the channel indicated by chain_to
         dma_channel_configure(dma_rx_chan,
                               &c,
-                              rx_buffer,                      // Destination pointer
+                              rx_buffer,                  // Destination pointer
                               &pio->rxf[sm],              // Source pointer
                               nbr,                        // Number of transfers
                               (s_nbr == 0 ? false : true) // Start immediately
@@ -514,7 +514,7 @@ void MIPS16 cmd_pio(void) {
         dma_channel_configure(dma_tx_chan,
                               &c,
                               &pio->txf[sm],              // Destination pointer
-                              tx_buffer,                      // Source pointer
+                              tx_buffer,                  // Source pointer
                               nbr,                        // Number of transfers
                               (s_nbr == 0 ? false : true) // Start immediately
         );

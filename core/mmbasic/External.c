@@ -1894,9 +1894,9 @@ void KeypadClose(void);
 
 bool external_uses_variable(VariableRange range) {
     return (IrInterrupt && (variable_contains(range, IrDev) || variable_contains(range, IrCmd))) ||
-        (KeypadInterrupt && (variable_contains(range, KeypadVar) || variable_contains(range, PadLookup))) ||
-        (dmarunning && (variable_contains(range, a1float) || variable_contains(range, a2float) ||
-                        variable_contains(range, a3float) || variable_contains(range, a4float)));
+           (KeypadInterrupt && (variable_contains(range, KeypadVar) || variable_contains(range, PadLookup))) ||
+           (dmarunning && (variable_contains(range, a1float) || variable_contains(range, a2float) ||
+                           variable_contains(range, a3float) || variable_contains(range, a4float)));
 }
 
 void cmd_keypad(void) {

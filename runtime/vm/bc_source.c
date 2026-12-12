@@ -9759,7 +9759,8 @@ static void source_compile_statement(BCSourceFrontend * fe, BCCompiler * cs, con
     source_skip_space(&p);
     {
         const char * q = p;
-        if (source_keyword(&q, "ERASE")) source_note_erase(cs, q);
+        if (source_keyword(&q, "ERASE"))
+            source_note_erase(cs, q);
         else if (source_keyword(&q, "CLEAR")) {
             // Preserve declarations still pending from the forward pass.
             for (uint16_t i = 0; i < cs->slot_count; i++)
