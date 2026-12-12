@@ -7179,6 +7179,16 @@ static void asm_skip_ws(const char ** pp) {
     while (**pp == ' ' || **pp == '\t') (*pp)++;
 }
 
+/* Whether the text after a label's name ends its definition: a colon, or
+ * nothing but a comment. A program run from memory is listed from its
+ * tokenised form, where `.name:` has become `.name` (the tokeniser takes
+ * the colon for a statement separator), and no mnemonic starts with '.'. */
+static int asm_label_def_end(const char * p) {
+    if (*p == ':') return 1;
+    asm_skip_ws(&p);
+    return *p == '\0' || *p == ';';
+}
+
 /* Parse an identifier (alphanumeric + underscore + dot for mnemonics, case-insensitive) */
 static int asm_parse_ident(const char ** pp, char * buf, int bufsz) {
     const char * p = *pp;
@@ -7421,12 +7431,12 @@ static void source_assemble_block(BCSourceFrontend * fe, BCCompiler * cs) {
             continue;
         }
 
-        /* Label definition: .name: */
+        /* Label definition: .name: (or .name alone on its line) */
         if (*p == '.') {
             const char * lstart = p + 1;
             const char * lend = lstart;
             while (*lend && (isalnum((unsigned char)*lend) || *lend == '_')) lend++;
-            if (*lend == ':') {
+            if (lend > lstart && asm_label_def_end(lend)) {
                 /* It's a label definition — just record it (positions filled in pass 2) */
                 /* We don't record positions here since we haven't assembled yet */
                 continue;
@@ -7452,7 +7462,7 @@ static void source_assemble_block(BCSourceFrontend * fe, BCCompiler * cs) {
             const char * lstart = p + 1;
             const char * lend = lstart;
             while (*lend && (isalnum((unsigned char)*lend) || *lend == '_')) lend++;
-            if (*lend == ':') {
+            if (lend > lstart && asm_label_def_end(lend)) {
                 char lname[32];
                 int ll = (int)(lend - lstart);
                 if (ll > 31) ll = 31;
