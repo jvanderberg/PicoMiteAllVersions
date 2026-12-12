@@ -16,6 +16,9 @@
 # build is configured with -DPICOMITE_ALLOW_OTHER_PICO_SDK=ON.
 
 set(_pin_tool "${CMAKE_CURRENT_LIST_DIR}/../tools/setup_pico_sdk.sh")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${_pin_tool}" "${CMAKE_CURRENT_LIST_DIR}/../tools/pico_sdk_commit.txt"
+    "${CMAKE_CURRENT_LIST_DIR}/../tools/pico_sdk_version.txt")
 file(STRINGS "${CMAKE_CURRENT_LIST_DIR}/../tools/pico_sdk_version.txt"
     PICOMITE_PICO_SDK_VERSION LIMIT_COUNT 1)
 

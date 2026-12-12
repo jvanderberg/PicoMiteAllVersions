@@ -26,6 +26,7 @@ set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 version="$(tr -d '[:space:]' < "$root/tools/pico_sdk_version.txt")"
+commit="$(tr -d '[:space:]' < "$root/tools/pico_sdk_commit.txt")"
 repo_url="https://github.com/raspberrypi/pico-sdk.git"
 
 default_path() {
@@ -52,19 +53,26 @@ check() {
         echo "error: Pico SDK at $dir is $found; this tree pins $version (tools/pico_sdk_version.txt)" >&2
         return 1
     fi
-    if git -C "$dir" rev-parse --git-dir >/dev/null 2>&1; then
-        status=$(git -C "$dir" status --porcelain --untracked-files=no)
-        if [[ -n "$status" ]]; then
-            echo "error: Pico SDK at $dir differs from stock $version:" >&2
-            printf '%s\n' "$status" | sed 's/^/    /' >&2
-            echo "Submodules must be at the commits the tag records and tracked files unmodified." >&2
-            return 1
-        fi
-        if git -C "$dir" submodule status --recursive | grep -q '^[-+U]'; then
-            echo "error: Pico SDK at $dir has submodules that are missing or not at the recorded commit:" >&2
-            git -C "$dir" submodule status --recursive | grep '^[-+U]' | sed 's/^/    /' >&2
-            return 1
-        fi
+    local head prefix modules
+    if ! prefix=$(git -C "$dir" rev-parse --show-prefix 2>/dev/null) || [[ -n "$prefix" ]] ||
+       ! head=$(git -C "$dir" rev-parse --verify HEAD 2>/dev/null) || [[ "$head" != "$commit" ]]; then
+        echo "error: expected a Pico SDK $version Git checkout at $commit in $dir" >&2
+        return 1
+    fi
+    if [[ ! -f "$dir/pico_sdk_init.cmake" || ! -f "$dir/src/CMakeLists.txt" ]] ||
+       [[ "$(git -C "$dir" config --bool core.sparseCheckout || true)" == true ]]; then
+        echo "error: incomplete Pico SDK checkout at $dir" >&2
+        return 1
+    fi
+    if ! status=$(git -C "$dir" status --porcelain --untracked-files=no --ignore-submodules=none) ||
+       [[ -n "$status" ]]; then
+        echo "error: Pico SDK at $dir differs from stock $version: $status" >&2
+        return 1
+    fi
+    if ! modules=$(git -C "$dir" submodule status --recursive) || [[ -z "$modules" ]] ||
+       grep -q '^[-+U]' <<< "$modules"; then
+        echo "error: Pico SDK submodules missing or at the wrong revision in $dir" >&2
+        return 1
     fi
     return 0
 }

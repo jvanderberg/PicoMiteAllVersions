@@ -117,7 +117,7 @@ See [ports/linux_rp2350/README.md](ports/linux_rp2350/README.md).
 
 ### Pico hardware
 
-Install `cmake` and `arm-none-eabi-gcc`. Device builds use one stock [Pico SDK](https://github.com/raspberrypi/pico-sdk) version, pinned in `tools/pico_sdk_version.txt`, plus the matching picotool. The first configure fetches both into `~/.cache/picomite/`, and a `PICO_SDK_PATH` environment variable is ignored. Then:
+Install `cmake` and `arm-none-eabi-gcc`. Device builds use one stock [Pico SDK](https://github.com/raspberrypi/pico-sdk) version, pinned by version in `tools/pico_sdk_version.txt` and revision in `tools/pico_sdk_commit.txt`, plus the matching picotool. The first configure fetches both into `~/.cache/picomite/`, and a `PICO_SDK_PATH` environment variable is ignored. Then:
 
 ```
 ./buildall.sh
