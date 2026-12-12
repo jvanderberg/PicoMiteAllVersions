@@ -10,6 +10,7 @@
  * before converting.
  */
 
+#include "variable_range.h"
 #include "MMBasic_Includes.h"
 #include "Hardware_Includes.h"
 
@@ -33,6 +34,10 @@ static volatile uint8_t * adc_buf_next = NULL;
 static uint8_t * adc_buf1 = NULL;
 static uint8_t * adc_buf2 = NULL;
 static hal_adc_buffer_callback adc_buffer_done = NULL;
+
+bool adc_uses_variable(VariableRange range) {
+    return variable_contains(range, adc_buf1) || variable_contains(range, adc_buf2);
+}
 
 /* Divider value programmed by hal_adc_set_default_clock; compared against
  * the live register to detect a capture-session retune. */

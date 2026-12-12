@@ -272,6 +272,24 @@ static int g_vm_depth; /* VM runs in progress */
  * FRUN of a file, whose lines are in the bridge's tokenised copy), for
  * bc_vm_error_line_ptr. */
 static BCVMState * g_program_vm;
+static BCVMState * active_vm; // includes VM runs without a tokenised program
+
+int bc_variable_in_use(const void *data, size_t bytes) {
+    BCVMState *vm = active_vm ? active_vm : g_stopped.vm;
+    if (!vm) return 0;
+    uintptr_t start = (uintptr_t)data;
+    for (int i = 0; i < vm->locals_top; i++) {
+        BCValue *ref = vm->local_ref_val[i];
+        if (ref && ((uintptr_t)ref - start < bytes ||
+                    (vm->local_types[i] == T_STR && (uintptr_t)ref->s - start < bytes))) return 1;
+        if (vm->local_array_is_alias[i] && (uintptr_t)vm->local_arrays[i].data - start < bytes) return 1;
+    }
+    for (int i = 0; i < vm->fsp; i++) {
+        BCForEntry *loop = &vm->for_stack[i];
+        if (!loop->is_local && (uintptr_t)vm->gref[loop->var_slot] - start < bytes) return 1;
+    }
+    return 0;
+}
 
 /* Steps p to the next line start (T_NEWLINE) in ProgMemory, or returns NULL
  * at the end of the program. The walk CountLines makes: line n starts at the
@@ -620,6 +638,8 @@ static int bc_run_execute(BCRun * r) {
     BCVMState * saved_program_vm = g_program_vm;
     g_program_vm = (from_program || (r->prog_memory && ProgMemory != saved_prog_memory)) ? vm : NULL;
 
+    BCVMState *saved_active = active_vm;
+    active_vm = vm;
     g_vm_depth++;
     if (setjmp(mark) == 0) {
         mark_armed = 1;
@@ -631,6 +651,7 @@ static int bc_run_execute(BCRun * r) {
         stopped = (g_request == NULL);
     }
     g_vm_depth--;
+    active_vm = saved_active;
     if (g_program_vm && !from_program) {
         /* FRUN of a file: its lines go with the bridge's copy of it. */
         for (int k = 0; k < TRACE_BUFF_SIZE; k++) TraceBuff[k] = NULL;

@@ -5,6 +5,7 @@
  * RP-only extension hooks, playlist handling, ARRAY playback, and MOD sample
  * buffer maintenance around the RP2 PWM/SPI DAC/I2S transport backend.
  */
+#include "variable_range.h"
 #include <stdio.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -38,6 +39,11 @@ extern void ErrorCheck(int fnbr);
 static int arraypos = 0;
 static int arraysize = 0;
 short *leftarray = NULL, *rightarray = NULL;
+
+bool audio_array_uses_variable(VariableRange range) {
+    return (CurrentlyPlaying == P_ARRAY || CurrentlyPlaying == P_PAUSE_ARRAY) &&
+           (variable_contains(range, leftarray) || variable_contains(range, rightarray));
+}
 
 // define the PWM output frequency for making a tone
 volatile unsigned char PWM_count = 0;

@@ -33,6 +33,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
  * @cond
  * The following section will be excluded from the documentation.
  */
+#include "variable_range.h"
 #include <stdio.h>
 
 #include "MMBasic_Includes.h"
@@ -96,6 +97,14 @@ int dma_tx_pio;
 int dma_tx_sm;
 int dma_rx_pio;
 int dma_rx_sm;
+static uint32_t *rx_buffer, *tx_buffer;
+
+bool pio_uses_variable(VariableRange range) {
+    return (variable_contains(range, rx_buffer) &&
+            (dma_channel_is_busy(dma_rx_chan) || dma_channel_is_busy(dma_rx_chan2))) ||
+           (variable_contains(range, tx_buffer) &&
+            (dma_channel_is_busy(dma_tx_chan) || dma_channel_is_busy(dma_tx_chan2)));
+}
 /* PIO0/PIO1/PIO2 — "is this PIO instance claimed by the port?"
  * Drives which PIO instance user PIO commands can grab. Per-port values
  * live in port_config.h's HAL_PORT_PIO{0,1,2}_CLAIMED so combined port
@@ -351,11 +360,10 @@ void MIPS16 cmd_pio(void) {
         dma_rx_sm = sm;
         int nbr = getint(argv[4], 0, 0xFFFFFFFF);
         uint32_t s_nbr = nbr;
-        static uint32_t * a1int = NULL;
         int64_t * aint = NULL;
         int toarraysize = parseintegerarray(argv[6], &aint, 4, 1, dims, true);
         RequireGlobal(aint); // DMA uses it after the command returns
-        a1int = (uint32_t *)aint;
+        rx_buffer = (uint32_t *)aint;
         if (argc >= 9 && *argv[8]) {
             if (nbr == 0) error("Interrupt incopmpatible with continuous running");
             DMAinterruptRX = (char *)GetIntAddress(argv[8]);
@@ -381,7 +389,7 @@ void MIPS16 cmd_pio(void) {
             if (!(size == 1 || size == 2 || size == 4 || size == 8 || size == 16 || size == 32 || size == 64 || size == 128 || size == 256 || size == 512 || size == 1024 || size == 2048 || size == 4096 || size == 8192 || size == 16384 || size == 32768)) error("Not power of 2");
             if (size != 1) {
                 int i = 0, j = size;
-                if (((uint32_t)a1int & (j - 1)) && nbr == 0) error("Data alignment error");
+                if (((uint32_t)rx_buffer & (j - 1)) && nbr == 0) error("Data alignment error");
                 while (j >>= 1) i++;
                 i += dmasize;
                 if ((1 << i) > (toarraysize * 8)) error("Array size");
@@ -395,7 +403,7 @@ void MIPS16 cmd_pio(void) {
                     dma_channel_configure(dma_rx_chan2,
                                           &c2,
                                           &dma_hw->ch[dma_rx_chan].al2_write_addr_trig,
-                                          &a1int,
+                                          &rx_buffer,
                                           1,
                                           false); //Configure control channel
                 }
@@ -410,7 +418,7 @@ void MIPS16 cmd_pio(void) {
         if (s_nbr == 0) channel_config_set_chain_to(&c, dma_rx_chan2); //When this channel completes, it will trigger the channel indicated by chain_to
         dma_channel_configure(dma_rx_chan,
                               &c,
-                              a1int,                      // Destination pointer
+                              rx_buffer,                      // Destination pointer
                               &pio->rxf[sm],              // Source pointer
                               nbr,                        // Number of transfers
                               (s_nbr == 0 ? false : true) // Start immediately
@@ -445,11 +453,10 @@ void MIPS16 cmd_pio(void) {
         dma_tx_sm = sm;
         uint32_t nbr = getint(argv[4], 0, 0xFFFFFFFF);
         uint32_t s_nbr = nbr;
-        static uint32_t * a1int = NULL;
         int64_t * aint = NULL;
         int toarraysize = parseintegerarray(argv[6], &aint, 4, 1, dims, true);
         RequireGlobal(aint); // DMA uses it after the command returns
-        a1int = (uint32_t *)aint;
+        tx_buffer = (uint32_t *)aint;
         if (argc >= 9 && *argv[8]) {
             if (nbr == 0) error("Interrupt incopmpatible with continuous running");
             DMAinterruptTX = (char *)GetIntAddress(argv[8]);
@@ -475,7 +482,7 @@ void MIPS16 cmd_pio(void) {
             if (!(size == 1 || size == 2 || size == 4 || size == 8 || size == 16 || size == 32 || size == 64 || size == 128 || size == 256 || size == 512 || size == 1024 || size == 2048 || size == 4096 || size == 8192 || size == 16384 || size == 32768)) error("Not power of 2");
             if (size != 1) {
                 int i = 0, j = size;
-                if (((uint32_t)a1int & (j - 1)) && nbr == 0) error("Data alignment error");
+                if (((uint32_t)tx_buffer & (j - 1)) && nbr == 0) error("Data alignment error");
                 while (j >>= 1) i++;
                 i += dmasize;
                 if ((1 << i) > (toarraysize * 8)) error("Array size");
@@ -490,7 +497,7 @@ void MIPS16 cmd_pio(void) {
                     dma_channel_configure(dma_tx_chan2,
                                           &c2,
                                           &dma_hw->ch[dma_tx_chan].al3_read_addr_trig,
-                                          &a1int,
+                                          &tx_buffer,
                                           1,
                                           false); //Configure control channel
                 }
@@ -507,7 +514,7 @@ void MIPS16 cmd_pio(void) {
         dma_channel_configure(dma_tx_chan,
                               &c,
                               &pio->txf[sm],              // Destination pointer
-                              a1int,                      // Source pointer
+                              tx_buffer,                      // Source pointer
                               nbr,                        // Number of transfers
                               (s_nbr == 0 ? false : true) // Start immediately
         );

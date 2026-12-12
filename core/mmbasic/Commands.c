@@ -47,6 +47,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
 #include "bc_alloc.h"
 #include "bc_run_diag.h"
 #include "bc_compile_option.h"
+#include "variable_range.h"
 #define overlap (VRes % (FontTable[gui_font >> 4][1] * (gui_font & 0b1111)) ? 0 : 1)
 #include <math.h>
 void flist(int, int, int);
@@ -71,6 +72,8 @@ struct sa_data datastore[MAXRESTORE];
 int restorepointer = 0;
 uint64_t g_flag = 0;
 // stack to keep track of nested FOR/NEXT loops
+extern struct s_hash g_hashlist[MAXLOCALVARS];
+extern int g_hashlistpointer;
 struct s_forstack g_forstack[MAXFORLOOPS + 1];
 int g_forindex;
 
@@ -1312,6 +1315,48 @@ void MIPS16 cmd_new(void) {
     longjmp(mark, 1); // jump back to the input prompt
 }
 
+// Ports without the corresponding driver retain no pointers for it.
+__attribute__((weak)) bool external_uses_variable(VariableRange range) { (void)range; return false; }
+__attribute__((weak)) bool adc_uses_variable(VariableRange range) { (void)range; return false; }
+__attribute__((weak)) bool pio_uses_variable(VariableRange range) { (void)range; return false; }
+__attribute__((weak)) bool audio_array_uses_variable(VariableRange range) { (void)range; return false; }
+__attribute__((weak)) bool audio_stream_uses_variable(VariableRange range) { (void)range; return false; }
+__attribute__((weak)) bool tcp_stream_uses_variable(VariableRange range) { (void)range; return false; }
+
+// Check before freeing either the backing allocation or the record.
+// A BYREF argument or loop counter can point inside an array, not only
+// at its first element. VM-owned arrays may lie outside the BASIC heap.
+static void require_unreferenced(int slot) {
+    struct s_vartbl *v = VREC(slot);
+    uintptr_t start = (uintptr_t)&v->val;
+    size_t bytes = sizeof(v->val);
+    if (v->dims[0] || (v->type & (T_STR | T_STRUCT))) {
+        start = (uintptr_t)v->val.s;
+        if (!start) return;
+        bytes = (v->type & T_STR) ? (size_t)v->size + 1 : (v->type & T_INT) ? sizeof(int64_t) : sizeof(MMFLOAT);
+        if (v->type & T_STRUCT) bytes = MemSize(v->val.s);
+        else for (int d = 0; d < MAXDIM && v->dims[d]; d++)
+            bytes *= v->dims[d] + 1 - g_OptionBase;
+    }
+    VariableRange range = {start, bytes};
+    for (int i = 0; i < g_forindex; i++)
+        if (variable_contains(range, g_forstack[i].var)) error("Variable in use");
+    for (int i = 0; i < g_hashlistpointer; i++) {
+        if (g_hashlist[i].level < 0) continue;
+        struct s_vartbl *local = VREC(g_hashlist[i].hash);
+        if ((local->type & T_PTR) && variable_contains(range, local->val.s)) error("Variable in use");
+    }
+    extern unsigned short *usertable;
+    for (int i = 1; i <= MAXPID; i++)
+        if (PIDchannels[i].interrupt && variable_contains(range, PIDchannels[i].PIDparams))
+            error("Variable in use");
+    if (external_uses_variable(range) ||
+        variable_contains(range, usertable) || adc_uses_variable(range) || pio_uses_variable(range) ||
+        audio_array_uses_variable(range) || audio_stream_uses_variable(range) || tcp_stream_uses_variable(range) ||
+        bc_variable_in_use((void *)start, bytes))
+        error("Variable in use");
+}
+
 void MIPS16 cmd_erase(void) {
     int i, j, k, len;
     char p[MAXVARLEN + 1], *s, *x;
@@ -1334,6 +1379,7 @@ void MIPS16 cmd_erase(void) {
             }
             if (!(len == 0 && (*x == 0 || strlen(p) == MAXVARLEN))) continue;
             // found the variable
+            require_unreferenced(j);
             if (((VREC(j)->type & (T_STR | T_STRUCT)) || VREC(j)->dims[0] != 0) && !(VREC(j)->type & T_PTR)) {
                 // Struct members live inline inside val.s (a single GetMemory allocation);
                 // freeing the backing buffer releases all T_STR members too.  See
@@ -1638,8 +1684,6 @@ void cmd_end(void) {
     longjmp(mark, 1); // jump back to the input prompt
 }
 extern unsigned int mmap[HEAP_MAP_WORDS];
-extern struct s_hash g_hashlist[MAXLOCALVARS];
-extern int g_hashlistpointer;
 extern short g_StrTmpIndex;
 extern bool g_TempMemoryIsChanged;
 extern volatile char * g_StrTmp[MAXTEMPSTRINGS];         // used to track temporary string space on the heap
@@ -4805,6 +4849,7 @@ static void * redim_erase_var(char * p, bool nofree) {
         }
         if (!(len == 0 && (*x == 0 || strlen(p) == MAXVARLEN))) continue;
 
+        require_unreferenced(j);
         if (((VREC(j)->type & T_STR) || VREC(j)->dims[0] != 0) && !(VREC(j)->type & T_PTR)) {
             addr = VAR_INLINE_STR(VREC(j)) ? NULL : VREC(j)->val.s; // (a short string goes with its record)
             if (!nofree && addr != NULL) FreeMemorySafe((void **)&VREC(j)->val.s);

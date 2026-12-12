@@ -1,3 +1,4 @@
+#include "variable_range.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -25,6 +26,11 @@ int streamsize = 0;
 volatile int * streamwritepointer = NULL;
 volatile int * streamreadpointer = NULL;
 char * streambuffer = NULL;
+
+bool audio_stream_uses_variable(VariableRange range) {
+    return CurrentlyPlaying == P_STREAM && (variable_contains(range, streambuffer) ||
+           variable_contains(range, streamreadpointer) || variable_contains(range, streamwritepointer));
+}
 
 static const char toneheader[44] = {
     0x52, 0x49, 0x46, 0x46, 0xFF, 0xFF, 0xFF, 0xFF,

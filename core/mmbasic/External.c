@@ -22,6 +22,7 @@ LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON A
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ************************************************************************************************************************/ \
+#include "variable_range.h"
 #include "MMBasic_Includes.h"
 /**
 * @file External.c
@@ -1890,6 +1891,13 @@ const MMFLOAT PadLookupDefault[16] = {1.0, 2.0, 3.0, 20.0, 4.0, 5.0, 6.0, 21.0,
 unsigned char * KeypadInterrupt = NULL;
 void KeypadClose(void);
 /*  @endcond */
+
+bool external_uses_variable(VariableRange range) {
+    return (IrInterrupt && (variable_contains(range, IrDev) || variable_contains(range, IrCmd))) ||
+        (KeypadInterrupt && (variable_contains(range, KeypadVar) || variable_contains(range, PadLookup))) ||
+        (dmarunning && (variable_contains(range, a1float) || variable_contains(range, a2float) ||
+                        variable_contains(range, a3float) || variable_contains(range, a4float)));
+}
 
 void cmd_keypad(void) {
     int i, j, code;
