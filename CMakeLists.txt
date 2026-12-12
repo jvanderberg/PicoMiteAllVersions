@@ -28,12 +28,10 @@ if(NOT DEFINED PORT)
             set(PORT vga_rp2350)
         elseif (COMPILE STREQUAL "WEBRP2350")
             set(PORT web_rp2350)
-        elseif (COMPILE STREQUAL "HDMI" OR COMPILE STREQUAL "HDMIUSB")
+        elseif (COMPILE STREQUAL "HDMI")
             set(PORT hdmi_rp2350)
         elseif (COMPILE STREQUAL "VGAWIFIRP2350")
             set(PORT vga_wifi_rp2350)
-        elseif (COMPILE STREQUAL "DVIWIFIRP2350")
-            set(PORT dvi_wifi_rp2350)
         else()
             message(FATAL_ERROR
                 "Unknown legacy COMPILE=${COMPILE}; pass -DPORT=<dir> instead.")
@@ -50,12 +48,12 @@ endif()
 # per-port port_sources.cmake (which runs after sdk init).
 set(_RP2350_PORTS pico_rp2350 picocalc_rp2350 vga_rp2350
                   web_rp2350 picocalc_wifi_rp2350 hdmi_rp2350
-                  vga_wifi_rp2350 dvi_wifi_rp2350)
+                  vga_wifi_rp2350)
 if (PORT IN_LIST _RP2350_PORTS)
     set(PICO_PLATFORM rp2350)
     if (PORT STREQUAL "web_rp2350" OR PORT STREQUAL "picocalc_wifi_rp2350" OR PORT STREQUAL "vga_wifi_rp2350")
         set(PICO_BOARD pico2_w)
-    elseif (PORT STREQUAL "dvi_wifi_rp2350")
+    elseif (PORT STREQUAL "hdmi_rp2350")
         # Custom board file lives in the repo at boards/include/boards/.
         # pico-sdk picks it up via PICO_BOARD_HEADER_DIRS (set below).
         list(APPEND PICO_BOARD_HEADER_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/boards/include/boards)

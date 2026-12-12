@@ -68,7 +68,10 @@ void port_print_lcd_spi(void) {
     }
 }
 
+__attribute__((weak)) void port_print_boot_options(void) {}
+
 void port_print_display_options(void) {
+    port_print_boot_options();
     /* VGA-family ports print RESOLUTION + DEFAULT MODE + DISPLAY +
      * HDMI PINS; non-VGA ports print CPUSPEED + LCDPANEL + TOUCH.
      * Each hook is real on its own port shape and a no-op on the
@@ -98,7 +101,7 @@ void port_print_display_options(void) {
     /* OPTION WIFI / TCP SERVER PORT / UDP SERVER PORT / TELNET / TFTP
      * lines — real impl in MMsetwifi.c on WiFi ports, stub no-op in
      * MMweb_stubs.c on non-WiFi. Called here so VGA-family WiFi ports
-     * (vga_wifi_rp2350, dvi_wifi_rp2350) print the WIFI line; non-VGA
+     * (vga_wifi_rp2350, hdmi_rp2350) print the WIFI line; non-VGA
      * WiFi ports (web, web_rp2350) used to call it inside
      * port_print_display_panel_touch but that hook is a stub on VGA. */
     port_web_print_options();

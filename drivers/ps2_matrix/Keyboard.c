@@ -1060,6 +1060,7 @@ void __not_in_flash_func(CNInterrupt)(uint64_t dd) {
     }
 }
 
+#ifndef HDMI_RUNTIME_OPTIONS
 /* USB-host hooks for MM.USB / MM.USB VID / MM.USB PID. PS/2 builds
  * have no USB devices, so the hooks always return 0. The full
  * `volatile struct s_HID HID[4]` array (≈336 B BSS) lives only in the
@@ -1073,6 +1074,7 @@ int port_usb_hid_field(int n, int field) {
     return 0;
 }
 
+#endif
 #include "hal/hal_option_setters.h"
 #include "hal/hal_print_options.h"
 
@@ -1081,7 +1083,11 @@ extern void PO(char * s1);
 extern void PO3Int(char * s1, int n1, int n2);
 extern void PRet(void);
 
+#ifdef HDMI_RUNTIME_OPTIONS
+void ps2_print_kb_layout(void) {
+#else
 void port_print_kb_layout(void) {
+#endif
     if (Option.LOCAL_KEYBOARD)
         PO3Int("KEYBOARD REPEAT", Option.RepeatStart, Option.RepeatRate);
     if (!(Option.KeyboardConfig == NO_KEYBOARD || Option.KeyboardConfig == CONFIG_I2C)) {
@@ -1113,6 +1119,7 @@ void port_print_kb_layout(void) {
     }
 }
 
+#ifndef HDMI_RUNTIME_OPTIONS
 /* PS/2 builds emit REPEAT inside port_print_kb_layout (LOCAL_KEYBOARD-
  * gated). Nothing to print at the late repeat-line site. */
 void port_print_kb_repeat(void) {}
@@ -1127,6 +1134,8 @@ int port_setter_keyboard_repeat(unsigned char * cmdline) {
     SaveOptions();
     return 1;
 }
+
+#endif
 
 int port_setter_ps2_pins(unsigned char * cmdline) {
     unsigned char * tp = checkstring(cmdline, (unsigned char *)"PS2 PINS");

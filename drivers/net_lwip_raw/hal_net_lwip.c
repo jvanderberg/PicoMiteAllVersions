@@ -159,11 +159,13 @@ static void cyw43_pio_divider_for_clk_sys(void) {
 }
 #endif
 
+static bool radio_ready;
 int hal_net_init(void) {
 #if CYW43_PIO_CLOCK_DIV_DYNAMIC
     cyw43_pio_divider_for_clk_sys();
 #endif
-    return cyw43_arch_init() == 0 ? HAL_NET_OK : HAL_NET_ERR;
+    radio_ready = cyw43_arch_init() == 0;
+    return radio_ready ? HAL_NET_OK : HAL_NET_ERR;
 }
 
 int hal_net_tls_set_ca(const void * pem, size_t len) {
@@ -173,7 +175,7 @@ int hal_net_tls_set_ca(const void * pem, size_t len) {
 }
 
 void hal_net_poll(void) {
-    cyw43_arch_poll();
+    if (radio_ready) cyw43_arch_poll();
 }
 
 static lwip_hal_udp_slot_t * udp_slot(hal_net_udp_socket_t sock) {
@@ -544,14 +546,17 @@ int hal_net_wifi_connect(uint32_t timeout_ms) {
 }
 
 int hal_net_wifi_status(void) {
+    if (!radio_ready) return 0;
     return cyw43_wifi_link_status(&cyw43_state, CYW43_ITF_STA);
 }
 
 int hal_net_tcpip_status(void) {
+    if (!radio_ready) return 0;
     return cyw43_tcpip_link_status(&cyw43_state, CYW43_ITF_STA);
 }
 
 int hal_net_link_up(void) {
+    if (!radio_ready) return 0;
     return cyw43_tcpip_link_status(&cyw43_state, CYW43_ITF_STA) ==
            CYW43_LINK_UP;
 }

@@ -1637,14 +1637,7 @@ void cmd_end(void) {
     do_end(true);
     longjmp(mark, 1); // jump back to the input prompt
 }
-extern unsigned int mmap[HEAP_MEMORY_SIZE / PAGESIZE / PAGESPERWORD];
-/* psmap is the PSRAM heap page-bitmap. Real size lives in
- * drivers/psram_heap/psram_heap_real.c (ports that expose PSRAM to
- * MMBasic) or psram_heap_stub.c (1-word stub everywhere else). Use
- * the driver's psmap_size_bytes constant instead of sizeof(psmap)
- * because the extern has an incomplete array bound here. */
-extern unsigned int psmap[];
-extern const unsigned int psmap_size_bytes;
+extern unsigned int mmap[HEAP_MAP_WORDS];
 extern struct s_hash g_hashlist[MAXLOCALVARS];
 extern int g_hashlistpointer;
 extern short g_StrTmpIndex;

@@ -3,7 +3,7 @@
 # script — green across all targets is the gate.
 #
 # Two target-name conventions:
-#   - UPPERCASE entries (PICO, HDMIUSB, ...) are legacy COMPILE values.
+#   - UPPERCASE entries (PICO, HDMI, ...) are legacy COMPILE values.
 #     buildall passes them as -DCOMPILE=<NAME>; CMakeLists.txt's shim
 #     resolves them to the matching ports/<dir>.
 #   - lowercase entries (e.g. mymite, my_board_v2) are direct port
@@ -15,8 +15,8 @@ set -euo pipefail
 TARGETS=(
     PICO PICOUSB VGA VGAUSB WEB
     PICORP2350 PICOUSBRP2350 VGARP2350 VGAUSBRP2350
-    HDMI HDMIUSB WEBRP2350
-    VGAWIFIRP2350 DVIWIFIRP2350
+    HDMI WEBRP2350
+    VGAWIFIRP2350
     picocalc_rp2040 picocalc_wifi_rp2040
     picocalc_rp2350 picocalc_wifi_rp2350
 )

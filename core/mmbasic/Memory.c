@@ -72,6 +72,10 @@ uint32_t heap_memory_size = HEAP_MEMORY_SIZE;
 
 __attribute__((weak)) void port_memory_report_extra(void) {}
 
+/* Simulated memory profiles use their selected heap as the program budget.
+ * A port with independent flash slots can supply the actual slot size. */
+__attribute__((weak)) uint32_t port_program_capacity(void) { return heap_memory_size; }
+
 /* Last failed allocation diagnostics.  Updated by TryGetMemory on OOM. */
 unsigned int bc_alloc_fail_size = 0;
 unsigned int bc_alloc_fail_pages = 0;
@@ -89,13 +93,11 @@ unsigned int bc_alloc_fail_total = 0;
  * drivers/gui_controls/gui_controls_real.c (real impl, only linked on
  * GUICONTROLS ports) or .../gui_controls_stub.c (Ctrl=NULL stub). */
 
-unsigned int mmap[HEAP_MEMORY_SIZE / PAGESIZE / PAGESPERWORD] = {0};
+unsigned int mmap[HEAP_MAP_WORDS] = {0};
 /* psmap[] + SBitsGet / SBitsSet / GetPSMemory live in
  * drivers/psram_heap/ — see psram_heap_real.c (ports that expose
  * PSRAM to MMBasic) + psram_heap_stub.c (everyone else). Externs in
  * Memory.h. */
-extern unsigned int psmap[];
-extern const unsigned int psmap_size_bytes;
 extern unsigned int SBitsGet(unsigned char * addr);
 extern void SBitsSet(unsigned char * addr, int bits);
 extern void * GetPSMemory(int size);
@@ -583,15 +585,11 @@ void MIPS16 cmd_memory(void) {
         }
         pint += (*pint + 4) / sizeof(unsigned int);
     }
-    /* Use runtime heap_memory_size instead of compile-time MAX_PROG_SIZE
-     * so WASM's memory-constraint simulator reports the dropdown-selected
-     * profile. On device the two are equal (MAX_PROG_SIZE =
-     * HEAP_MEMORY_SIZE, heap_memory_size = HEAP_MEMORY_SIZE at init), so
-     * device output is unchanged. */
-    CFunctPercent = (CFunctSize * 100) / (heap_memory_size + SAVEDVARS_FLASH_SIZE);
+    const uint32_t program_capacity = port_program_capacity();
+    CFunctPercent = (CFunctSize * 100) / (program_capacity + SAVEDVARS_FLASH_SIZE);
     CFunctSizeK = (CFunctSize + 512) / 1024;
     if (CFunctNbr && CFunctSizeK == 0) CFunctPercent = CFunctSizeK = 1; // adjust if it is zero and we have some functions
-    FontPercent = (FontSize * 100) / (heap_memory_size /*+ SAVEDVARS_FLASH_SIZE*/);
+    FontPercent = (FontSize * 100) / program_capacity;
     FontSizeK = (FontSize + 512) / 1024;
     if (FontNbr && FontSizeK == 0) FontPercent = FontSizeK = 1; // adjust if it is zero and we have some functions
 
@@ -611,7 +609,7 @@ void MIPS16 cmd_memory(void) {
         while (*p) p++;                     // look for the zero marking the start of an element
     }
     ProgramSize = ((p - ProgMemory) + 512) / 1024;
-    ProgramPercent = ((p - ProgMemory) * 100) / (heap_memory_size /*+ SAVEDVARS_FLASH_SIZE*/);
+    ProgramPercent = ((p - ProgMemory) * 100) / program_capacity;
     if (ProgramPercent > 100) ProgramPercent = 100;
     if (i && ProgramSize == 0) ProgramPercent = ProgramSize = 1; // adjust if it is zero and we have some lines
 
@@ -657,7 +655,7 @@ void MIPS16 cmd_memory(void) {
     }
 */
 
-    IntToStrPad((char *)inpbuf, ((heap_memory_size /* + SAVEDVARS_FLASH_SIZE*/) + 512) / 1024 - ProgramSize - CFunctSizeK - FontSizeK /*- SavedVarSizeK - LibrarySizeK*/, ' ', 4, 10);
+    IntToStrPad((char *)inpbuf, (program_capacity + 512) / 1024 - ProgramSize - CFunctSizeK - FontSizeK /*- SavedVarSizeK - LibrarySizeK*/, ' ', 4, 10);
     strcat((char *)inpbuf, "K (");
     IntToStrPad((char *)inpbuf + strlen((char *)inpbuf), 100 - ProgramPercent - CFunctPercent - FontPercent /*- SavedVarPercent - LibraryPercent*/, ' ', 2, 10);
     strcat((char *)inpbuf, "%) Free\r\n");
@@ -958,11 +956,8 @@ void InitHeap(bool all) {
     NameIndexForget(); // the index of names was in the heap
     VarChunksForget(); // and so were the variables' records
     memset(MMHeap, 0, heap_memory_size + 256);
-    /* psmap is a 1-word stub on non-PSRAM ports (see drivers/psram_heap/
-     * psram_heap_stub.c) so the memset is cheap everywhere. Size comes
-     * from the driver's `psmap_size_bytes` extern because `psmap` is
-     * declared with an incomplete array bound here. */
-    if (all) memset(psmap, 0, psmap_size_bytes);
+    /* A boot without PSRAM can lend the page map to the BASIC heap. */
+    if (all && PSRAMsize) memset(psmap, 0, psmap_size_bytes);
     for (i = 0; i < MAXTEMPSTRINGS; i++) g_StrTmp[i] = NULL;
     /* Rebind VGA framebuffer plane pointers back to the head of the
      * framebuffer. No-op on non-VGA targets (those planes are always

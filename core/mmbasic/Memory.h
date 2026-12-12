@@ -103,6 +103,12 @@ extern void * GetAlignedMemory(int size);
 extern void FreeMemorySafe(void ** addr);
 extern int MemSize(void * addr);
 extern unsigned char * MMHeap;
+#ifdef HAL_PORT_PSRAM_MAP_IN_HEAP
+extern unsigned int * psmap;
+#else
+extern unsigned int psmap[];
+#endif
+extern const unsigned int psmap_size_bytes;
 /* Frame / layer buffers. VGA-family uses Write+Frame+SecondFrame+
  * Display+Layer+SecondLayer; SPI-LCD ports use Write+Frame+Layer+
  * Shadow plus a DMA channel handle. Declared as a universal extern
@@ -141,6 +147,11 @@ extern struct s_ctrl * Ctrl; // list of the controls
 #define PUSED 1 // flag that indicates that the page is in use
 #define PLAST 2 // flag to show that this is the last page in a single allocation
 
+/* Ports may lend adjacent, inactive peripheral buffers to the heap. */
+#ifndef HAL_PORT_HEAP_EXTRA_BYTES
+#define HAL_PORT_HEAP_EXTRA_BYTES 0
+#endif
+#define HEAP_MAP_WORDS ((HEAP_MEMORY_SIZE + HAL_PORT_HEAP_EXTRA_BYTES) / PAGESIZE / PAGESPERWORD)
 #define PAGESPERWORD ((sizeof(unsigned int) * 8) / PAGEBITS)
 
 #define MRoundUp(a) (((a) + (PAGESIZE - 1)) & (~(PAGESIZE - 1)))           // round up to the nearest page size      [position 131:9]

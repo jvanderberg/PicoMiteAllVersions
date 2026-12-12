@@ -144,6 +144,7 @@ volatile int WIFIconnected = 0;
 int startupcomplete = 0;
 
 void WebConnect(void) {
+    if (!startupcomplete) return;
     static const mm_net_lifecycle_wifi_connect_t connect = {
         .hooks = &pico_lifecycle_hooks,
         .default_hostname = NULL,
@@ -167,7 +168,10 @@ int port_setter_pico_pins(unsigned char * cmdline) {
 #include "hal/hal_main_init.h"
 extern int startupcomplete;
 
+__attribute__((weak)) bool port_radio_enabled(void) { return true; }
+
 void port_repl_wifi_arch_init_and_connect(void) {
+    if (!port_radio_enabled()) return;
     if (hal_net_init() == HAL_NET_OK) {
         startupcomplete = 1;
         /* Not after a fault: one in joining would otherwise repeat at
@@ -258,6 +262,7 @@ static int pico_web_udp_cmd(unsigned char * arg) {
 }
 
 void cmd_web(void) {
+    if (!startupcomplete) error("WiFi not enabled");
     static const mm_net_web_dispatch_t dispatch = {
         .connect = pico_web_connect_cmd,
         .scan = pico_web_scan_cmd,

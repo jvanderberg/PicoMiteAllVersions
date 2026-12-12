@@ -166,6 +166,7 @@ void pico_telnet_poll(int mode) {
 }
 
 void __not_in_flash_func(ProcessWeb)(int mode) {
+    if (!startupcomplete) return;
     static const mm_net_lifecycle_poll_hooks_t hooks = {
         .poll_udp = pico_udp_poll,
         .poll_tftp = pico_tftp_poll,

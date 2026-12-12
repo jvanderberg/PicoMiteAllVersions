@@ -1,8 +1,4 @@
-/*
- * ports/hdmi_rp2350/port_peripherals.h — HDMI non-WiFi: no SPI-LCD
- * peripheral headers.
- */
-
+/* No SPI LCD, touch or GUI peripheral headers on HDMI. */
 #ifndef PORT_PERIPHERALS_H
 #define PORT_PERIPHERALS_H
 

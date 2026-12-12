@@ -23,8 +23,13 @@
 #include "MMBasic_Includes.h"
 #include "Hardware_Includes.h"
 
-unsigned int psmap[6 * 1024 * 1024 / PAGESIZE / PAGESPERWORD] = {0};
-const unsigned int psmap_size_bytes = sizeof(psmap);
+#define PSMAP_WORDS (6 * 1024 * 1024 / PAGESIZE / PAGESPERWORD)
+#ifdef HAL_PORT_PSRAM_MAP_IN_HEAP
+unsigned int * psmap; /* reserved at boot only when a CS pin is configured */
+#else
+unsigned int psmap[PSMAP_WORDS];
+#endif
+const unsigned int psmap_size_bytes = PSMAP_WORDS * sizeof(unsigned int);
 
 unsigned int __not_in_flash_func(SBitsGet)(unsigned char * addr) {
     unsigned int i, *p;

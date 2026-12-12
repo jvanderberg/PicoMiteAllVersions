@@ -118,34 +118,42 @@ int port_mount_sd_drive(void) {
  * arg lists and Option fields. Real impl lives here with #ifdef
  * HAL_PORT_KEYBOARD_USB_HOST inside (port impl files allow target gates).  Returns 1
  * if matched (call typically never returns — SoftReset). */
+#ifdef HDMI_RUNTIME_OPTIONS
+#include "hdmi_options.h"
+#endif
 int port_keyboard_option_setter(unsigned char * cmdline) {
+#ifdef HDMI_RUNTIME_OPTIONS
+    const bool ps2 = hdmi_usb_console();
+#else
+    const bool ps2 = !HAL_PORT_KEYBOARD_USB_HOST;
+#endif
     unsigned char * tp = checkstring(cmdline, (unsigned char *)"KEYBOARD");
     if (!tp) return 0;
     if (CurrentLinePtr) error("Invalid in a program");
-#if !HAL_PORT_KEYBOARD_USB_HOST
-    if (checkstring(tp, (unsigned char *)"DISABLE")) {
-        Option.KeyboardConfig = NO_KEYBOARD;
-        Option.capslock = 0;
-        Option.numlock = 0;
-        Option.KEYBOARD_CLOCK = 0;
-        Option.KEYBOARD_DATA = 0;
-        SaveOptions();
-        _excep_code = RESET_COMMAND;
-        SoftReset();
-        return 1;
+    if (ps2) {
+        if (checkstring(tp, (unsigned char *)"DISABLE")) {
+            Option.KeyboardConfig = NO_KEYBOARD;
+            Option.capslock = 0;
+            Option.numlock = 0;
+            Option.KEYBOARD_CLOCK = 0;
+            Option.KEYBOARD_DATA = 0;
+            SaveOptions();
+            _excep_code = RESET_COMMAND;
+            SoftReset();
+            return 1;
+        }
     }
-#endif
     getargs(&tp, 9, (unsigned char *)",");
-#if !HAL_PORT_KEYBOARD_USB_HOST
-    if (!Option.KEYBOARD_CLOCK) {
-        Option.KEYBOARD_CLOCK = KEYBOARDCLOCK;
-        Option.KEYBOARD_DATA = KEYBOARDDATA;
+    if (ps2) {
+        if (!Option.KEYBOARD_CLOCK) {
+            Option.KEYBOARD_CLOCK = KEYBOARDCLOCK;
+            Option.KEYBOARD_DATA = KEYBOARDDATA;
+        }
+        if (ExtCurrentConfig[Option.KEYBOARD_CLOCK] != EXT_NOT_CONFIG && Option.KeyboardConfig == NO_KEYBOARD)
+            error("Pin %/| is in use", Option.KEYBOARD_CLOCK, Option.KEYBOARD_CLOCK);
+        if (ExtCurrentConfig[Option.KEYBOARD_DATA] != EXT_NOT_CONFIG && Option.KeyboardConfig == NO_KEYBOARD)
+            error("Pin %/| is in use", Option.KEYBOARD_DATA, Option.KEYBOARD_DATA);
     }
-    if (ExtCurrentConfig[Option.KEYBOARD_CLOCK] != EXT_NOT_CONFIG && Option.KeyboardConfig == NO_KEYBOARD)
-        error("Pin %/| is in use", Option.KEYBOARD_CLOCK, Option.KEYBOARD_CLOCK);
-    if (ExtCurrentConfig[Option.KEYBOARD_DATA] != EXT_NOT_CONFIG && Option.KeyboardConfig == NO_KEYBOARD)
-        error("Pin %/| is in use", Option.KEYBOARD_DATA, Option.KEYBOARD_DATA);
-#endif
     int hal_kbd_layout = -1;
     if (checkstring(argv[0], (unsigned char *)"US"))
         hal_kbd_layout = HAL_KBD_LAYOUT_US;
@@ -168,24 +176,24 @@ int port_keyboard_option_setter(unsigned char * cmdline) {
     if (hal_kbd_layout < 0 || hal_keyboard_set_layout(hal_kbd_layout) != 0) error("Syntax");
     Option.capslock = 0;
     Option.numlock = 1;
-#if !HAL_PORT_KEYBOARD_USB_HOST
-    int rs = 0b00100000;
-    int rr = 0b00001100;
-    if (Option.KeyboardConfig != CONFIG_I2C) {
+    if (ps2) {
+        int rs = 0b00100000;
+        int rr = 0b00001100;
+        if (Option.KeyboardConfig != CONFIG_I2C) {
+            if (argc >= 3 && *argv[2]) Option.capslock = getint(argv[2], 0, 1);
+            if (argc >= 5 && *argv[4]) Option.numlock = getint(argv[4], 0, 1);
+            if (argc >= 7 && *argv[6]) rs = getint(argv[6], 0, 3) << 5;
+            if (argc == 9 && *argv[8]) rr = getint(argv[8], 0, 31);
+            Option.repeat = rs | rr;
+        } else {
+            if (!Option.SYSTEM_I2C_SCL) error("Option System I2C not set");
+        }
+    } else {
         if (argc >= 3 && *argv[2]) Option.capslock = getint(argv[2], 0, 1);
         if (argc >= 5 && *argv[4]) Option.numlock = getint(argv[4], 0, 1);
-        if (argc >= 7 && *argv[6]) rs = getint(argv[6], 0, 3) << 5;
-        if (argc == 9 && *argv[8]) rr = getint(argv[8], 0, 31);
-        Option.repeat = rs | rr;
-    } else {
-        if (!Option.SYSTEM_I2C_SCL) error("Option System I2C not set");
+        if (argc >= 7 && *argv[6]) Option.RepeatStart = getint(argv[6], 100, 2000);
+        if (argc >= 9 && *argv[8]) Option.RepeatRate = getint(argv[8], 25, 2000);
     }
-#else
-    if (argc >= 3 && *argv[2]) Option.capslock = getint(argv[2], 0, 1);
-    if (argc >= 5 && *argv[4]) Option.numlock = getint(argv[4], 0, 1);
-    if (argc >= 7 && *argv[6]) Option.RepeatStart = getint(argv[6], 100, 2000);
-    if (argc >= 9 && *argv[8]) Option.RepeatRate = getint(argv[8], 25, 2000);
-#endif
     SaveOptions();
     _excep_code = RESET_COMMAND;
     SoftReset();

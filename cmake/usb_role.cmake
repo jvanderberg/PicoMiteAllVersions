@@ -2,7 +2,8 @@
 # role on each port.
 #
 # RP2040/RP2350 USB controllers are mode-exclusive: the chip is host
-# OR device, not both, and the decision is compile-time.
+# OR device. Most ports choose at build time. HDMI links both stacks
+# and initialises the saved role at boot.
 #
 # usb_role(KEYBOARD | CDC) wires up everything that decision implies
 # — sources, defines, link libs, stdio routing — in one call. Pick

@@ -1,35 +1,10 @@
 #!/usr/bin/env python3
 """
-Build a littlefs image matching PicoMite's HDMI (rp2350, no-USBKEYBOARD) geometry,
-populated with demo programs, then emit a UF2 ready to flash.
-
-PicoMite littlefs config (FileIO.c / configuration.h):
-  read_size      = 1
-  prog_size      = 256
-  block_size     = 4096
-  cache_size     = 256
-  lookahead_size = 256
-
-Flash layout for HDMI (PICOMITEVGA + rp2350 + HDMI, no USBKEYBOARD), with the
-FLASH_TARGET_OFFSET fix applied (configuration.h):
-  FLASH_TARGET_OFFSET   = 1024 KiB    = 0x00100000
-  FLASH_ERASE_SIZE      =    4 KiB    = 0x00001000
-  SAVEDVARS_FLASH_SIZE  =   16 KiB    = 0x00004000
-  MAX_PROG_SIZE         =  164 KiB    = 0x00029000   (= HEAP_MEMORY_SIZE)
-  MAXFLASHSLOTS         = 3           (4 slots reserved with +1 library)
-  TOP_OF_SYSTEM_FLASH   = OFFSET + ERASE + SAVED + (MAXFLASHSLOTS+1)*PROG
-                        = 0x001A9000
-  XIP_BASE              = 0x10000000
-  Flash size            = 16 MiB      (W25Q128)
-  LFS region            = 16 MiB - TOP_OF_SYSTEM_FLASH
-                        = 15036416 B  = 3671 blocks
-
-Outputs:
-  lfs.bin   raw filesystem image (3671 * 4096 = 15036416 bytes)
-  lfs.uf2   UF2 of the same, family rp2350-arm-s, absolute address 0x101A9000
+Build a demo filesystem for the unified HDMI firmware on 16 MiB boards
+with no MOD buffer. The geometry below matches configuration.h and
+ports/hdmi_rp2350/port_config.h. The USB role does not change the layout.
 """
 
-import os
 import struct
 import sys
 from pathlib import Path
@@ -37,13 +12,10 @@ from pathlib import Path
 from littlefs import LittleFS
 
 # --- geometry (must match PicoMite firmware) ---------------------------------
-# HDMI no-USB:  FLASH_TARGET_OFFSET = 1024 KiB  -> TOP_OF_SYSTEM_FLASH = 0x1A9000
-# HDMIUSB:      FLASH_TARGET_OFFSET = 1056 KiB  -> TOP_OF_SYSTEM_FLASH = 0x1B1000
-VARIANT = os.environ.get("PICOMITE_VARIANT", "HDMI")
-FLASH_TARGET_OFFSET   = (1056 if VARIANT == "HDMIUSB" else 1024) * 1024
+FLASH_TARGET_OFFSET   = 1408 * 1024
 FLASH_ERASE_SIZE      = 4096
 SAVEDVARS_FLASH_SIZE  = 16384
-MAX_PROG_SIZE         = 164 * 1024
+MAX_PROG_SIZE         = 120 * 1024
 MAXFLASHSLOTS         = 3
 FLASH_SIZE_BYTES      = 16 * 1024 * 1024
 XIP_BASE              = 0x10000000
@@ -53,16 +25,16 @@ TOP_OF_SYSTEM_FLASH   = (FLASH_TARGET_OFFSET
                          + SAVEDVARS_FLASH_SIZE
                          + (MAXFLASHSLOTS + 1) * MAX_PROG_SIZE)
 
-LFS_FLASH_OFFSET      = TOP_OF_SYSTEM_FLASH                      # 0x1A9000
+LFS_FLASH_OFFSET      = TOP_OF_SYSTEM_FLASH
 LFS_REGION_SIZE       = FLASH_SIZE_BYTES - LFS_FLASH_OFFSET
 BLOCK_SIZE            = 4096
-BLOCK_COUNT           = LFS_REGION_SIZE // BLOCK_SIZE             # 3671
+BLOCK_COUNT           = LFS_REGION_SIZE // BLOCK_SIZE
 PROG_SIZE             = 256
 READ_SIZE             = 1
 CACHE_SIZE            = 256
 LOOKAHEAD_SIZE        = 256
 
-LFS_ABS_ADDRESS       = XIP_BASE + LFS_FLASH_OFFSET               # 0x101A9000
+LFS_ABS_ADDRESS       = XIP_BASE + LFS_FLASH_OFFSET
 
 # UF2 family ID for rp2350 ARM Secure
 UF2_FAMILY_RP2350_ARM_S = 0xe48bff59
@@ -167,7 +139,7 @@ def emit_uf2(image: bytes, abs_addr: int, out_path: Path) -> None:
 
 
 def main() -> None:
-    repo_root = Path("/Users/joshv/picocalc/PicoMiteAllVersions")
+    repo_root = Path(__file__).resolve().parents[1]
     out_dir = repo_root / "build_lfs"
     out_dir.mkdir(exist_ok=True)
 
@@ -186,9 +158,8 @@ def main() -> None:
     assert len(image) == LFS_REGION_SIZE, \
         f"image is {len(image)} B, expected {LFS_REGION_SIZE}"
 
-    suffix = f"_{VARIANT}" if VARIANT != "HDMI" else ""
-    bin_path = out_dir / f"lfs{suffix}.bin"
-    uf2_path = out_dir / f"lfs{suffix}.uf2"
+    bin_path = out_dir / "lfs.bin"
+    uf2_path = out_dir / "lfs.uf2"
     bin_path.write_bytes(image)
     emit_uf2(image, LFS_ABS_ADDRESS, uf2_path)
 

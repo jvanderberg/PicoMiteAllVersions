@@ -34,8 +34,6 @@ static void __no_inline_not_in_flash_func(flash_timing_set)(uint32_t timing) {
     qmi_hw->m[0].timing = timing;
 }
 
-extern unsigned int psmap[];
-extern const unsigned int psmap_size_bytes;
 
 static void psram_boot_init(void) {
     if (!Option.PSRAM_CS_PIN) return;
@@ -112,6 +110,9 @@ void MIPS16 updatebootcount(void) {
 /* WebConnect body relocated to MMsetwifi.c (WiFi ports) +
  * MMweb_stubs.c (non-WiFi). Hardware_Includes.h declares the symbol
  * unconditionally so call sites stay clean. */
+
+/* Called once after display sizing, before any driver can use the heap. */
+__attribute__((weak)) void port_configure_boot_memory(void) {}
 
 int MIPS16 main() {
     int i = 0;
@@ -249,6 +250,7 @@ int MIPS16 main() {
     // The serial clock won't vary from this point onward, so we can configure
     // the UART etc.
     LoadOptions();
+    port_configure_boot_memory();
     stdio_init_all();
     adc_init();
     adc_set_temp_sensor_enabled(true);

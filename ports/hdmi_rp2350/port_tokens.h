@@ -1,5 +1,5 @@
 /*
- * ports/hdmi_rp2350/port_tokens.h — COMPILE=HDMI / HDMIUSB.
+ * ports/hdmi_rp2350/port_tokens.h — COMPILE=HDMI.
  */
 
 #ifndef PORT_TOKENS_H
@@ -14,8 +14,10 @@
 
 #define HAL_PORT_BACKLIGHT_PIC_CMD_TOKEN
 
-#define HAL_PORT_WIFI_OR_3D_CMD_TOKENS \
-    {(unsigned char *)"Draw3D", T_CMD, 0, cmd_3D},
+/* WiFi: Backlight + WEB cmds. */
+#define HAL_PORT_WIFI_OR_3D_CMD_TOKENS                       \
+    {(unsigned char *)"Backlight", T_CMD, 0, cmd_backlight}, \
+        {(unsigned char *)"WEB", T_CMD, 0, cmd_web},
 
 #if HAL_PORT_KEYBOARD_USB_HOST
 #define HAL_PORT_USB_OR_FIRMWARE_CMD_TOKEN \
@@ -25,17 +27,22 @@
     {(unsigned char *)"Update Firmware", T_CMD, 0, cmd_update},
 #endif
 
+/* RM2 WiFi does not use the QSPI pins, so this board keeps PSRAM. */
 #define HAL_PORT_RAM_CMD_TOKEN \
     {(unsigned char *)"Ram", T_CMD, 0, cmd_psram},
 
-#define HAL_PORT_RP2350_PIC_MAP_CMD_TOKENS
+/* Append to preserve saved DVI WiFi command numbers. */
+#define HAL_PORT_RP2350_PIC_MAP_CMD_TOKENS \
+    {(unsigned char *)"Draw3D", T_CMD, 0, cmd_3D}, \
+    {(unsigned char *)"Update Firmware", T_CMD, 0, cmd_update},
 
 #define HAL_PORT_VIDEO_FUN_TOKENS                                            \
     {(unsigned char *)"DRAW3D(", T_FUN | T_INT, 0, fun_3D},                  \
         {(unsigned char *)"GetScanLine", T_FNA | T_INT, 0, fun_getscanline}, \
         {(unsigned char *)"Map(", T_FUN | T_INT, 0, fun_map},
 
-#define HAL_PORT_WIFI_JSON_FUN_TOKEN
+#define HAL_PORT_WIFI_JSON_FUN_TOKEN \
+    {(unsigned char *)"Json$(", T_FUN | T_STR, 0, fun_json},
 
 #define HAL_PORT_RP2350_PIC_MAP_FUN_TOKEN
 

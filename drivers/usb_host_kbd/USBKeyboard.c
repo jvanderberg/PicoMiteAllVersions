@@ -46,6 +46,11 @@ extern volatile int ConsoleRxBufHead;
 extern volatile int ConsoleRxBufTail;
 volatile int keytimer = 0;
 bool USBenabled = false;
+#ifdef HDMI_RUNTIME_OPTIONS
+#include "hdmi_options.h"
+extern void ps2_cmd_mouse(void);
+extern void ps2_print_kb_layout(void);
+#else
 int justset = 0;
 /* PS/2 matrix keyboard symbols. Defined in drivers/ps2_matrix/Keyboard.c
  * on non-USB device builds; stubbed here so MM_Misc.c can read them
@@ -65,6 +70,8 @@ int MOUSE_CLOCK = 0, MOUSE_DATA = 0;
 void initMouse0(int sensitivity) {
     (void)sensitivity;
 }
+
+#endif
 
 /* USB-host hooks for MM.USB / MM.USB VID / MM.USB PID. Real impls read
  * the HID[] array populated by the USB host stack. */
@@ -1023,6 +1030,10 @@ const int BEkeyValue[202] = {
     60, 62      //USB_HID_KEYBOARD_KEYPAD_KEYBOARD_NON_US_FORWARD_SLASH_AND_PIPE           = 0x64,
 };
 volatile struct s_HID HID[4] = {0};
+#ifdef HDMI_RUNTIME_OPTIONS
+#include "hid_pad.h"
+static HidPad hid_pads[4];
+#endif
 typedef struct TU_ATTR_PACKED {
     uint8_t x, y, z, rz; // joystick
 
@@ -1388,7 +1399,23 @@ void process_generic_gamepad(uint8_t const * report, uint16_t len, uint8_t n) {
         if (Gamepads[i].pid == HID[n - 1].pid && Gamepads[i].vid == HID[n - 1].vid) break;
         i++;
     }
-    if (Gamepads[i].pid == 0) return;
+    if (Gamepads[i].pid == 0) {
+#ifdef HDMI_RUNTIME_OPTIONS
+        PadState state;
+        if (!hid_pad_read(&hid_pads[n-1], report, len, &state)) return;
+        nunstruct[n].type = SNES;
+        nunstruct[n].ax = state.lx;
+        nunstruct[n].ay = state.ly;
+        nunstruct[n].Z = state.rx;
+        nunstruct[n].C = state.ry;
+        nunstruct[n].L = state.left;
+        nunstruct[n].R = state.right;
+        b = state.buttons;
+        goto publish;
+#else
+        return;
+#endif
+    }
     memcpy(&Gamepad, &Gamepads[i], sizeof(struct s_Gamepad));
 process:;
     nunstruct[n].type = SNES;
@@ -1408,6 +1435,9 @@ process:;
     checkpush(report, len, Gamepad.b_UP, p_UP, &b);
     checkpush(report, len, Gamepad.b_X, p_X, &b);
     checkpush(report, len, Gamepad.b_Y, p_Y, &b);
+#ifdef HDMI_RUNTIME_OPTIONS
+publish:
+#endif
     if ((b ^ nunstruct[n].x0) & nunstruct[n].x1) {
         nunfoundc[n] = 1;
     }
@@ -1566,7 +1596,7 @@ void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t instance, uint8_t const * desc_r
     //  PInt(itf_protocol);
     tuh_vid_pid_get(dev_addr, &vid, &pid);
     int slot = FindFreeSlot(itf_protocol);
-    if (slot == -1) error("USB device limit reached");
+    if (slot == -1) return;
     HID[slot].vid = vid;
     HID[slot].pid = pid;
     //  char buff[STRINGSIZE];
@@ -1686,7 +1716,11 @@ void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t instance, uint8_t const * desc_r
             HID[slot].report_timer = -(10 + (slot + 2) * 500);
             HID[slot].active = true;
             HID[slot].report_requested = false;
-        } else if (is_generic(dev_addr)) {
+        } else if (is_generic(dev_addr)
+#ifdef HDMI_RUNTIME_OPTIONS
+                   || hid_pad_parse(&hid_pads[slot], desc_report, desc_len, vid, pid)
+#endif
+        ) {
             if (!CurrentLinePtr || monitor) {
                 MMPrintString("Generic Gamepad Connected on channel ");
                 PInt(slot + 1);
@@ -1704,28 +1738,6 @@ void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t instance, uint8_t const * desc_r
             HID[slot].active = true;
             HID[slot].report_requested = false;
         } else {
-            /*			MMPrintString("Unknown Device Connected on channel ");PInt(slot+1);
-			MMPrintString(" (pid=&H");PIntH(pid);
-			MMPrintString(", vid=&H");PIntH(vid);MMPrintString(")");
-			MMPrintString("\r\n> ");
-			HID[slot].Device_address = dev_addr;
-			HID[slot].Device_instance = instance;
-			HID[slot].report_timer=-(10+(slot+2)*500);
-			HID[slot].active=false;
-			HID[slot].report_rate=20; //mSec between reports
-			HID[slot].Device_type=UNKNOWN;
-			HID[slot].active=true;
-			HID[slot].report_requested=false;*/
-            /*			for(int i=0;i< desc_len;i+=2){
-				putConsole('0',0);
-				putConsole('x',0);
-				PIntH(desc_report[i]);
-				putConsole(' ',0);
-				putConsole('0',0);
-				putConsole('x',0);
-				PIntH(desc_report[i+1]);
-				PRet();
-			}*/
             return;
         }
     }
@@ -1761,6 +1773,17 @@ void tuh_hid_umount_cb(uint8_t dev_addr, uint8_t instance) {
             break;
         }
     }
+    if (i == 4) return; // Interface was ignored at mount.
+#ifdef HDMI_RUNTIME_OPTIONS
+    memset(&hid_pads[i], 0, sizeof hid_pads[i]);
+#endif
+    if (HID[i].Device_type == SNES) {
+        volatile struct s_nunstruct *pad = &nunstruct[i+1];
+        if (pad->x0 & pad->x1) nunfoundc[i+1] = 1;
+        pad->x0 = pad->type = 0;
+        pad->ax = pad->ay = pad->Z = pad->C = 128;
+        pad->L = pad->R = 0;
+    }
     memset((void *)&HID[i], 0, sizeof(struct s_HID));
     HID[i].report_requested = true;
     Current_USB_devices--;
@@ -1776,6 +1799,7 @@ void tuh_hid_report_received_cb(uint8_t dev_addr, uint8_t instance, uint8_t cons
             n = i;
             break;
         }
+    if (n == 255) return;
     memcpy((void *)&HID[n].report[1], report, (len > 64 ? 64 : len));
     HID[n].report[0] = (len > 64 ? 64 : len);
     switch (itf_protocol) {
@@ -2232,6 +2256,9 @@ void cmd_gamepad(void) {
         error("Syntax");
 }
 void cmd_mouse(void) {
+#ifdef HDMI_RUNTIME_OPTIONS
+    if (hdmi_usb_console()) return ps2_cmd_mouse();
+#endif
     unsigned char * tp = NULL;
     int n;
     if ((tp = checkstring(cmdline, (unsigned char *)"INTERRUPT ENABLE"))) {
@@ -2264,6 +2291,9 @@ extern void PO(char * s1);
 extern void PRet(void);
 
 void port_print_kb_layout(void) {
+#ifdef HDMI_RUNTIME_OPTIONS
+    if (hdmi_usb_console()) return ps2_print_kb_layout();
+#endif
     if (!(Option.USBKeyboard == NO_KEYBOARD)) {
         PO("KEYBOARD");
         MMPrintString((char *)KBrdList[(int)Option.USBKeyboard]);
@@ -2278,6 +2308,9 @@ void port_print_kb_layout(void) {
 }
 
 void port_print_kb_repeat(void) {
+#ifdef HDMI_RUNTIME_OPTIONS
+    if (hdmi_usb_console()) return;
+#endif
     if (!(Option.RepeatStart == 600 && Option.RepeatRate == 150)) {
         char buff[40] = {0};
         sprintf(buff, "OPTION KEYBOARD REPEAT %d,%d\r\n",
@@ -2296,6 +2329,7 @@ int port_setter_keyboard_repeat(unsigned char * cmdline) {
     return 1;
 }
 
+#ifndef HDMI_RUNTIME_OPTIONS
 /* USB-host keyboard ports don't expose PS/2 pin OPTION setters. */
 int port_setter_ps2_pins(unsigned char * cmdline) {
     (void)cmdline;
@@ -2305,3 +2339,5 @@ int port_setter_mouse_pins(unsigned char * cmdline) {
     (void)cmdline;
     return 0;
 }
+
+#endif
