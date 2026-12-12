@@ -85,9 +85,18 @@ audio playback with the corresponding hardware attached.
 ## USB gamepads
 
 In USB keyboard mode, connect a keyboard and pad through a powered hub.
-Copy [padtest.bas](../../demos/apps/padtest.bas) to the SD root and run
-`FRUN "B:/padtest.bas"`. Move a stick or press a button to activate the
-display. Press Q to exit. Gamepads prefer channels 3 and 4.
+Select the SD drive before saving [padtest.bas](../../demos/apps/padtest.bas)
+or running it. An explicit `B:/` path can resolve to internal flash while
+A: is selected. With the tester in the SD card's root directory, enter
+
+```basic
+DRIVE "B:"
+CHDIR "/"
+FRUN "padtest.bas"
+```
+
+Move a stick or press a button to activate the display. Press Q to exit.
+Gamepads prefer channels 3 and 4.
 
 Existing device mappings take priority. The HDMI fallback reads the first
 usable absolute joystick, gamepad or multi-axis HID input report (up to
