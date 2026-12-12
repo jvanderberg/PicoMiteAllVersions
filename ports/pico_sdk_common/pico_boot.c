@@ -124,7 +124,7 @@ int MIPS16 main() {
 #else
     restart_reason = vreg_and_chip_reset_hw->chip_reset | i;
 #endif
-    if (_excep_code == SOFT_RESET || _excep_code == SCREWUP_TIMEOUT) restart_reason = 0xFFFFFFFF;
+    if (_excep_code == SOFT_RESET || _excep_code == FAULT_RESET || _excep_code == SCREWUP_TIMEOUT) restart_reason = 0xFFFFFFFF;
     if ((_excep_code == WATCHDOG_TIMEOUT) & i) restart_reason = 0xFFFFFFFE;
     if ((_excep_code == POSSIBLE_WATCHDOG) & i) restart_reason = 0xFFFFFFFD;
     LoadOptions();
@@ -346,6 +346,7 @@ int MIPS16 main() {
         MMPrintString("\r\nInvalid clock speed - reset to default\r\n");
         restart_reason = 0xFFFFFFFF;
     }
+    if (_excep_code == FAULT_RESET) pico_fault_report();
     if (_excep_code == SCREWUP_TIMEOUT) {
         MMPrintString("\r\nCommand timeout\r\n");
         restart_reason = 0xFFFFFFFF;

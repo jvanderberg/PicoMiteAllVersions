@@ -78,6 +78,7 @@ extern repeating_timer_t timer;
 bool timer_callback(repeating_timer_t * rt);
 uint64_t __not_in_flash_func(uSecFunc)(uint64_t a);
 void sigbus(void);
+void pico_fault_report(void);
 void updatebootcount(void);
 
 #ifndef rp2350

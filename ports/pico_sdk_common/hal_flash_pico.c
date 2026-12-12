@@ -31,11 +31,12 @@ static int s_flash_write_depth;
 
 #ifdef rp2350
 /*
- * Keep the RP2350 flash primitive behavior aligned with legacy PicoMite:
- * Pico SDK flash_range_* reruns boot2 and can leave M0 timing/rfmt changed.
- * Restore M0 from RAM before returning to XIP flash code.
+ * Pico SDK flash_range_* reruns boot2, which leaves M0 timing/rfmt at its
+ * own values. Restore M0 from RAM before returning to XIP flash code: an
+ * instruction fetched from flash between the timing and rfmt writes can
+ * read garbage. Never inlined, so they stay in RAM.
  */
-static void __not_in_flash_func(hal_flash_range_erase_preserving_m0)(uint32_t offset, size_t len) {
+static void __no_inline_not_in_flash_func(hal_flash_range_erase_preserving_m0)(uint32_t offset, size_t len) {
     uint32_t saved_timing = qmi_hw->m[0].timing;
     uint32_t saved_rfmt = qmi_hw->m[0].rfmt;
     flash_range_erase(offset, len);
@@ -43,7 +44,7 @@ static void __not_in_flash_func(hal_flash_range_erase_preserving_m0)(uint32_t of
     qmi_hw->m[0].rfmt = saved_rfmt;
 }
 
-static void __not_in_flash_func(hal_flash_range_program_preserving_m0)(uint32_t offset, const uint8_t * buf, size_t len) {
+static void __no_inline_not_in_flash_func(hal_flash_range_program_preserving_m0)(uint32_t offset, const uint8_t * buf, size_t len) {
     uint32_t saved_timing = qmi_hw->m[0].timing;
     uint32_t saved_rfmt = qmi_hw->m[0].rfmt;
     flash_range_program(offset, buf, len);

@@ -170,7 +170,12 @@ extern int startupcomplete;
 void port_repl_wifi_arch_init_and_connect(void) {
     if (hal_net_init() == HAL_NET_OK) {
         startupcomplete = 1;
-        WebConnect();
+        /* Not after a fault: one in joining would otherwise repeat at
+         * every boot, with no prompt in between to change the options. */
+        if (_excep_code == FAULT_RESET && *Option.SSID)
+            MMPrintString("WiFi not joined after the fault (CPU RESTART joins it)\r\n");
+        else
+            WebConnect();
     }
 }
 

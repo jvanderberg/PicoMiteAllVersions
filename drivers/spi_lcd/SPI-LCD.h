@@ -446,6 +446,7 @@ extern void set_cs(void);
 #define POSSIBLE_WATCHDOG 9992
 #define INVALID_CLOCKSPEED 9991
 #define RESET_CLOCKSPEED 9990
+#define FAULT_RESET 9989 // reset after a fault (sigbus): WiFi is not joined
 
 #define FLASH_SPI_SPEED 20000000
 #define LCD_SPI_SPEED 25000000 // the speed of the SPI bus when talking to an SPI LCD display controller
