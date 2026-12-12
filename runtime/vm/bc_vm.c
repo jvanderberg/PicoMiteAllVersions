@@ -9,12 +9,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 #include <stdarg.h>
 #include <math.h>
 #include <setjmp.h>
 
 #include "bytecode.h"
 #include "bc_alloc.h"
+#include "Functions.h" /* mm_sin and the other shared trig cores */
+#include "mm_mulshr.h"
+#include "bc_compile_option.h"
 #include "hal/hal_time.h"
 #include "hal/hal_gui_controls.h"
 #include "hal/hal_random.h"
@@ -35,6 +39,9 @@
 extern jmp_buf ErrNext;
 extern bool port_terminal_handle_cls(void);
 extern int OptionErrorSkip;
+extern int ExecDepth, ErrorSkipDepth;
+extern int TraceOn;
+extern int FloatToInt32(MMFLOAT);
 
 /* Zero-length MMBasic string for uninitialized string variables */
 static uint8_t vm_empty_string[1] = {0};
@@ -55,15 +62,6 @@ static void bc_push_array_ref(BCVMState * vm, uint8_t tag, int64_t ref) {
     vm->sp++;
     vm->stack[vm->sp].i = ref;
     vm->stack_types[vm->sp] = tag;
-}
-
-static int bc_stack_references_string(BCVMState * vm, uint8_t * s) {
-    if (!s) return 0;
-    for (int i = 0; i <= vm->sp; i++) {
-        if (vm->stack_types[i] == T_STR && vm->stack[i].s == s)
-            return 1;
-    }
-    return 0;
 }
 
 static int bc_stack_type_matches_array_param(uint8_t stack_type, uint8_t param_type) {
@@ -95,17 +93,20 @@ static BCValue * bc_vm_local_cell(BCVMState * vm, int idx, uint8_t ** type_out) 
     return &vm->locals[idx];
 }
 
-static uint8_t * bc_vm_string_lvalue(BCVMState * vm, uint8_t is_local, uint16_t slot) {
+/* The string variable's buffer, and its LENGTH in *max_out (0 = MAXSTRLEN). */
+static uint8_t * bc_vm_string_lvalue(BCVMState * vm, uint8_t is_local, uint16_t slot, uint8_t * max_out) {
     BCValue * value;
     uint8_t * type;
 
     if (is_local) {
         value = bc_vm_local_cell(vm, vm->frame_base + slot, &type);
+        *max_out = vm->local_str_max[vm->frame_base + slot];
     } else {
         if (slot >= BC_MAX_SLOTS)
             bc_vm_error(vm, "Global slot out of range");
-        value = &vm->globals[slot];
+        value = vm->gref[slot];
         type = &vm->global_types[slot];
+        *max_out = vm->global_str_max[slot];
     }
 
     if (!value->s) {
@@ -150,6 +151,7 @@ static void bc_vm_bind_scalar_ref(BCVMState * vm, BCCallFrame * cf, int slot, ui
     int64_t packed = vm->stack[vm->sp].i;
     BCValue * tgt_val;
     uint8_t * tgt_typ;
+    uint8_t str_max = 0;
 
     if (st == BC_STK_SREF_L) {
         int caller_abs = cf->frame_base + (int)(packed & 0xFFFF);
@@ -162,10 +164,29 @@ static void bc_vm_bind_scalar_ref(BCVMState * vm, BCCallFrame * cf, int slot, ui
             tgt_val = &vm->locals[caller_abs];
             tgt_typ = &vm->local_types[caller_abs];
         }
+        str_max = vm->local_str_max[caller_abs];
     } else if (st == BC_STK_SREF_G) {
         int g = (int)(packed & 0xFFFF);
-        tgt_val = &vm->globals[g];
+        vm->global_valid[g] = 1; /* passed by reference: in use, as the interpreter's variable would be */
+        tgt_val = vm->gref[g];
         tgt_typ = &vm->global_types[g];
+        str_max = vm->global_str_max[g];
+    } else if (st == BC_STK_SREF_SELEM) {
+        /* A string array element: the slot's own cell points at the element's
+         * bytes, so writes land in the array, and is marked an alias so the
+         * frame never frees it. Its LENGTH is the element's. */
+        int idx = (int)((packed >> 32) & 0xFFFF);
+        BCArray * arr = (packed >> 48) ? &vm->local_arrays[idx] : &vm->arrays[idx];
+        uint32_t stride = bc_array_str_stride(arr);
+        vm->local_ref_val[slot] = &vm->locals[slot];
+        vm->local_ref_typ[slot] = &vm->local_types[slot];
+        vm->local_str_max[slot] = arr->str_stride ? (uint8_t)(stride - 1) : 0;
+        vm->local_types[slot] = param_type;
+        vm->local_array_is_alias[slot] = 1;
+        memset(&vm->local_arrays[slot], 0, sizeof(BCArray));
+        vm->locals[slot].s = (uint8_t *)arr->data + (uint32_t)packed * stride;
+        vm->sp--;
+        return;
     } else {
         /* BC_STK_SREF_AELEM: the element BCValue* was resolved at the call site
          * and stashed in the stack entry's pointer field. The element type is
@@ -177,6 +198,7 @@ static void bc_vm_bind_scalar_ref(BCVMState * vm, BCCallFrame * cf, int slot, ui
 
     vm->local_ref_val[slot] = tgt_val;
     vm->local_ref_typ[slot] = tgt_typ;
+    vm->local_str_max[slot] = str_max;
     vm->local_types[slot] = param_type;
     vm->local_array_is_alias[slot] = 0;
     memset(&vm->local_arrays[slot], 0, sizeof(BCArray));
@@ -195,19 +217,22 @@ static uint32_t calc_array_offset(BCVMState * vm, BCArray * arr,
      * fastest.  offset = idx[0] + idx[1]*stride1 + idx[2]*stride1*stride2 …
      * This must match the interpreter's array layout so the VM can be
      * compared directly against the host oracle. */
-    for (int d = 0; d < ndim; d++) {
-        int dim_size = arr->dims[d] + 1; /* 0..N inclusive = N+1 elements */
-        if (indices[d] < 0 || indices[d] >= dim_size)
-            bc_vm_error(vm, "Array index out of bounds");
-    }
-    uint32_t offset = (uint32_t)indices[0];
+    /* Indices run from OPTION BASE (0 or 1) to dims[d] inclusive. */
+    const int base = g_OptionBase;
+    if (ndim == 0) bc_vm_error(vm, "Dimensions"); /* a() used as one value */
+    for (int d = 0; d < ndim; d++)
+        if (indices[d] < base) bc_vm_error(vm, "Dimensions");
+    if (arr->ndims && ndim != arr->ndims) bc_vm_error(vm, "Array dimensions");
+    for (int d = 0; d < ndim; d++)
+        if (indices[d] > arr->dims[d]) bc_vm_error(vm, "Index out of bounds");
+    uint32_t offset = (uint32_t)(indices[0] - base);
     uint32_t stride = 1;
     for (int d = 1; d < ndim; d++) {
-        stride *= (uint32_t)(arr->dims[d - 1] + 1);
-        offset += (uint32_t)indices[d] * stride;
+        stride *= (uint32_t)(arr->dims[d - 1] + 1 - base);
+        offset += (uint32_t)(indices[d] - base) * stride;
     }
     if (offset >= arr->total_elements)
-        bc_vm_error(vm, "Array index out of bounds");
+        bc_vm_error(vm, "Index out of bounds");
     return offset;
 }
 
@@ -252,7 +277,7 @@ static void vm_output_mstr(BCVMState * vm, uint8_t * s) {
 static void bc_array_release(BCArray * arr) {
     if (!arr || !arr->data) return;
     if (arr->data_external) {
-        /* Buffer is aliased into g_vartbl — the interpreter owns the
+        /* Buffer is aliased into the interpreter's variables — the interpreter owns the
          * memory via cmd_redim / cmd_erase.  We only zero our handle. */
         memset(arr, 0, sizeof(*arr));
         return;
@@ -283,11 +308,14 @@ int bc_vm_alloc(BCVMState * vm) {
     vm->globals = (BCValue *)BC_ALLOC(BC_MAX_SLOTS * sizeof(BCValue));
     vm->global_types = (uint8_t *)BC_ALLOC(BC_MAX_SLOTS);
     vm->global_valid = (uint8_t *)BC_ALLOC(BC_MAX_SLOTS);
+    vm->gref = (BCValue **)BC_ALLOC(BC_MAX_SLOTS * sizeof(BCValue *));
+    vm->unbound = (uint16_t *)BC_ALLOC(BC_MAX_SLOTS * sizeof(uint16_t));
+    vm->global_str_max = (uint8_t *)BC_ALLOC(BC_MAX_SLOTS);
     vm->arrays = (BCArray *)BC_ALLOC(BC_MAX_SLOTS * sizeof(BCArray));
     vm->locals = (BCValue *)BC_ALLOC(VM_MAX_LOCALS * sizeof(BCValue));
     vm->local_types = (uint8_t *)BC_ALLOC(VM_MAX_LOCALS);
     vm->local_arrays = (BCArray *)BC_ALLOC(VM_MAX_LOCALS * sizeof(BCArray));
-    if (!vm->globals || !vm->global_types || !vm->global_valid || !vm->arrays ||
+    if (!vm->globals || !vm->global_types || !vm->global_valid || !vm->gref || !vm->unbound || !vm->global_str_max || !vm->arrays ||
         !vm->locals || !vm->local_types || !vm->local_arrays) {
         bc_vm_free(vm);
         return -1;
@@ -314,13 +342,22 @@ void bc_vm_free(BCVMState * vm) {
     if (vm->global_valid) {
         BC_FREE(vm->global_valid);
     }
+    if (vm->gref) {
+        BC_FREE(vm->gref);
+    }
+    if (vm->unbound) {
+        BC_FREE(vm->unbound);
+    }
+    if (vm->global_str_max) {
+        BC_FREE(vm->global_str_max);
+    }
     if (vm->arrays) {
         BC_FREE(vm->arrays);
     }
     if (vm->locals) {
         if (vm->local_types) {
             for (int i = 0; i < VM_MAX_LOCALS; i++) {
-                if (vm->local_types[i] == T_STR && vm->locals[i].s) {
+                if (vm->local_types[i] == T_STR && vm->locals[i].s && !vm->local_array_is_alias[i]) {
                     BC_FREE(vm->locals[i].s);
                     vm->locals[i].s = NULL;
                 }
@@ -337,6 +374,9 @@ void bc_vm_free(BCVMState * vm) {
     vm->globals = NULL;
     vm->global_types = NULL;
     vm->global_valid = NULL;
+    vm->gref = NULL;
+    vm->unbound = NULL;
+    vm->global_str_max = NULL;
     vm->arrays = NULL;
     vm->locals = NULL;
     vm->local_types = NULL;
@@ -360,6 +400,7 @@ void bc_vm_init(BCVMState * vm, BCCompiler * cs) {
     /* NULL == inline (slot uses its own locals[] cell, not a reference). */
     memset(vm->local_ref_val, 0, sizeof(vm->local_ref_val));
     memset(vm->local_ref_typ, 0, sizeof(vm->local_ref_typ));
+    memset(vm->local_str_max, 0, sizeof(vm->local_str_max));
 
     /* BC_ALLOC() zeros allocations; keep explicit zeroing for object reuse. */
     if (vm->arrays)
@@ -372,6 +413,13 @@ void bc_vm_init(BCVMState * vm, BCCompiler * cs) {
         memset(vm->global_types, 0, BC_MAX_SLOTS);
     if (vm->global_valid)
         memset(vm->global_valid, 0, BC_MAX_SLOTS);
+    if (vm->gref)
+        for (int i = 0; i < BC_MAX_SLOTS; i++) vm->gref[i] = &vm->globals[i]; /* until bound to a record */
+    vm->unbound_count = 0;
+    vm->arrays_dirty = 0;
+    vm->var_gen = 0;
+    if (vm->global_str_max)
+        memset(vm->global_str_max, 0, BC_MAX_SLOTS);
     if (vm->locals)
         memset(vm->locals, 0, VM_MAX_LOCALS * sizeof(BCValue));
     if (vm->local_types)
@@ -380,6 +428,9 @@ void bc_vm_init(BCVMState * vm, BCCompiler * cs) {
     vm->bytecode_len = cs->code_len;
     vm->compiler = cs;
     vm->pc = vm->bytecode;
+    vm->stmt_next = NULL;
+    memset(vm->trace_ring, 0, sizeof(vm->trace_ring));
+    vm->trace_idx = 0;
     vm->sp = -1;
     vm->csp = 0;
     vm->gsp = 0;
@@ -397,11 +448,27 @@ void bc_vm_init(BCVMState * vm, BCCompiler * cs) {
         vm->global_types[i] = cs->slots[i].type;
         /* Zero out the value */
         vm->globals[i].i = 0;
+        /* a constant the code holds in place of its slot: its variable is
+         * made for bridged statements from the first one */
+        if (cs->slots[i].is_const) vm->global_valid[i] = 1;
         /* For string slots, allocate a buffer */
         if ((cs->slots[i].type & (T_NBR | T_INT | T_STR)) == T_STR && !cs->slots[i].is_array) {
             /* Point to a zeroed temp; will be overwritten on first STORE_S */
         }
     }
+}
+
+/* A string written to a variable declared with LENGTH max (0 = none). */
+static inline void bc_vm_check_str_max(BCVMState * vm, uint8_t max, const uint8_t * s) {
+    if (max && s && s[0] > max) bc_vm_error(vm, "String too long");
+}
+
+/* Stores a string into element `off` of a string array, enforcing the
+ * element length the array was declared with (DIM … LENGTH n). */
+static void bc_store_arr_str(BCVMState * vm, BCArray * arr, uint32_t off, const uint8_t * val) {
+    uint32_t stride = bc_array_str_stride(arr);
+    if (val[0] > stride - 1) bc_vm_error(vm, "String too long");
+    Mstrcpy((uint8_t *)arr->data + off * stride, (uint8_t *)val);
 }
 
 /* ======================================================================
@@ -414,13 +481,17 @@ void bc_vm_error(BCVMState * vm, const char * msg, ...) {
     vsnprintf(buf, sizeof(buf), msg, ap);
     va_end(ap);
 
-    /* Skipped errors are normal control flow for ON ERROR SKIP/IGNORE. */
-    if (!OptionErrorSkip) bc_dump_vm_state(vm);
+    /* error() reports the program line the way the interpreter does. A
+     * line run at the prompt has none: the host may dump the VM state. */
+    if (!OptionErrorSkip && !bc_vm_error_line_ptr() && bc_debug_hooks && bc_debug_hooks->state)
+        bc_debug_hooks->state(vm);
+    error("$", buf);
+}
 
-    /* Format with line number and call MMBasic's error() which longjmps */
-    char errbuf[320];
-    snprintf(errbuf, sizeof(errbuf), "[VM line %d] %s", (int)vm->current_line, buf);
-    error("$", errbuf);
+/* READ of a string into a number: the interpreter reports it on the DATA line. */
+static void bc_vm_read_not_number(BCVMState * vm, const BCDataItem * item) {
+    if (item->line) vm->current_line = item->line;
+    bc_vm_error(vm, "Expected a number");
 }
 
 static inline BCValue bc_vm_coerce_arg_value(BCValue value, uint8_t from_type, uint8_t to_type) {
@@ -480,7 +551,7 @@ static BCArray * bc_vm_box_get_array(BCVMState * vm, uint8_t kind, uint16_t slot
 static int bc_vm_box_array_int(BCVMState * vm, uint8_t kind, uint16_t slot, int index) {
     int count = 0;
     BCArray * arr = bc_vm_box_get_array(vm, kind, slot, &count);
-    if (index < 0 || index >= count) bc_vm_error(vm, "Array index out of bounds");
+    if (index < 0 || index >= count) bc_vm_error(vm, "Index out of bounds");
     if (bc_vm_box_is_float_array_kind(kind)) return (int)arr->data[index].f;
     return (int)arr->data[index].i;
 }
@@ -488,7 +559,7 @@ static int bc_vm_box_array_int(BCVMState * vm, uint8_t kind, uint16_t slot, int 
 static MMFLOAT bc_vm_box_array_float(BCVMState * vm, uint8_t kind, uint16_t slot, int index) {
     int count = 0;
     BCArray * arr = bc_vm_box_get_array(vm, kind, slot, &count);
-    if (index < 0 || index >= count) bc_vm_error(vm, "Array index out of bounds");
+    if (index < 0 || index >= count) bc_vm_error(vm, "Index out of bounds");
     if (bc_vm_box_is_float_array_kind(kind)) return arr->data[index].f;
     return (MMFLOAT)arr->data[index].i;
 }
@@ -646,21 +717,158 @@ static void vm_text_fail_range(void * ctx, int value, int min, int max) {
     bc_vm_error((BCVMState *)ctx, "%d is invalid (valid is %d to %d)", value, min, max);
 }
 
-static void bc_vm_poll_interrupts(void) {
-    static uint32_t loop_poll_counter = 0;
+/* A FOR whose variable is already looping in this SUB or FUNCTION (the
+ * program left that loop by GOTO) replaces the old entry, as the
+ * interpreter's FOR does, so re-entered loops never fill the stack. */
+static void bc_vm_for_forget(BCVMState * vm, uint16_t raw_var) {
+    int base = vm->csp > 0 ? vm->call_stack[vm->csp - 1].for_sp : 0;
+    for (int i = base; i < vm->fsp; i++) {
+        if (vm->for_stack[i].var_slot != raw_var) continue;
+        for (; i < vm->fsp - 1; i++) vm->for_stack[i] = vm->for_stack[i + 1];
+        vm->fsp--;
+        return;
+    }
+}
+
+/* ----------------------------------------------------------------------
+ * Interrupts. The VM takes a due interrupt (IntDue) itself, between
+ * statements: where a loop jumps back, and in PAUSE. A SUB handler runs as a
+ * compiled SUB whose frame is marked, so its return ends the interrupt; a
+ * label or numbered line handler is jumped to and ends with IRETURN. Either
+ * starts with a clear error state and gives the interrupted code back its
+ * own, as the interpreter's do. While one runs, InterruptReturn is set, so
+ * no other is taken and the interpreter's commands see it.
+ * ---------------------------------------------------------------------- */
+
+static __attribute__((noinline)) void bc_vm_interrupt_leave(BCVMState * vm) {
+    vm->in_interrupt = 0;
+    vm->int_label_return = NULL;
+    vm->current_line = vm->int_line;
+    vm->stmt_next = vm->int_stmt_next;
+    bc_bridge_interrupt_end(vm);
+}
+
+/* Starts the interrupt whose target (in the bridge's copy of the program) is
+ * intaddr, taken where the program would go on at resume. Returns where the
+ * VM goes on: the handler, or resume once a SUB the interpreter owns has
+ * run. */
+static __attribute__((noinline)) uint8_t * bc_vm_interrupt_enter(BCVMState * vm, unsigned char * intaddr,
+                                                                 uint8_t * resume) {
+    BCCompiler * cs = vm->compiler;
+    uint8_t * target = NULL;
+    const uint8_t * name = NULL;
+    int name_len = 0;
+    int sub = bc_bridge_interrupt_target(vm, intaddr, &target, &name, &name_len);
+    if (sub < 0 && !target) bc_vm_error(vm, "Cannot find the interrupt routine");
+    if ((target || !cs->subfuns[sub].bridged) && vm->csp >= VM_MAX_CALL) {
+        if (!target && cs->subfuns[sub].line) vm->current_line = cs->subfuns[sub].line;
+        bc_vm_error(vm, "Too many nested SUB/FUN");
+    }
+
+    vm->in_interrupt = 1;
+    vm->int_line = vm->current_line;
+    vm->int_stmt_next = vm->stmt_next;
+    bc_bridge_interrupt_begin(vm, resume, name, name_len);
+    if (!target && cs->subfuns[sub].bridged) {
+        bc_bridge_call_cmd(vm, name, (uint16_t)name_len);
+        bc_vm_interrupt_leave(vm);
+        return resume;
+    }
+    // A label handler has an empty frame. The bridge skips its sentinel
+    // subfun index, while nested calls still expose their own locals.
+    BCSubFun * sf = target ? NULL : &cs->subfuns[sub];
+    BCCallFrame * cf = &vm->call_stack[vm->csp];
+    cf->return_pc = resume;
+    cf->frame_base = vm->frame_base;
+    cf->locals_top = vm->locals_top;
+    cf->for_sp = vm->fsp;
+    cf->saved_sp = vm->sp;
+    cf->stmt_next = vm->stmt_next;
+    cf->nlocals = target ? 0 : sf->nlocals;
+    cf->subfun_idx = target ? UINT16_MAX : (uint16_t)sub;
+    cf->is_interrupt = 1;
+    vm->csp++;
+    vm->frame_base = vm->locals_top;
+    if (target) {
+        vm->int_label_return = resume;
+        return target;
+    }
+    return vm->bytecode + sf->entry_addr;
+}
+
+/* Where the VM goes on at a point between statements that would go on at
+ * resume: there, or in a due interrupt's handler. */
+static __attribute__((noinline)) uint8_t * bc_vm_take_interrupt(BCVMState * vm, uint8_t * resume) {
+    unsigned char * intaddr = IntDue();
+    return intaddr ? bc_vm_interrupt_enter(vm, intaddr, resume) : resume;
+}
+
+static uint32_t bc_vm_loop_polls;
+
+/* The rest of bc_vm_poll_interrupts: every 1024th jump checks for a break,
+ * and an interrupt may be due. */
+static __attribute__((noinline)) uint8_t * bc_vm_poll_slow(BCVMState * vm, uint8_t * target) {
+    if ((bc_vm_loop_polls & 0x3FFu) == 0) {
+        vm->resume_pc = target;
+        CheckAbort();
+        vm->resume_pc = NULL;
+        vm_sys_graphics_service();
+    }
+    return bc_vm_take_interrupt(vm, target);
+}
+
+/* At a loop's backward jump to target: a break here goes on at target
+ * after CONTINUE, the next pass of the loop. Returns where the VM goes on. */
+static inline uint8_t * bc_vm_poll_interrupts(BCVMState * vm, uint8_t * target) {
     /* Host --slowdown applies per-backward-branch so FRUN throttles at
      * the same granularity as RUN. No-op on device. */
     hal_time_slowdown_tick();
-    loop_poll_counter++;
-    if ((loop_poll_counter & 0x3FFu) != 0) return;
-    CheckAbort();
-    vm_sys_graphics_service();
-    check_interrupt();
+    if (__builtin_expect((++bc_vm_loop_polls & 0x3FFu) != 0 && !IntReady.any, 1)) return target;
+    return bc_vm_poll_slow(vm, target);
 }
 
-static uint64_t bc_vm_uabs64(int64_t v) {
-    if (v >= 0) return (uint64_t)v;
-    return (uint64_t)(-(v + 1)) + 1u;
+/* PAUSE for us microseconds; op is the PAUSE, value its operand. An
+ * interrupt breaks into a pause in the program, which then waits out the
+ * rest of its time when the interrupt ends, timed from when it started;
+ * a pause in an interrupt is not broken into. Returns where the VM goes on,
+ * or NULL when the pause is over. */
+static __attribute__((noinline)) uint8_t * bc_vm_pause(BCVMState * vm, uint8_t * op, MMFLOAT value) {
+    MMFLOAT f = value * 1000;
+    if (f < 0) bc_vm_error(vm, "Number out of bounds");
+    if (f < 2) return NULL;
+    if (f < 1500) { // less than 1.5 ms: right now
+        uint64_t t = hal_time_us_64() + (uint64_t)f;
+        while (hal_time_us_64() < t) {
+        }
+        return NULL;
+    }
+    uint64_t start = hal_time_us_64();
+    vm->resume_pc = vm->pc; /* a break goes on after the PAUSE */
+    if (vm->in_interrupt) { // its own timer: the program's PAUSE may be waiting for this interrupt to end
+        uint64_t until = start + (uint64_t)FloatToInt32(f);
+        while (hal_time_us_64() < until) CheckAbort();
+        vm->resume_pc = NULL;
+        return NULL;
+    }
+    if (vm->pause_resume == op) start = vm->pause_start;
+    vm->pause_resume = NULL;
+    uint64_t until = start + (uint64_t)FloatToInt32(f);
+    while (hal_time_us_64() < until) {
+        CheckAbort();
+        unsigned char * intaddr = IntDue();
+        if (intaddr) {
+            vm->resume_pc = NULL;
+            vm->pause_resume = op;
+            vm->pause_start = start;
+            if (vm->sp >= VM_STACK_SIZE - 1) bc_vm_error(vm, "Stack overflow");
+            vm->sp++; /* the operand, for the PAUSE run again */
+            vm->stack[vm->sp].f = value;
+            vm->stack_types[vm->sp] = T_NBR;
+            return bc_vm_interrupt_enter(vm, intaddr, op);
+        }
+    }
+    vm->resume_pc = NULL;
+    return NULL;
 }
 
 static int64_t bc_vm_mul_i_wrap(int64_t a, int64_t b) {
@@ -674,59 +882,6 @@ static int64_t bc_vm_muldiv_pow2_int(int64_t a, int64_t b, int bits) {
     if (bits < 0 || bits > 62)
         error("Number out of bounds");
     return bc_vm_mul_i_wrap(a, b) / (1LL << bits);
-}
-
-static int64_t bc_vm_mulshr_int(int64_t a, int64_t b, int bits) {
-    uint64_t ua, ub;
-    uint64_t a0, a1, b0, b1;
-    uint64_t p0, p1, p2, p3;
-    uint64_t hi, lo, add, mag;
-    int negative;
-
-    if (bits < 0 || bits > 62)
-        error("Number out of bounds");
-
-    ua = bc_vm_uabs64(a);
-    ub = bc_vm_uabs64(b);
-    negative = ((a < 0) != (b < 0));
-
-    a0 = ua & 0xFFFFFFFFu;
-    a1 = ua >> 32;
-    b0 = ub & 0xFFFFFFFFu;
-    b1 = ub >> 32;
-
-    p0 = a0 * b0;
-    p1 = a0 * b1;
-    p2 = a1 * b0;
-    p3 = a1 * b1;
-
-    lo = p0;
-    hi = p3;
-
-    add = p1 << 32;
-    lo += add;
-    if (lo < add) hi++;
-    hi += p1 >> 32;
-
-    add = p2 << 32;
-    lo += add;
-    if (lo < add) hi++;
-    hi += p2 >> 32;
-
-    if (bits == 0) {
-        if (hi != 0) error("Integer overflow");
-        mag = lo;
-    } else {
-        mag = (hi << (64 - bits)) | (lo >> bits);
-    }
-
-    if (!negative) {
-        if (mag > (uint64_t)INT64_MAX) error("Integer overflow");
-        return (int64_t)mag;
-    }
-
-    if (mag > (uint64_t)INT64_MAX + 1u) error("Integer overflow");
-    return -(int64_t)mag;
 }
 
 static uint16_t bc_vm_read_u16_at(const uint8_t ** pp) {
@@ -762,11 +917,61 @@ static uint8_t * bc_vm_pop_string_value(BCVMState * vm) {
     return vm->stack[vm->sp--].s;
 }
 
+/* A float as an integer, as the interpreter's FloatToInt64 makes it: rounded
+ * half away from zero, past 2^52 truncated, out of range an error. */
+static inline int64_t bc_vm_float_to_int(BCVMState * vm, MMFLOAT x) {
+    if (isnan(x) || x < -9223372036854775808.0 || x >= 9223372036854775808.0)
+        bc_vm_error(vm, "Number too large");
+    if (x < -0xfffffffffffff || x > 0xfffffffffffff) return (int64_t)x;
+    return (x >= 0) ? (int64_t)(x + 0.5) : (int64_t)(x - 0.5);
+}
+
+/* An integer argument limited as the interpreter's getint() limits it. */
+static inline uint8_t * bc_vm_str_arg(uint8_t * s) {
+    return s ? s : (uint8_t *)"";
+}
+
+static inline int64_t bc_vm_int_arg(BCVMState * vm, int64_t v, int lo, int hi) {
+    if (v < lo || v > hi) bc_vm_error(vm, "%lld is invalid (valid is %d to %d)", (long long)v, lo, hi);
+    return v;
+}
+
+/* The numbered line nbr, for an OP_TARGET: the first of the number, as the
+ * interpreter's findline finds it. */
+static const BCLineTarget * bc_vm_line_target(BCVMState * vm, int64_t nbr) {
+    const BCCompiler * cs = vm->compiler;
+    int lo = 0, hi = cs->line_target_count;
+    while (lo < hi) {
+        int mid = (lo + hi) >> 1;
+        if (cs->line_targets[mid].lineno < nbr)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    if (lo >= cs->line_target_count || cs->line_targets[lo].lineno != nbr) bc_vm_error(vm, "Line number");
+    return &cs->line_targets[lo];
+}
+
+/* The label named by the MMBasic string s, for RESTORE: its first character
+ * and the name characters after it, as the interpreter's findlabel reads it. */
+static const BCLabelMap * bc_vm_label_target(BCVMState * vm, const uint8_t * s) {
+    const BCCompiler * cs = vm->compiler;
+    int len = s[0], n = 1;
+    const char * nm = (const char *)s + 1;
+    while (n < len && (isalnum((unsigned char)nm[n]) || nm[n] == '_' || nm[n] == '.')) n++;
+    if (n > BC_MAX_LABEL_NAME) bc_vm_error(vm, "Label too long");
+    for (uint16_t i = 0; i < cs->run_label_count; i++)
+        if (len > 0 && strncasecmp(cs->run_labels[i].name, nm, n) == 0 && cs->run_labels[i].name[n] == 0)
+            return &cs->run_labels[i];
+    bc_vm_error(vm, "Cannot find label");
+    return NULL;
+}
+
 static int64_t bc_vm_pop_numeric_i_value(BCVMState * vm) {
     if (vm->sp < 0) bc_vm_error(vm, "Stack underflow");
     if (vm->stack_types[vm->sp] == T_NBR) {
         MMFLOAT x = vm->stack[vm->sp--].f;
-        return (x >= 0) ? (int64_t)(x + 0.5) : (int64_t)(x - 0.5);
+        return bc_vm_float_to_int(vm, x);
     }
     return vm->stack[vm->sp--].i;
 }
@@ -775,14 +980,6 @@ static MMFLOAT bc_vm_pop_numeric_f_value(BCVMState * vm) {
     if (vm->sp < 0) bc_vm_error(vm, "Stack underflow");
     if (vm->stack_types[vm->sp] == T_NBR) return vm->stack[vm->sp--].f;
     return (MMFLOAT)vm->stack[vm->sp--].i;
-}
-
-static void bc_vm_mstr_to_c_checked(BCVMState * vm, uint8_t * src, char * dest,
-                                    int min_len, const char * msg) {
-    int len = src ? src[0] : 0;
-    if (len < min_len || len > STRINGSIZE) bc_vm_error(vm, "%s", msg);
-    memcpy(dest, src + 1, len);
-    dest[len] = '\0';
 }
 
 static void bc_vm_require_display(BCVMState * vm) {
@@ -860,14 +1057,6 @@ static void bc_vm_execute_syscall(BCVMState * vm, uint16_t sysid, uint8_t argc,
     case BC_SYS_KEYDOWN:
         bc_vm_push_int(vm, vm_sys_input_keydown((int)bc_vm_pop_numeric_i_value(vm)));
         return;
-    case BC_SYS_PAUSE: {
-        int64_t ms = bc_vm_pop_numeric_i_value(vm);
-        if (ms < 0) bc_vm_error(vm, "Number out of bounds");
-        if (ms < 1) return;
-        uint64_t until = readusclock() + (uint64_t)ms * 1000ULL;
-        while (readusclock() < until) CheckAbort();
-        return;
-    }
     case BC_SYS_SETPIN: {
         int mode = (int)bc_vm_read_i16_at(&p);
         int option = (int)bc_vm_read_i16_at(&p);
@@ -935,20 +1124,12 @@ static void bc_vm_execute_syscall(BCVMState * vm, uint16_t sysid, uint8_t argc,
         vm_sys_servo_configure(slice, has_pos1, pos1, has_pos2, pos2);
         return;
     }
-    case BC_SYS_FILE_OPEN: {
-        int mode = *p++;
-        int fnbr = (int)bc_vm_read_u16_at(&p);
-        uint8_t * name = bc_vm_pop_string_value(vm);
-        char filename[STRINGSIZE + 1];
-        bc_vm_mstr_to_c_checked(vm, name, filename, 1, "File name");
-        vm_sys_file_open(filename, fnbr, mode);
+    case BC_SYS_FILE_PRINT_BEGIN:
+        vm_sys_file_print_begin((int)bc_vm_read_u16_at(&p));
         return;
-    }
-    case BC_SYS_FILE_CLOSE: {
-        int fnbr = (int)bc_vm_read_u16_at(&p);
-        vm_sys_file_close(fnbr);
+    case BC_SYS_FILE_PRINT_END:
+        vm_sys_file_print_end();
         return;
-    }
     case BC_SYS_FILE_PRINT_INT: {
         int fnbr = (int)bc_vm_read_u16_at(&p);
         int64_t val = bc_vm_pop_numeric_i_value(vm);
@@ -995,59 +1176,9 @@ static void bc_vm_execute_syscall(BCVMState * vm, uint16_t sysid, uint8_t argc,
         uint8_t is_local = *p++;
         uint16_t slot = bc_vm_read_u16_at(&p);
         int fnbr = (int)bc_vm_read_u16_at(&p);
-        uint8_t * dest = bc_vm_string_lvalue(vm, is_local, slot);
-        vm_sys_file_line_input(fnbr, dest);
-        return;
-    }
-    case BC_SYS_FILE_DRIVE: {
-        uint8_t * s = bc_vm_pop_string_value(vm);
-        char drive[STRINGSIZE + 1];
-        bc_vm_mstr_to_c_checked(vm, s, drive, 1, "Invalid disk");
-        vm_sys_file_drive(drive);
-        return;
-    }
-    case BC_SYS_FILE_SEEK: {
-        int fnbr = (int)bc_vm_read_u16_at(&p);
-        int position = (int)bc_vm_pop_numeric_i_value(vm);
-        vm_sys_file_seek(fnbr, position);
-        return;
-    }
-    case BC_SYS_FILE_MKDIR:
-    case BC_SYS_FILE_CHDIR:
-    case BC_SYS_FILE_RMDIR:
-    case BC_SYS_FILE_KILL: {
-        uint8_t * s = bc_vm_pop_string_value(vm);
-        char path[STRINGSIZE + 1];
-        bc_vm_mstr_to_c_checked(vm, s, path, 1, "File name");
-        if (sysid == BC_SYS_FILE_MKDIR)
-            vm_sys_file_mkdir(path);
-        else if (sysid == BC_SYS_FILE_CHDIR)
-            vm_sys_file_chdir(path);
-        else if (sysid == BC_SYS_FILE_RMDIR)
-            vm_sys_file_rmdir(path);
-        else
-            vm_sys_file_kill(path);
-        return;
-    }
-    case BC_SYS_FILE_RENAME: {
-        uint8_t * new_s = bc_vm_pop_string_value(vm);
-        uint8_t * old_s = bc_vm_pop_string_value(vm);
-        char old_name[STRINGSIZE + 1];
-        char new_name[STRINGSIZE + 1];
-        bc_vm_mstr_to_c_checked(vm, old_s, old_name, 1, "File name");
-        bc_vm_mstr_to_c_checked(vm, new_s, new_name, 1, "File name");
-        vm_sys_file_rename(old_name, new_name);
-        return;
-    }
-    case BC_SYS_FILE_COPY: {
-        int mode = *p++;
-        uint8_t * to_s = bc_vm_pop_string_value(vm);
-        uint8_t * from_s = bc_vm_pop_string_value(vm);
-        char from_name[STRINGSIZE + 1];
-        char to_name[STRINGSIZE + 1];
-        bc_vm_mstr_to_c_checked(vm, from_s, from_name, 1, "File name");
-        bc_vm_mstr_to_c_checked(vm, to_s, to_name, 1, "File name");
-        vm_sys_file_copy(from_name, to_name, mode);
+        uint8_t max;
+        uint8_t * dest = bc_vm_string_lvalue(vm, is_local, slot, &max);
+        vm_sys_file_line_input(fnbr, dest, max ? max : MAXSTRLEN);
         return;
     }
     case BC_SYS_GFX_CLS: {
@@ -1269,14 +1400,6 @@ static void bc_vm_execute_syscall(BCVMState * vm, uint16_t sysid, uint8_t argc,
         ops.fail_range = vm_text_fail_range;
         vm_sys_graphics_text_execute(args, field_count, &ops);
         if (Option.Refresh) Display_Refresh();
-        return;
-    }
-    case BC_SYS_RUN: {
-        uint8_t * s = bc_vm_pop_string_value(vm);
-        char filename[STRINGSIZE + 1];
-        bc_vm_mstr_to_c_checked(vm, s, filename, 0, "File name");
-        bc_run_file(filename);
-        /* bc_run_file does not return here — it longjmps */
         return;
     }
     default:
@@ -1649,12 +1772,72 @@ static void bc_vm_execute_syscall(BCVMState * vm, uint16_t sysid, uint8_t argc,
     }
 }
 
+/* ON ERROR SKIP counts one statement at each statement marker, as the
+ * interpreter counts one after each statement: only statements at or above
+ * the depth the count was set at (a FUNCTION body runs one deeper). */
+#define BC_COUNT_SKIP_STATEMENT()                                 \
+    do {                                                          \
+        if (OptionErrorSkip > 0 && ExecDepth <= ErrorSkipDepth) { \
+            OptionErrorSkip--;                                    \
+            ErrorSkipDepth = ExecDepth;                           \
+        }                                                         \
+    } while (0)
+
+/* An error under ON ERROR SKIP/IGNORE abandons the rest of the statement and
+ * carries on with the next one, as the interpreter does: the operand stack
+ * goes back to the frame's base, FUNCTION depth is recounted (the error may
+ * have come from an interpreter FUNCTION a bridged call ran). */
+static void bc_vm_skip_statement(BCVMState * vm, int base_exec_depth) {
+    int depth = base_exec_depth;
+    for (int i = 0; i < vm->csp; i++) {
+        uint16_t idx = vm->call_stack[i].subfun_idx;
+        if (idx < vm->compiler->subfun_count && vm->compiler->subfuns[idx].return_type) depth++;
+    }
+    ExecDepth = depth;
+    vm->sp = vm->csp > 0 ? vm->call_stack[vm->csp - 1].saved_sp : -1;
+    vm->pc = vm->stmt_next ? vm->stmt_next : vm->bytecode + vm->compiler->lines_end;
+}
+
+/* The code of the line after the one pc is in, in a program without
+ * statement markers: the end of the program's lines when there is none, or
+ * NULL without the table of line starts. */
+static uint8_t * bc_vm_next_line_pc(BCVMState * vm) {
+    BCCompiler * cs = vm->compiler;
+    if (cs->stmt_markers || !cs->line_starts) return NULL;
+    uint32_t at = (uint32_t)(vm->pc - vm->bytecode), best = cs->lines_end;
+    for (uint16_t i = 0; i < cs->line_start_count; i++) {
+        uint32_t off = cs->line_starts[i];
+        if (off >= at && off < best) best = off;
+    }
+    return vm->bytecode + best;
+}
+
+/* Readies a program stopped by an error or a break for CONTINUE: it goes
+ * on where the statement it stopped in had got to (the next pass of a
+ * loop, the statement after a PAUSE or a bridged one), or else with the
+ * next statement, as the interpreter does (the next line, when the
+ * program has no statement markers). */
+void bc_vm_prepare_continue(BCVMState * vm) {
+    uint8_t * resume = vm->resume_pc;
+    uint8_t * next_line = bc_vm_next_line_pc(vm);
+    int sp = vm->sp;
+    bc_vm_skip_statement(vm, ExecDepth);
+    if (resume) {
+        vm->pc = resume;
+        vm->sp = sp;
+        vm->resume_pc = NULL;
+    } else if (next_line) {
+        vm->pc = next_line;
+    }
+}
+
 /* ======================================================================
  * bc_vm_execute — main dispatch loop using computed goto
  * ====================================================================== */
 void bc_vm_execute(BCVMState * vm) {
     jmp_buf saved_err_next;
     memcpy(saved_err_next, ErrNext, sizeof(jmp_buf));
+    int saved_exec_depth = ExecDepth;
 
 /* ---- Helper macros ---- */
 #define DISPATCH() goto * dispatch_table[*vm->pc++]
@@ -1696,7 +1879,7 @@ void bc_vm_execute(BCVMState * vm) {
 #define TOS_I() (vm->stack[vm->sp].i)
 #define TOS_F() (vm->stack[vm->sp].f)
 #define POP_NUMERIC_I() \
-    ((vm->sp < 0) ? (bc_vm_error(vm, "Stack underflow"), (int64_t)0) : (vm->stack_types[vm->sp] == T_NBR ? ({ MMFLOAT _x = vm->stack[vm->sp--].f; (_x >= 0) ? (int64_t)(_x + 0.5) : (int64_t)(_x - 0.5); }) : POP_I()))
+    ((vm->sp < 0) ? (bc_vm_error(vm, "Stack underflow"), (int64_t)0) : (vm->stack_types[vm->sp] == T_NBR ? ({ MMFLOAT _x = vm->stack[vm->sp--].f; bc_vm_float_to_int(vm, _x); }) : POP_I()))
 #define POP_NUMERIC_F() \
     ((vm->sp < 0) ? (bc_vm_error(vm, "Stack underflow"), (MMFLOAT)0) : (vm->stack_types[vm->sp] == T_NBR ? POP_F() : (MMFLOAT)POP_I()))
 
@@ -1741,6 +1924,17 @@ void bc_vm_execute(BCVMState * vm) {
         [OP_MUL_F] = &&op_mul_f,
         [OP_DIV_F] = &&op_div_f,
         [OP_POW_F] = &&op_pow_f,
+        [OP_POW_I] = &&op_pow_i,
+        [OP_POW_N] = &&op_pow_n,
+        [OP_ARITH_N] = &&op_arith_n,
+        [OP_CMP_N] = &&op_cmp_n,
+        [OP_NEG_N] = &&op_neg_n,
+        [OP_TO_I] = &&op_to_i,
+        [OP_TO_F] = &&op_to_f,
+        [OP_PRINT_NUM] = &&op_print_num,
+        [OP_LOCAL_LENGTH] = &&op_local_length,
+        [OP_GLOBAL_LENGTH] = &&op_global_length,
+        [OP_ARR_INIT] = &&op_arr_init,
         [OP_MOD_F] = &&op_mod_f,
 
         /* String Operations */
@@ -1799,6 +1993,7 @@ void bc_vm_execute(BCVMState * vm) {
         [OP_FOR_NEXT_I] = &&op_for_next_i,
         [OP_FOR_INIT_F] = &&op_for_init_f,
         [OP_FOR_NEXT_F] = &&op_for_next_f,
+        [OP_FOR_POP] = &&op_for_pop,
 
         /* SUB / FUNCTION */
         [OP_CALL_SUB] = &&op_call_sub,
@@ -1869,6 +2064,7 @@ void bc_vm_execute(BCVMState * vm) {
         [OP_STR_STR] = &&op_str_str,
         [OP_STR_CHR] = &&op_str_chr,
         [OP_STR_ASC] = &&op_str_asc,
+        [OP_STR_FILL_CHAR] = &&op_str_fill_char,
         [OP_STR_INSTR] = &&op_str_instr,
         [OP_STR_HEX] = &&op_str_hex,
         [OP_STR_OCT] = &&op_str_oct,
@@ -1902,6 +2098,8 @@ void bc_vm_execute(BCVMState * vm) {
         [OP_READ_S] = &&op_read_s,
         [OP_RESTORE] = &&op_restore,
         [OP_RESTORE_DATA] = &&op_restore_data,
+        [OP_TARGET] = &&op_target,
+        [OP_IRETURN] = &&op_ireturn,
 
         /* Additional string functions */
         [OP_STR_SPACE] = &&op_str_space,
@@ -1938,7 +2136,6 @@ void bc_vm_execute(BCVMState * vm) {
         [OP_PIN_WRITE] = &&op_pin_write,
         [OP_PWM] = &&op_pwm,
         [OP_SERVO] = &&op_servo,
-        [OP_FILE] = &&op_file,
         [OP_PIXEL_READ] = &&op_pixel_read,
         [OP_MATH_MULSHR] = &&op_math_mulshr,
         [OP_MATH_MULDIV] = &&op_math_muldiv,
@@ -1956,17 +2153,22 @@ void bc_vm_execute(BCVMState * vm) {
         [OP_BRIDGE_FUN_I] = &&op_bridge_fun_i,
         [OP_BRIDGE_FUN_F] = &&op_bridge_fun_f,
         [OP_BRIDGE_FUN_S] = &&op_bridge_fun_s,
+        [OP_SHADOW] = &&op_shadow,
 
         /* Housekeeping */
         [OP_LINE] = &&op_line,
+        [OP_LINE_N] = &&op_line_n,
+        [OP_STMT] = &&op_stmt,
+        [OP_STMT_COUNT] = &&op_stmt_count,
         [OP_CHECKINT] = &&op_checkint,
         [OP_END] = &&op_end,
         [OP_HALT] = &&op_halt,
     };
 
     if (setjmp(ErrNext) != 0) {
-        if (OptionErrorSkip > 0) OptionErrorSkip--;
         ClearTempMemory();
+        vm->resume_pc = NULL;
+        bc_vm_skip_statement(vm, saved_exec_depth);
     }
 
     /* ---- Begin dispatch ---- */
@@ -2015,19 +2217,22 @@ op_push_one:
 
 op_load_i: {
     uint16_t slot = READ_U16();
-    PUSH_I(vm->globals[slot].i);
+    vm->global_valid[slot] = 1; /* in use: its interpreter variable is made at the next bridged statement */
+    PUSH_I(vm->gref[slot]->i);
     DISPATCH();
 }
 
 op_load_f: {
     uint16_t slot = READ_U16();
-    PUSH_F(vm->globals[slot].f);
+    vm->global_valid[slot] = 1; /* in use: its interpreter variable is made at the next bridged statement */
+    PUSH_F(vm->gref[slot]->f);
     DISPATCH();
 }
 
 op_load_s: {
     uint16_t slot = READ_U16();
-    uint8_t * s = vm->globals[slot].s;
+    uint8_t * s = vm->gref[slot]->s;
+    vm->global_valid[slot] = 1;
     PUSH_S(s ? s : vm_empty_string);
     DISPATCH();
 }
@@ -2035,9 +2240,9 @@ op_load_s: {
 op_store_i: {
     uint16_t slot = READ_U16();
     if (vm->stack_types[vm->sp] == T_NBR)
-        vm->globals[slot].i = (int64_t)POP_F();
+        vm->gref[slot]->i = (int64_t)POP_F();
     else
-        vm->globals[slot].i = POP_I();
+        vm->gref[slot]->i = POP_I();
     vm->global_valid[slot] = 1;
     DISPATCH();
 }
@@ -2045,9 +2250,9 @@ op_store_i: {
 op_store_f: {
     uint16_t slot = READ_U16();
     if (vm->stack_types[vm->sp] == T_INT)
-        vm->globals[slot].f = (MMFLOAT)POP_I();
+        vm->gref[slot]->f = (MMFLOAT)POP_I();
     else
-        vm->globals[slot].f = POP_F();
+        vm->gref[slot]->f = POP_F();
     vm->global_valid[slot] = 1;
     DISPATCH();
 }
@@ -2056,11 +2261,12 @@ op_store_s: {
     uint16_t slot = READ_U16();
     uint8_t * src = POP_S();
     /* Allocate persistent storage for this global string if needed */
-    if (!vm->globals[slot].s) {
-        vm->globals[slot].s = BC_ALLOC(STRINGSIZE);
-        if (!vm->globals[slot].s) bc_vm_error(vm, "Out of memory for string");
+    bc_vm_check_str_max(vm, vm->global_str_max[slot], src);
+    if (!vm->gref[slot]->s) {
+        vm->gref[slot]->s = BC_ALLOC(STRINGSIZE);
+        if (!vm->gref[slot]->s) bc_vm_error(vm, "Out of memory for string");
     }
-    Mstrcpy(vm->globals[slot].s, src);
+    Mstrcpy(vm->gref[slot]->s, src);
     vm->global_valid[slot] = 1;
     DISPATCH();
 }
@@ -2117,7 +2323,7 @@ op_load_arr_s: {
     for (int d = ndim - 1; d >= 0; d--)
         indices[d] = POP_NUMERIC_I();
     uint32_t off = calc_array_offset(vm, arr, indices, ndim);
-    PUSH_S((uint8_t *)arr->data + off * STRINGSIZE);
+    PUSH_S((uint8_t *)arr->data + off * bc_array_str_stride(arr));
     DISPATCH();
 }
 
@@ -2159,7 +2365,7 @@ op_store_arr_s: {
     for (int d = ndim - 1; d >= 0; d--)
         indices[d] = POP_NUMERIC_I();
     uint32_t off = calc_array_offset(vm, arr, indices, ndim);
-    Mstrcpy((uint8_t *)arr->data + off * STRINGSIZE, val);
+    bc_store_arr_str(vm, arr, off, val);
     DISPATCH();
 }
 
@@ -2183,9 +2389,8 @@ op_cvt_i2f:
     DISPATCH();
 
 op_cvt_f2i: {
-    /* Match MMBasic FloatToInt64: round half away from zero */
     MMFLOAT x = vm->stack[vm->sp].f;
-    vm->stack[vm->sp].i = (x >= 0) ? (int64_t)(x + 0.5) : (int64_t)(x - 0.5);
+    vm->stack[vm->sp].i = bc_vm_float_to_int(vm, x);
     vm->stack_types[vm->sp] = T_INT;
     DISPATCH();
 }
@@ -2233,6 +2438,7 @@ op_mod_i: {
 op_add_f: {
     MMFLOAT b = POP_F();
     vm->stack[vm->sp].f += b;
+    if (vm->stack[vm->sp].f == INFINITY) bc_vm_error(vm, "Overflow");
     DISPATCH();
 }
 
@@ -2245,6 +2451,7 @@ op_sub_f: {
 op_mul_f: {
     MMFLOAT b = POP_F();
     vm->stack[vm->sp].f *= b;
+    if (vm->stack[vm->sp].f == INFINITY) bc_vm_error(vm, "Overflow");
     DISPATCH();
 }
 
@@ -2252,14 +2459,154 @@ op_div_f: {
     MMFLOAT b = POP_F();
     if (b == 0.0) bc_vm_error(vm, "Divide by zero");
     vm->stack[vm->sp].f /= b;
+    if (vm->stack[vm->sp].f == INFINITY) bc_vm_error(vm, "Overflow");
     DISPATCH();
 }
 
 op_pow_f: {
     MMFLOAT b = POP_F();
     vm->stack[vm->sp].f = pow(vm->stack[vm->sp].f, b);
+    if (vm->stack[vm->sp].f == INFINITY) bc_vm_error(vm, "Overflow");
     DISPATCH();
 }
+
+op_pow_i: {
+    /* by squaring: at most 64 steps, unsigned so the wrap-around is defined */
+    uint64_t e = (uint64_t)POP_I();
+    uint64_t r = 1, b = (uint64_t)vm->stack[vm->sp].i;
+    while (e) {
+        if (e & 1) r *= b;
+        b *= b;
+        e >>= 1;
+    }
+    vm->stack[vm->sp].i = (int64_t)r;
+    DISPATCH();
+}
+
+/* ==================================================================
+     * Numbers typed at run time (see OP_POW_N in bytecode.h)
+     * ================================================================== */
+
+#define NUM_IS_INT(idx, kind) \
+    ((kind) == BC_KIND_TAG ? vm->stack_types[idx] == T_INT : (kind) == BC_KIND_INT)
+
+op_pow_n: {
+    uint8_t kinds = *vm->pc++;
+    BCValue * a = &vm->stack[vm->sp - 1];
+    BCValue * b = &vm->stack[vm->sp];
+    int ai = NUM_IS_INT(vm->sp - 1, kinds & 3);
+    int bi = NUM_IS_INT(vm->sp, (kinds >> 2) & 3);
+    vm->sp--;
+    if (ai && bi && b->i >= 0) {
+        uint64_t e = (uint64_t)b->i, r = 1, x = (uint64_t)a->i;
+        while (e) {
+            if (e & 1) r *= x;
+            x *= x;
+            e >>= 1;
+        }
+        a->i = (int64_t)r;
+        vm->stack_types[vm->sp] = T_INT;
+    } else if (ai && bi) {
+        a->f = pow((MMFLOAT)a->i, (MMFLOAT)b->i);
+        vm->stack_types[vm->sp] = T_NBR;
+    } else {
+        MMFLOAT x = ai ? (MMFLOAT)a->i : a->f;
+        MMFLOAT y = bi ? (MMFLOAT)b->i : b->f;
+        a->f = pow(x, y);
+        vm->stack_types[vm->sp] = T_NBR;
+        if (a->f == INFINITY) bc_vm_error(vm, "Overflow");
+    }
+    DISPATCH();
+}
+
+op_arith_n: {
+    uint8_t aop = *vm->pc++;
+    uint8_t kinds = *vm->pc++;
+    BCValue * a = &vm->stack[vm->sp - 1];
+    BCValue * b = &vm->stack[vm->sp];
+    int ai = NUM_IS_INT(vm->sp - 1, kinds & 3);
+    int bi = NUM_IS_INT(vm->sp, (kinds >> 2) & 3);
+    vm->sp--;
+    if (ai && bi) {
+        uint64_t x = (uint64_t)a->i, y = (uint64_t)b->i;
+        a->i = (int64_t)(aop == '+' ? x + y : aop == '-' ? x - y
+                                                         : x * y);
+        vm->stack_types[vm->sp] = T_INT;
+    } else {
+        MMFLOAT x = ai ? (MMFLOAT)a->i : a->f;
+        MMFLOAT y = bi ? (MMFLOAT)b->i : b->f;
+        /* as the interpreter: + and * overflow to an error, - does not */
+        a->f = aop == '+' ? x + y : aop == '-' ? x - y
+                                               : x * y;
+        vm->stack_types[vm->sp] = T_NBR;
+        if (aop != '-' && a->f == INFINITY) bc_vm_error(vm, "Overflow");
+    }
+    DISPATCH();
+}
+
+op_cmp_n: {
+    uint8_t rel = *vm->pc++;
+    uint8_t kinds = *vm->pc++;
+    BCValue * a = &vm->stack[vm->sp - 1];
+    BCValue * b = &vm->stack[vm->sp];
+    int ai = NUM_IS_INT(vm->sp - 1, kinds & 3);
+    int bi = NUM_IS_INT(vm->sp, (kinds >> 2) & 3);
+    int c;
+    if (ai && bi)
+        c = (a->i > b->i) - (a->i < b->i);
+    else {
+        MMFLOAT x = ai ? (MMFLOAT)a->i : a->f;
+        MMFLOAT y = bi ? (MMFLOAT)b->i : b->f;
+        c = (x > y) - (x < y);
+    }
+    vm->sp--;
+    switch (rel) {
+    case '=':
+        c = (c == 0);
+        break;
+    case 'n':
+        c = (c != 0);
+        break;
+    case '<':
+        c = (c < 0);
+        break;
+    case '>':
+        c = (c > 0);
+        break;
+    case 'l':
+        c = (c <= 0);
+        break;
+    default:
+        c = (c >= 0);
+        break;
+    }
+    a->i = c;
+    vm->stack_types[vm->sp] = T_INT;
+    DISPATCH();
+}
+
+op_neg_n:
+    if (vm->stack_types[vm->sp] == T_INT)
+        vm->stack[vm->sp].i = (int64_t)(0 - (uint64_t)vm->stack[vm->sp].i);
+    else
+        vm->stack[vm->sp].f = -vm->stack[vm->sp].f;
+    DISPATCH();
+
+op_to_i:
+    if (vm->stack_types[vm->sp] != T_INT) {
+        vm->stack[vm->sp].i = bc_vm_float_to_int(vm, vm->stack[vm->sp].f);
+        vm->stack_types[vm->sp] = T_INT;
+    }
+    DISPATCH();
+
+op_to_f:
+    if (vm->stack_types[vm->sp] == T_INT) {
+        vm->stack[vm->sp].f = (MMFLOAT)vm->stack[vm->sp].i;
+        vm->stack_types[vm->sp] = T_NBR;
+    }
+    DISPATCH();
+
+#undef NUM_IS_INT
 
 op_mod_f: {
     MMFLOAT b = POP_F();
@@ -2485,14 +2832,14 @@ op_ge_s: {
 
 op_jmp: {
     int16_t offset = READ_I16();
-    if (offset < 0) bc_vm_poll_interrupts();
-    vm->pc += offset;
+    vm->pc = offset < 0 ? bc_vm_poll_interrupts(vm, vm->pc + offset) : vm->pc + offset;
     DISPATCH();
 }
 
 op_jmp_abs: {
     uint32_t addr = READ_U32();
-    vm->pc = vm->bytecode + addr;
+    uint8_t * to = vm->bytecode + addr;
+    vm->pc = to < vm->pc ? bc_vm_poll_interrupts(vm, to) : to; /* a GOTO back may make a loop */
     DISPATCH();
 }
 
@@ -2500,8 +2847,7 @@ op_jz: {
     int16_t offset = READ_I16();
     int64_t val = POP_NUMERIC_I();
     if (val == 0) {
-        if (offset < 0) bc_vm_poll_interrupts();
-        vm->pc += offset;
+        vm->pc = offset < 0 ? bc_vm_poll_interrupts(vm, vm->pc + offset) : vm->pc + offset;
     }
     DISPATCH();
 }
@@ -2510,8 +2856,7 @@ op_jnz: {
     int16_t offset = READ_I16();
     int64_t val = POP_NUMERIC_I();
     if (val != 0) {
-        if (offset < 0) bc_vm_poll_interrupts();
-        vm->pc += offset;
+        vm->pc = offset < 0 ? bc_vm_poll_interrupts(vm, vm->pc + offset) : vm->pc + offset;
     }
     DISPATCH();
 }
@@ -2545,8 +2890,7 @@ op_jcmp_i: {
         bc_vm_error(vm, "Invalid JCMP_I relation %u", (unsigned)rel);
     }
     if (take) {
-        if (offset < 0) bc_vm_poll_interrupts();
-        vm->pc += offset;
+        vm->pc = offset < 0 ? bc_vm_poll_interrupts(vm, vm->pc + offset) : vm->pc + offset;
     }
     DISPATCH();
 }
@@ -2580,8 +2924,7 @@ op_jcmp_f: {
         bc_vm_error(vm, "Invalid JCMP_F relation %u", (unsigned)rel);
     }
     if (take) {
-        if (offset < 0) bc_vm_poll_interrupts();
-        vm->pc += offset;
+        vm->pc = offset < 0 ? bc_vm_poll_interrupts(vm, vm->pc + offset) : vm->pc + offset;
     }
     DISPATCH();
 }
@@ -2602,13 +2945,14 @@ op_mov_var: {
         uint8_t * st;
         src = bc_vm_local_cell(vm, vm->frame_base + src_slot, &st);
     } else {
-        src = &vm->globals[src_slot];
+        src = vm->gref[src_slot];
+        vm->global_valid[src_slot] = 1;
     }
 
     if (dst_is_local) {
         dst = bc_vm_local_cell(vm, vm->frame_base + dst_slot, &dst_type);
     } else {
-        dst = &vm->globals[dst_slot];
+        dst = vm->gref[dst_slot];
     }
 
     switch (kind) {
@@ -2627,6 +2971,8 @@ op_mov_var: {
             vm->global_valid[dst_slot] = 1;
         break;
     case BC_MOV_STR:
+        bc_vm_check_str_max(vm, dst_is_local ? vm->local_str_max[vm->frame_base + dst_slot] : vm->global_str_max[dst_slot],
+                            src->s);
         if (!dst->s) {
             dst->s = BC_ALLOC(STRINGSIZE);
             if (!dst->s) bc_vm_error(vm, "Out of memory for string");
@@ -2655,7 +3001,7 @@ op_gosub: {
 
 op_return: {
     if (vm->gsp <= 0)
-        bc_vm_error(vm, "RETURN without GOSUB");
+        bc_vm_error(vm, "Nothing to return to");
     vm->gsp--;
     vm->pc = vm->gosub_stack[vm->gsp].return_pc;
     DISPATCH();
@@ -2678,6 +3024,7 @@ op_for_init_i: {
     int step_is_local = (raw_step & 0x8000) != 0;
     uint16_t step_slot = raw_step & 0x7FFF;
 
+    bc_vm_for_forget(vm, raw_var);
     if (vm->fsp >= VM_MAX_FOR)
         bc_vm_error(vm, "FOR stack overflow");
 
@@ -2692,18 +3039,14 @@ op_for_init_i: {
     vm->fsp++;
 
     /* Check if already past limit */
-    BCValue * var_ptr = var_is_local ? &vm->locals[vm->frame_base + var_slot] : &vm->globals[var_slot];
+    BCValue * var_ptr = var_is_local ? &vm->locals[vm->frame_base + var_slot] : vm->gref[var_slot];
     int64_t val = var_ptr->i;
-    int64_t lim = lim_is_local ? vm->locals[vm->frame_base + lim_slot].i : vm->globals[lim_slot].i;
-    int64_t step = step_is_local ? vm->locals[vm->frame_base + step_slot].i : vm->globals[step_slot].i;
-    if (step > 0 && val > lim) {
+    int64_t lim = lim_is_local ? vm->locals[vm->frame_base + lim_slot].i : vm->gref[lim_slot]->i;
+    int64_t step = step_is_local ? vm->locals[vm->frame_base + step_slot].i : vm->gref[step_slot]->i;
+    /* STEP 0 counts as upward, as in the interpreter */
+    if ((step >= 0 && val > lim) || (step < 0 && val < lim)) {
         vm->fsp--;
         vm->pc += exit_off;
-    } else if (step < 0 && val < lim) {
-        vm->fsp--;
-        vm->pc += exit_off;
-    } else if (step == 0) {
-        bc_vm_error(vm, "FOR step cannot be zero");
     }
     DISPATCH();
 }
@@ -2720,24 +3063,23 @@ op_for_next_i: {
     uint16_t lim_slot = raw_lim & 0x7FFF;
     int step_is_local = (raw_step & 0x8000) != 0;
     uint16_t step_slot = raw_step & 0x7FFF;
-    BCValue * var_ptr = var_is_local ? &vm->locals[vm->frame_base + var_slot] : &vm->globals[var_slot];
+    BCValue * var_ptr = var_is_local ? &vm->locals[vm->frame_base + var_slot] : vm->gref[var_slot];
 
-    int64_t step = step_is_local ? vm->locals[vm->frame_base + step_slot].i : vm->globals[step_slot].i;
+    int64_t step = step_is_local ? vm->locals[vm->frame_base + step_slot].i : vm->gref[step_slot]->i;
     var_ptr->i += step;
     if (!var_is_local) vm->global_valid[var_slot] = 1;
 
     int64_t val = var_ptr->i;
-    int64_t lim = lim_is_local ? vm->locals[vm->frame_base + lim_slot].i : vm->globals[lim_slot].i;
+    int64_t lim = lim_is_local ? vm->locals[vm->frame_base + lim_slot].i : vm->gref[lim_slot]->i;
 
     int past;
-    if (step > 0)
+    if (step >= 0)
         past = (val > lim);
     else
         past = (val < lim);
 
     if (!past) {
-        if (loop_off < 0) bc_vm_poll_interrupts();
-        vm->pc += loop_off;
+        vm->pc = loop_off < 0 ? bc_vm_poll_interrupts(vm, vm->pc + loop_off) : vm->pc + loop_off;
     } else {
         /* Loop done, pop for-stack */
         if (vm->fsp > 0) vm->fsp--;
@@ -2762,6 +3104,7 @@ op_for_init_f: {
     int step_is_local = (raw_step & 0x8000) != 0;
     uint16_t step_slot = raw_step & 0x7FFF;
 
+    bc_vm_for_forget(vm, raw_var);
     if (vm->fsp >= VM_MAX_FOR)
         bc_vm_error(vm, "FOR stack overflow");
 
@@ -2774,18 +3117,14 @@ op_for_init_f: {
     fe->var_type = T_NBR;
     vm->fsp++;
 
-    BCValue * var_ptr = var_is_local ? &vm->locals[vm->frame_base + var_slot] : &vm->globals[var_slot];
+    BCValue * var_ptr = var_is_local ? &vm->locals[vm->frame_base + var_slot] : vm->gref[var_slot];
     MMFLOAT val = var_ptr->f;
-    MMFLOAT lim = lim_is_local ? vm->locals[vm->frame_base + lim_slot].f : vm->globals[lim_slot].f;
-    MMFLOAT step = step_is_local ? vm->locals[vm->frame_base + step_slot].f : vm->globals[step_slot].f;
-    if (step > 0.0 && val > lim) {
+    MMFLOAT lim = lim_is_local ? vm->locals[vm->frame_base + lim_slot].f : vm->gref[lim_slot]->f;
+    MMFLOAT step = step_is_local ? vm->locals[vm->frame_base + step_slot].f : vm->gref[step_slot]->f;
+    /* STEP 0 counts as upward, as in the interpreter */
+    if ((step >= 0.0 && val > lim) || (step < 0.0 && val < lim)) {
         vm->fsp--;
         vm->pc += exit_off;
-    } else if (step < 0.0 && val < lim) {
-        vm->fsp--;
-        vm->pc += exit_off;
-    } else if (step == 0.0) {
-        bc_vm_error(vm, "FOR step cannot be zero");
     }
     DISPATCH();
 }
@@ -2802,27 +3141,31 @@ op_for_next_f: {
     uint16_t lim_slot = raw_lim & 0x7FFF;
     int step_is_local = (raw_step & 0x8000) != 0;
     uint16_t step_slot = raw_step & 0x7FFF;
-    BCValue * var_ptr = var_is_local ? &vm->locals[vm->frame_base + var_slot] : &vm->globals[var_slot];
+    BCValue * var_ptr = var_is_local ? &vm->locals[vm->frame_base + var_slot] : vm->gref[var_slot];
 
-    MMFLOAT step = step_is_local ? vm->locals[vm->frame_base + step_slot].f : vm->globals[step_slot].f;
+    MMFLOAT step = step_is_local ? vm->locals[vm->frame_base + step_slot].f : vm->gref[step_slot]->f;
     var_ptr->f += step;
     if (!var_is_local) vm->global_valid[var_slot] = 1;
 
     MMFLOAT val = var_ptr->f;
-    MMFLOAT lim = lim_is_local ? vm->locals[vm->frame_base + lim_slot].f : vm->globals[lim_slot].f;
+    MMFLOAT lim = lim_is_local ? vm->locals[vm->frame_base + lim_slot].f : vm->gref[lim_slot]->f;
 
     int past;
-    if (step > 0.0)
+    if (step >= 0.0)
         past = (val > lim);
     else
         past = (val < lim);
 
     if (!past) {
-        if (loop_off < 0) bc_vm_poll_interrupts();
-        vm->pc += loop_off;
+        vm->pc = loop_off < 0 ? bc_vm_poll_interrupts(vm, vm->pc + loop_off) : vm->pc + loop_off;
     } else {
         if (vm->fsp > 0) vm->fsp--;
     }
+    DISPATCH();
+}
+
+op_for_pop: {
+    if (vm->fsp > 0) vm->fsp--;
     DISPATCH();
 }
 
@@ -2837,8 +3180,11 @@ op_call_sub: {
     if (idx >= vm->compiler->subfun_count)
         bc_vm_error(vm, "Invalid SUB index %d", idx);
 
-    if (vm->csp >= VM_MAX_CALL)
-        bc_vm_error(vm, "Call stack overflow");
+    if (vm->csp >= VM_MAX_CALL) {
+        /* reported on the SUB/FUNCTION's own line, as the interpreter does */
+        if (vm->compiler->subfuns[idx].line) vm->current_line = vm->compiler->subfuns[idx].line;
+        bc_vm_error(vm, "Too many nested SUB/FUN");
+    }
 
     BCSubFun * sf = &vm->compiler->subfuns[idx];
 
@@ -2849,8 +3195,10 @@ op_call_sub: {
     cf->locals_top = vm->locals_top;
     cf->for_sp = vm->fsp;
     cf->saved_sp = vm->sp - nargs; /* SP after popping args */
+    cf->stmt_next = vm->stmt_next;
     cf->nlocals = sf->nlocals;
     cf->subfun_idx = idx;
+    cf->is_interrupt = 0;
     vm->csp++;
 
     /* Set new frame base */
@@ -2866,12 +3214,13 @@ op_call_sub: {
         uint8_t arg_type = vm->stack_types[vm->sp];
         uint8_t param_type = (i < sf->nparams && i < BC_MAX_PARAMS) ? sf->param_types[i] : arg_type;
         if (param_type == 0) param_type = arg_type;
-        if (arg_type == BC_STK_SREF_G || arg_type == BC_STK_SREF_L ||
-            arg_type == BC_STK_SREF_AELEM) {
+        if (arg_type == BC_STK_SREF_G || arg_type == BC_STK_SREF_L || arg_type == BC_STK_SREF_AELEM ||
+            arg_type == BC_STK_SREF_SELEM) {
             bc_vm_bind_scalar_ref(vm, cf, slot, param_type);
             continue;
         }
         vm->local_ref_val[slot] = NULL;
+        vm->local_str_max[slot] = 0;
         if (i < sf->nparams && i < BC_MAX_PARAMS && sf->param_is_array[i]) {
             BCArray * src;
             if (!bc_stack_type_matches_array_param(arg_type, param_type))
@@ -2913,8 +3262,11 @@ op_call_fun: {
     if (idx >= vm->compiler->subfun_count)
         bc_vm_error(vm, "Invalid FUNCTION index %d", idx);
 
-    if (vm->csp >= VM_MAX_CALL)
-        bc_vm_error(vm, "Call stack overflow");
+    if (vm->csp >= VM_MAX_CALL) {
+        /* reported on the SUB/FUNCTION's own line, as the interpreter does */
+        if (vm->compiler->subfuns[idx].line) vm->current_line = vm->compiler->subfuns[idx].line;
+        bc_vm_error(vm, "Too many nested SUB/FUN");
+    }
 
     BCSubFun * sf = &vm->compiler->subfuns[idx];
 
@@ -2925,9 +3277,12 @@ op_call_fun: {
     cf->locals_top = vm->locals_top;
     cf->for_sp = vm->fsp;
     cf->saved_sp = vm->sp - nargs; /* Where SP should be after popping args (return val goes here+1) */
+    cf->stmt_next = vm->stmt_next;
     cf->nlocals = sf->nlocals;
     cf->subfun_idx = idx;
+    cf->is_interrupt = 0;
     vm->csp++;
+    ExecDepth++; /* a FUNCTION body runs one deeper, as in the interpreter */
 
     int new_base = vm->locals_top;
     vm->frame_base = new_base;
@@ -2940,12 +3295,13 @@ op_call_fun: {
         uint8_t arg_type = vm->stack_types[vm->sp];
         uint8_t param_type = (i < sf->nparams && i < BC_MAX_PARAMS) ? sf->param_types[i] : arg_type;
         if (param_type == 0) param_type = arg_type;
-        if (arg_type == BC_STK_SREF_G || arg_type == BC_STK_SREF_L ||
-            arg_type == BC_STK_SREF_AELEM) {
+        if (arg_type == BC_STK_SREF_G || arg_type == BC_STK_SREF_L || arg_type == BC_STK_SREF_AELEM ||
+            arg_type == BC_STK_SREF_SELEM) {
             bc_vm_bind_scalar_ref(vm, cf, slot, param_type);
             continue;
         }
         vm->local_ref_val[slot] = NULL;
+        vm->local_str_max[slot] = 0;
         if (i < sf->nparams && i < BC_MAX_PARAMS && sf->param_is_array[i]) {
             BCArray * src;
             if (!bc_stack_type_matches_array_param(arg_type, param_type))
@@ -3006,6 +3362,7 @@ op_enter_frame: {
             vm->local_types[idx] = T_INT;
             vm->local_array_is_alias[idx] = 0;
             vm->local_ref_val[idx] = NULL;
+            vm->local_str_max[idx] = 0;
             memset(&vm->local_arrays[idx], 0, sizeof(BCArray));
         }
     }
@@ -3071,7 +3428,22 @@ op_ret_sub: {
     vm->fsp = cf->for_sp;
     vm->sp = cf->saved_sp;
     vm->pc = cf->return_pc;
+    vm->stmt_next = cf->stmt_next;
+    if (cf->is_interrupt) bc_vm_interrupt_leave(vm);
     DISPATCH();
+}
+
+op_ireturn: {
+    uint8_t in_sub = *vm->pc++;
+    if (!vm->in_interrupt) bc_vm_error(vm, "Not in interrupt");
+    if (in_sub) {
+        /* the SUB's own return follows, and ends the interrupt */
+        if (vm->csp <= 0 || !vm->call_stack[vm->csp - 1].is_interrupt) bc_vm_error(vm, "Not in interrupt");
+        DISPATCH();
+    }
+    if (!vm->int_label_return || vm->csp <= 0 || !vm->call_stack[vm->csp - 1].is_interrupt)
+        bc_vm_error(vm, "Not in interrupt");
+    goto op_ret_sub;
 }
 
 op_ret_fun: {
@@ -3084,12 +3456,14 @@ op_ret_fun: {
     uint8_t ret_type = vm->stack_types[vm->sp];
 
     vm->csp--;
+    ExecDepth--;
     BCCallFrame * cf = &vm->call_stack[vm->csp];
     vm->frame_base = cf->frame_base;
     vm->locals_top = cf->locals_top;
     vm->fsp = cf->for_sp;
     vm->sp = cf->saved_sp;
     vm->pc = cf->return_pc;
+    vm->stmt_next = cf->stmt_next;
 
     /* Push return value onto the caller's stack */
     vm->sp++;
@@ -3156,6 +3530,7 @@ op_store_local_s: {
     uint8_t * lt;
     BCValue * cell = bc_vm_local_cell(vm, vm->frame_base + offset, &lt);
     uint8_t * src = POP_S();
+    bc_vm_check_str_max(vm, vm->local_str_max[vm->frame_base + offset], src);
     if (!cell->s) {
         cell->s = BC_ALLOC(STRINGSIZE);
         if (!cell->s) bc_vm_error(vm, "Out of memory for string");
@@ -3181,11 +3556,12 @@ op_pushref_l: {
 
 op_pushref_aelem: {
     uint16_t slot = READ_U16();
-    uint8_t is_local = *vm->pc++;
+    uint8_t flags = *vm->pc++;
     uint8_t ndim = *vm->pc++;
     BCArray * arr;
-    if (is_local) {
-        int idx = vm->frame_base + slot;
+    int idx = slot;
+    if (flags & 1) {
+        idx = vm->frame_base + slot;
         if (idx >= VM_MAX_LOCALS) bc_vm_error(vm, "Local array index out of range");
         arr = &vm->local_arrays[idx];
     } else {
@@ -3199,8 +3575,13 @@ op_pushref_aelem: {
     uint32_t off = calc_array_offset(vm, arr, indices, ndim);
     if (vm->sp + 1 >= VM_STACK_SIZE) bc_vm_error(vm, "Stack overflow");
     vm->sp++;
-    vm->stack[vm->sp].s = (uint8_t *)&arr->data[off];
-    vm->stack_types[vm->sp] = BC_STK_SREF_AELEM;
+    if (flags & 2) {
+        vm->stack[vm->sp].i = ((int64_t)(flags & 1) << 48) | ((int64_t)idx << 32) | off;
+        vm->stack_types[vm->sp] = BC_STK_SREF_SELEM;
+    } else {
+        vm->stack[vm->sp].s = (uint8_t *)&arr->data[off];
+        vm->stack_types[vm->sp] = BC_STK_SREF_AELEM;
+    }
     DISPATCH();
 }
 
@@ -3261,7 +3642,7 @@ op_load_local_arr_s: {
     for (int d = ndim - 1; d >= 0; d--)
         indices[d] = POP_NUMERIC_I();
     uint32_t off = calc_array_offset(vm, arr, indices, ndim);
-    PUSH_S((uint8_t *)arr->data + off * STRINGSIZE);
+    PUSH_S((uint8_t *)arr->data + off * bc_array_str_stride(arr));
     DISPATCH();
 }
 
@@ -3309,7 +3690,7 @@ op_store_local_arr_s: {
     for (int d = ndim - 1; d >= 0; d--)
         indices[d] = POP_NUMERIC_I();
     uint32_t off = calc_array_offset(vm, arr, indices, ndim);
-    Mstrcpy((uint8_t *)arr->data + off * STRINGSIZE, val);
+    bc_store_arr_str(vm, arr, off, val);
     DISPATCH();
 }
 
@@ -3321,6 +3702,11 @@ op_store_local_arr_s: {
      *   - Numbers get a trailing space
      *   - PRINT_SEMICOLON suppresses the trailing newline / separator
      * ================================================================== */
+
+op_print_num:
+    /* op_print_int and op_print_flt read the flags byte themselves */
+    if (vm->stack_types[vm->sp] == T_INT) goto op_print_int;
+    goto op_print_flt;
 
 op_print_int: {
     uint8_t flags = *vm->pc++;
@@ -3386,6 +3772,7 @@ op_dim_arr_i: {
     uint8_t ndim = *vm->pc++;
     BCArray * arr = &vm->arrays[slot];
     if (arr->data) bc_vm_error(vm, "Array already dimensioned");
+    vm->arrays_dirty = 1; /* the interpreter's variable points at it before the next bridged statement */
     arr->ndims = ndim;
     arr->elem_type = T_INT;
     uint32_t total = 1;
@@ -3394,9 +3781,9 @@ op_dim_arr_i: {
     for (int d = ndim - 1; d >= 0; d--)
         dims[d] = POP_NUMERIC_I();
     for (int d = 0; d < ndim; d++) {
-        if (dims[d] <= 0) bc_vm_error(vm, "Dimensions");
+        if (dims[d] <= g_OptionBase) bc_vm_error(vm, "Dimensions"); /* as findvar */
         arr->dims[d] = (int)dims[d];
-        total *= (uint32_t)(dims[d] + 1); /* 0..N inclusive */
+        total *= (uint32_t)(dims[d] + 1 - g_OptionBase); /* OPTION BASE..N inclusive */
     }
     arr->total_elements = total;
     arr->data = (BCValue *)BC_ALLOC(total * sizeof(BCValue));
@@ -3410,6 +3797,7 @@ op_dim_arr_f: {
     uint8_t ndim = *vm->pc++;
     BCArray * arr = &vm->arrays[slot];
     if (arr->data) bc_vm_error(vm, "Array already dimensioned");
+    vm->arrays_dirty = 1; /* the interpreter's variable points at it before the next bridged statement */
     arr->ndims = ndim;
     arr->elem_type = T_NBR;
     uint32_t total = 1;
@@ -3417,9 +3805,9 @@ op_dim_arr_f: {
     for (int d = ndim - 1; d >= 0; d--)
         dims[d] = POP_NUMERIC_I();
     for (int d = 0; d < ndim; d++) {
-        if (dims[d] <= 0) bc_vm_error(vm, "Dimensions");
+        if (dims[d] <= g_OptionBase) bc_vm_error(vm, "Dimensions"); /* as findvar */
         arr->dims[d] = (int)dims[d];
-        total *= (uint32_t)(dims[d] + 1);
+        total *= (uint32_t)(dims[d] + 1 - g_OptionBase); /* OPTION BASE..N inclusive */
     }
     arr->total_elements = total;
     arr->data = (BCValue *)BC_ALLOC(total * sizeof(BCValue));
@@ -3433,25 +3821,65 @@ op_dim_arr_s: {
     uint8_t ndim = *vm->pc++;
     BCArray * arr = &vm->arrays[slot];
     if (arr->data) bc_vm_error(vm, "Array already dimensioned");
+    vm->arrays_dirty = 1; /* the interpreter's variable points at it before the next bridged statement */
     arr->ndims = ndim;
     arr->elem_type = T_STR;
+    arr->str_stride = 0;
     uint32_t total = 1;
     int64_t dims[MAXDIM];
     for (int d = ndim - 1; d >= 0; d--)
         dims[d] = POP_NUMERIC_I();
     for (int d = 0; d < ndim; d++) {
-        if (dims[d] <= 0) bc_vm_error(vm, "Dimensions");
+        if (dims[d] <= g_OptionBase) bc_vm_error(vm, "Dimensions"); /* as findvar */
         arr->dims[d] = (int)dims[d];
-        total *= (uint32_t)(dims[d] + 1);
+        total *= (uint32_t)(dims[d] + 1 - g_OptionBase); /* OPTION BASE..N inclusive */
     }
     arr->total_elements = total;
-    /* Contiguous layout — `total * STRINGSIZE` bytes in one block.
-     * Matches the interpreter's g_vartbl string-array layout so the
-     * bridge adoption path (sync_mmbasic_to_vm) and bridged commands
-     * (Draw.c, etc.) can share the buffer with the VM. */
-    arr->data = (BCValue *)BC_ALLOC(total * STRINGSIZE);
+    /* Contiguous layout — `total * stride` bytes in one block, STRINGSIZE
+     * per element or LENGTH + 1 for a STATIC s$(n) LENGTH m. Matches the
+     * interpreter's string-array layout so the bridge adoption
+     * path (sync_mmbasic_to_vm) and bridged commands (Draw.c, etc.) can
+     * share the buffer with the VM. */
+    if (vm->global_str_max[slot]) arr->str_stride = (uint16_t)(vm->global_str_max[slot] + 1);
+    size_t esz = bc_array_str_stride(arr);
+    arr->data = (BCValue *)BC_ALLOC(total * esz);
     if (!arr->data) bc_vm_error(vm, "Out of memory for array");
-    memset(arr->data, 0, total * STRINGSIZE); /* length prefix 0 = empty */
+    memset(arr->data, 0, total * esz); /* length prefix 0 = empty */
+    DISPATCH();
+}
+
+op_local_length: {
+    uint16_t offset = READ_U16();
+    vm->local_str_max[vm->frame_base + offset] = (uint8_t)bc_vm_int_arg(vm, POP_NUMERIC_I(), 1, MAXSTRLEN);
+    DISPATCH();
+}
+
+op_global_length: {
+    uint16_t slot = READ_U16();
+    vm->global_str_max[slot] = (uint8_t)bc_vm_int_arg(vm, POP_NUMERIC_I(), 1, MAXSTRLEN);
+    bc_bridge_global_length(vm, slot, vm->global_str_max[slot]);
+    DISPATCH();
+}
+
+op_arr_init: {
+    /* `= (v0, v1, ...)` after DIM, LOCAL or STATIC: element k in storage
+     * order, as the interpreter fills the array; the END form checks the
+     * number of values against the array's size. */
+    uint8_t flags = READ_U8();
+    uint16_t slot = READ_U16();
+    uint16_t k = READ_U16();
+    BCArray * arr = (flags & BC_ARR_INIT_LOCAL) ? &vm->local_arrays[vm->frame_base + slot] : &vm->arrays[slot];
+    if (flags & BC_ARR_INIT_END) {
+        if (k != arr->total_elements) bc_vm_error(vm, "Number of initialising values");
+        DISPATCH();
+    }
+    if (k >= arr->total_elements) bc_vm_error(vm, "Number of initialising values");
+    if (arr->elem_type == T_STR)
+        bc_store_arr_str(vm, arr, k, POP_S());
+    else if (arr->elem_type == T_INT)
+        arr->data[k].i = POP_NUMERIC_I();
+    else
+        arr->data[k].f = POP_NUMERIC_F();
     DISPATCH();
 }
 
@@ -3472,17 +3900,20 @@ op_dim_local_arr_s: {
                                                      : T_NBR;
     arr->ndims = ndim;
     arr->elem_type = elem_type;
+    arr->str_stride = 0;
     uint32_t total = 1;
     int64_t dims[MAXDIM];
     for (int d = ndim - 1; d >= 0; d--)
         dims[d] = POP_NUMERIC_I();
     for (int d = 0; d < ndim; d++) {
-        if (dims[d] <= 0) bc_vm_error(vm, "Dimensions");
+        if (dims[d] <= g_OptionBase) bc_vm_error(vm, "Dimensions"); /* as findvar */
         arr->dims[d] = (int)dims[d];
-        total *= (uint32_t)(dims[d] + 1);
+        total *= (uint32_t)(dims[d] + 1 - g_OptionBase); /* OPTION BASE..N inclusive */
     }
     arr->total_elements = total;
-    size_t esz = (elem_type == T_STR) ? STRINGSIZE : sizeof(BCValue);
+    /* a LOCAL s$(n) LENGTH m array has elements of m + 1 bytes */
+    if (elem_type == T_STR && vm->local_str_max[idx]) arr->str_stride = (uint16_t)(vm->local_str_max[idx] + 1);
+    size_t esz = (elem_type == T_STR) ? bc_array_str_stride(arr) : sizeof(BCValue);
     arr->data = (BCValue *)BC_ALLOC(total * esz);
     if (!arr->data) bc_vm_error(vm, "Out of memory for array");
     memset(arr->data, 0, total * esz);
@@ -3495,7 +3926,7 @@ op_dim_local_arr_s: {
      * TYPE / STRUCT field access
      *
      * Compile-time resolved: each opcode carries the VM slot and a byte offset
-     * into g_vartbl[vi].val.s.  sync_mmbasic_to_vm (after the DIM bridge)
+     * into VREC(vi)->val.s.  sync_mmbasic_to_vm (after the DIM bridge)
      * caches the vartbl pointer into vm->arrays[slot].data so we don't call
      * findvar on every access.  If data is NULL the struct wasn't dimensioned
      * (or the bridge hasn't run yet) — that's a programmer error, not a silent
@@ -3570,7 +4001,7 @@ op_store_struct_field_s: {
      *
      * Pops ndim indices off the stack, uses vm->arrays[slot].dims[] to
      * compute a linear offset (same convention as MMBasic: OPTION BASE is
-     * applied by the interpreter when dims[] are copied from g_vartbl, so
+     * applied by the interpreter when dims[] are copied from the interpreter's variables, so
      * incoming indices are already base-adjusted — we just multiply).
      * Then reads/writes at base + linear * elem_size + offset.
      *
@@ -3766,6 +4197,8 @@ op_store_struct_nested_s: {
 
 /* Helper: get a rotating temp string buffer */
 #define STR_TEMP() vm_get_str_temp(vm)
+/* A string operand, with a NULL pointer read as the empty string */
+#define STR_ARG(p) bc_vm_str_arg(p)
 
 op_str_len: {
     /* LEN(str$) -> int */
@@ -3776,93 +4209,48 @@ op_str_len: {
 
 op_str_left: {
     /* LEFT$(str$, n) -> str$ */
-    int64_t n = POP_I();
-    uint8_t * s = POP_S();
-    uint8_t * temp = STR_TEMP();
-    int slen = s ? s[0] : 0;
-    if (n < 0) n = 0;
-    if (n > slen) n = slen;
-    temp[0] = (uint8_t)n;
-    if (n > 0) memcpy(&temp[1], &s[1], n);
-    PUSH_S(temp);
+    int64_t n = bc_vm_int_arg(vm, POP_I(), 0, MAXSTRLEN);
+    uint8_t * s = STR_ARG(POP_S());
+    PUSH_S(StrLeft(STR_TEMP(), s, (int)n));
     DISPATCH();
 }
 
 op_str_right: {
     /* RIGHT$(str$, n) -> str$ */
-    int64_t n = POP_I();
-    uint8_t * s = POP_S();
-    uint8_t * temp = STR_TEMP();
-    int slen = s ? s[0] : 0;
-    if (n < 0) n = 0;
-    if (n > slen) n = slen;
-    temp[0] = (uint8_t)n;
-    if (n > 0) memcpy(&temp[1], &s[1 + slen - (int)n], n);
-    PUSH_S(temp);
+    int64_t n = bc_vm_int_arg(vm, POP_I(), 0, MAXSTRLEN);
+    uint8_t * s = STR_ARG(POP_S());
+    PUSH_S(StrRight(STR_TEMP(), s, (int)n));
     DISPATCH();
 }
 
 op_str_mid2: {
     /* MID$(str$, start) -> str$ (from start to end) */
-    int64_t start = POP_I();
-    uint8_t * s = POP_S();
-    uint8_t * temp = STR_TEMP();
-    int slen = s ? s[0] : 0;
-    if (start < 1) start = 1;
-    if (start > slen) {
-        temp[0] = 0;
-        PUSH_S(temp);
-        DISPATCH();
-    }
-    int n = slen - (int)start + 1;
-    temp[0] = (uint8_t)n;
-    memcpy(&temp[1], &s[(int)start], n);
-    PUSH_S(temp);
+    int64_t start = bc_vm_int_arg(vm, POP_I(), 1, MAXSTRLEN);
+    uint8_t * s = STR_ARG(POP_S());
+    PUSH_S(StrMid(STR_TEMP(), s, (int)start, MAXSTRLEN));
     DISPATCH();
 }
 
 op_str_mid3: {
-    /* MID$(str$, start, len) -> str$ */
-    int64_t len = POP_I();
-    int64_t start = POP_I();
-    uint8_t * s = POP_S();
-    uint8_t * temp = STR_TEMP();
-    int slen = s ? s[0] : 0;
-    if (start < 1) start = 1;
-    if (start > slen || len <= 0) {
-        temp[0] = 0;
-        PUSH_S(temp);
-        DISPATCH();
-    }
-    int avail = slen - (int)start + 1;
-    if (len > avail) len = avail;
-    temp[0] = (uint8_t)len;
-    memcpy(&temp[1], &s[(int)start], (int)len);
-    PUSH_S(temp);
+    /* MID$(str$, start, len) -> str$; the interpreter checks the length first */
+    int64_t len = bc_vm_int_arg(vm, POP_I(), 0, MAXSTRLEN);
+    int64_t start = bc_vm_int_arg(vm, POP_I(), 1, MAXSTRLEN);
+    uint8_t * s = STR_ARG(POP_S());
+    PUSH_S(StrMid(STR_TEMP(), s, (int)start, (int)len));
     DISPATCH();
 }
 
 op_str_ucase: {
     /* UCASE$(str$) -> str$ */
-    uint8_t * s = POP_S();
-    uint8_t * temp = STR_TEMP();
-    int slen = s ? s[0] : 0;
-    temp[0] = (uint8_t)slen;
-    for (int i = 0; i < slen; i++)
-        temp[1 + i] = toupper(s[1 + i]);
-    PUSH_S(temp);
+    uint8_t * s = STR_ARG(POP_S());
+    PUSH_S(StrCase(STR_TEMP(), s, 1));
     DISPATCH();
 }
 
 op_str_lcase: {
     /* LCASE$(str$) -> str$ */
-    uint8_t * s = POP_S();
-    uint8_t * temp = STR_TEMP();
-    int slen = s ? s[0] : 0;
-    temp[0] = (uint8_t)slen;
-    for (int i = 0; i < slen; i++)
-        temp[1 + i] = tolower(s[1 + i]);
-    PUSH_S(temp);
+    uint8_t * s = STR_ARG(POP_S());
+    PUSH_S(StrCase(STR_TEMP(), s, 0));
     DISPATCH();
 }
 
@@ -3871,54 +4259,35 @@ op_str_lcase: {
      * ================================================================== */
 
 op_str_val: {
-    /* VAL(str$) -> float */
-    uint8_t * s = POP_S();
-    if (!s || s[0] == 0) {
-        PUSH_F(0.0);
-        DISPATCH();
-    }
+    /* VAL(str$) -> an integer or a float, as the string reads */
+    uint8_t * s = STR_ARG(POP_S());
     char tmp[STRINGSIZE + 1];
-    int slen = s[0];
-    memcpy(tmp, s + 1, slen);
-    tmp[slen] = '\0';
-    MMFLOAT v = (MMFLOAT)strtod(tmp, NULL);
-    PUSH_F(v);
+    memcpy(tmp, s + 1, s[0]);
+    tmp[s[0]] = '\0';
+    MMFLOAT f;
+    int64_t i;
+    if (StrVal((unsigned char *)tmp, &f, &i))
+        PUSH_F(f);
+    else
+        PUSH_I(i);
     DISPATCH();
 }
 
 op_str_str: {
-    /* STR$(n) -> str$ */
-    /* The argument could be int or float — check stack type */
+    /* STR$(n) -> str$; the argument is an integer or a float, by its stack type */
     uint8_t * temp = STR_TEMP();
-    if (vm->stack_types[vm->sp] == T_INT) {
-        int64_t v = POP_I();
-        char buf[64];
-        IntToStr(buf, v, 10);
-        int blen = (int)strlen(buf);
-        temp[0] = (uint8_t)blen;
-        memcpy(temp + 1, buf, blen);
-    } else {
-        MMFLOAT v = POP_F();
-        char buf[64];
-        FloatToStr(buf, v, 0, STR_AUTO_PRECISION, ' ');
-        /* Strip leading spaces */
-        char * bp = buf;
-        while (*bp == ' ') bp++;
-        int blen = (int)strlen(bp);
-        temp[0] = (uint8_t)blen;
-        memcpy(temp + 1, bp, blen);
-    }
+    if (vm->stack_types[vm->sp] == T_INT)
+        StrFormat(temp, 0, POP_I(), 1, 0, STR_AUTO_PRECISION, ' ');
+    else
+        StrFormat(temp, POP_F(), 0, 0, 0, STR_AUTO_PRECISION, ' ');
     PUSH_S(temp);
     DISPATCH();
 }
 
 op_str_chr: {
     /* CHR$(n%) -> str$ */
-    int64_t n = POP_I();
-    uint8_t * temp = STR_TEMP();
-    temp[0] = 1;
-    temp[1] = (uint8_t)(n & 0xFF);
-    PUSH_S(temp);
+    int64_t n = bc_vm_int_arg(vm, POP_I(), 0, 0xff);
+    PUSH_S(StrChar(STR_TEMP(), (int)n));
     DISPATCH();
 }
 
@@ -3933,84 +4302,47 @@ op_str_asc: {
     DISPATCH();
 }
 
+op_str_fill_char: {
+    /* STRING$(n, s$) takes the first character of s$; the interpreter refuses an empty one */
+    uint8_t * s = STR_ARG(POP_S());
+    if (s[0] == 0) bc_vm_error(vm, "Argument value: \"\"");
+    PUSH_I((int64_t)s[1]);
+    DISPATCH();
+}
+
 op_str_instr: {
     /* INSTR([start%,] haystack$, needle$) -> int (1-based, 0 if not found)
      * Followed by 1-byte arg count (2 or 3). */
     uint8_t nargs = *vm->pc++;
-    uint8_t * needle = POP_S();
-    uint8_t * haystack = POP_S();
+    uint8_t * needle = STR_ARG(POP_S());
+    uint8_t * haystack = STR_ARG(POP_S());
     int start = 0;
-    if (nargs >= 3) {
-        int64_t s = POP_I();
-        start = (s < 1) ? 0 : (int)(s - 1);
-    }
-    if (!haystack || !needle || haystack[0] == 0 || needle[0] == 0) {
-        PUSH_I(0);
-        DISPATCH();
-    }
-    int hlen = haystack[0], nlen = needle[0];
-    int found = 0;
-    for (int i = start; i <= hlen - nlen; i++) {
-        if (memcmp(&haystack[1 + i], &needle[1], nlen) == 0) {
-            found = i + 1; /* 1-based */
-            break;
-        }
-    }
-    PUSH_I((int64_t)found);
+    if (nargs >= 3) start = (int)bc_vm_int_arg(vm, POP_I(), 0, 255) - 1;
+    PUSH_I((int64_t)StrInstr(haystack, needle, start));
     DISPATCH();
 }
 
 op_str_hex: {
-    /* HEX$(n%) -> str$ */
+    /* HEX$(n%, width%) -> str$; the compiler pushes width 0 when it is absent */
+    int64_t width = bc_vm_int_arg(vm, POP_I(), 0, MAXSTRLEN);
     int64_t n = POP_I();
-    uint8_t * temp = STR_TEMP();
-    char buf[32];
-    if (n < 0) {
-        /* For negative numbers, print full 64-bit hex */
-        snprintf(buf, sizeof(buf), "%llX", (unsigned long long)(uint64_t)n);
-    } else {
-        snprintf(buf, sizeof(buf), "%llX", (unsigned long long)n);
-    }
-    int blen = (int)strlen(buf);
-    temp[0] = (uint8_t)blen;
-    memcpy(temp + 1, buf, blen);
-    PUSH_S(temp);
+    PUSH_S(StrHexOctBin(STR_TEMP(), (unsigned long long)n, (int)width, 16));
     DISPATCH();
 }
 
 op_str_oct: {
-    /* OCT$(n%) -> str$ */
+    /* OCT$(n%, width%) -> str$; the compiler pushes width 0 when it is absent */
+    int64_t width = bc_vm_int_arg(vm, POP_I(), 0, MAXSTRLEN);
     int64_t n = POP_I();
-    uint8_t * temp = STR_TEMP();
-    char buf[32];
-    snprintf(buf, sizeof(buf), "%llo", (unsigned long long)(uint64_t)n);
-    int blen = (int)strlen(buf);
-    temp[0] = (uint8_t)blen;
-    memcpy(temp + 1, buf, blen);
-    PUSH_S(temp);
+    PUSH_S(StrHexOctBin(STR_TEMP(), (unsigned long long)n, (int)width, 8));
     DISPATCH();
 }
 
 op_str_bin: {
-    /* BIN$(n%) -> str$ */
+    /* BIN$(n%, width%) -> str$; the compiler pushes width 0 when it is absent */
+    int64_t width = bc_vm_int_arg(vm, POP_I(), 0, MAXSTRLEN);
     int64_t n = POP_I();
-    uint8_t * temp = STR_TEMP();
-    uint64_t v = (uint64_t)n;
-    if (v == 0) {
-        temp[0] = 1;
-        temp[1] = '0';
-    } else {
-        char buf[65];
-        int pos = 0;
-        /* Find highest bit */
-        int bits = 64;
-        while (bits > 0 && !((v >> (bits - 1)) & 1)) bits--;
-        for (int i = bits - 1; i >= 0; i--)
-            buf[pos++] = ((v >> i) & 1) ? '1' : '0';
-        temp[0] = (uint8_t)pos;
-        memcpy(temp + 1, buf, pos);
-    }
-    PUSH_S(temp);
+    PUSH_S(StrHexOctBin(STR_TEMP(), (unsigned long long)n, (int)width, 2));
     DISPATCH();
 }
 
@@ -4020,57 +4352,58 @@ op_str_bin: {
 
 op_math_sin: {
     MMFLOAT v = POP_F();
-    PUSH_F(sin(v));
+    PUSH_F(mm_sin(v));
     DISPATCH();
 }
 
 op_math_cos: {
     MMFLOAT v = POP_F();
-    PUSH_F(cos(v));
+    PUSH_F(mm_cos(v));
     DISPATCH();
 }
 
 op_math_tan: {
     MMFLOAT v = POP_F();
-    PUSH_F(tan(v));
+    PUSH_F(mm_tan(v));
     DISPATCH();
 }
 
 op_math_atn: {
     MMFLOAT v = POP_F();
-    PUSH_F(atan(v));
+    PUSH_F(mm_atn(v));
     DISPATCH();
 }
 
 op_math_asin: {
     MMFLOAT v = POP_F();
-    PUSH_F(asin(v));
+    PUSH_F(mm_asin(v));
     DISPATCH();
 }
 
 op_math_acos: {
     MMFLOAT v = POP_F();
-    PUSH_F(acos(v));
+    PUSH_F(mm_acos(v));
     DISPATCH();
 }
 
 op_math_atan2: {
     MMFLOAT x = POP_F();
     MMFLOAT y = POP_F();
-    PUSH_F(atan2(y, x));
+    PUSH_F(mm_atan2(y, x));
     DISPATCH();
 }
 
 op_math_sqr: {
     MMFLOAT v = POP_F();
-    if (v < 0.0) bc_vm_error(vm, "SQR of negative number");
+    if (v < 0.0) bc_vm_error(vm, "Negative argument");
     PUSH_F(sqrt(v));
     DISPATCH();
 }
 
 op_math_log: {
     MMFLOAT v = POP_F();
-    if (v <= 0.0) bc_vm_error(vm, "LOG of non-positive number");
+    if (v == 0.0) bc_vm_error(vm, "Divide by zero");
+    if (v < 0.0) bc_vm_error(vm, "Negative argument");
     PUSH_F(log(v));
     DISPATCH();
 }
@@ -4109,23 +4442,23 @@ op_math_sgn: {
 }
 
 op_math_int: {
-    /* INT(x) = floor(x), returns float */
+    /* INT(x) = floor(x) as an integer: NaN, INF and beyond +-2^63 are "Number too large" */
     MMFLOAT v = POP_F();
-    PUSH_F(floor(v));
+    PUSH_I(FloatToInt64(floor(v)));
     DISPATCH();
 }
 
 op_math_fix: {
-    /* FIX(x) = truncate toward zero, returns int */
+    /* FIX(x) = truncate toward zero, returns int, range-checked as INT */
     MMFLOAT v = POP_F();
-    PUSH_I((int64_t)v);
+    PUSH_I(FloatToInt64(trunc(v)));
     DISPATCH();
 }
 
 op_math_cint: {
-    /* CINT(x) = round to nearest integer */
+    /* CINT(x) = round to nearest integer, half away from zero, range-checked */
     MMFLOAT v = POP_F();
-    PUSH_I((int64_t)(v + (v >= 0.0 ? 0.5 : -0.5)));
+    PUSH_I(FloatToInt64(v));
     DISPATCH();
 }
 
@@ -4169,7 +4502,7 @@ op_math_mulshr: {
     int bits = (int)POP_NUMERIC_I();
     int64_t b = POP_NUMERIC_I();
     int64_t a = POP_NUMERIC_I();
-    PUSH_I(bc_vm_mulshr_int(a, b, bits));
+    PUSH_I(mm_mulshr(a, b, bits));
     DISPATCH();
 }
 
@@ -4184,7 +4517,7 @@ op_math_muldiv: {
 op_math_sqrshr: {
     int bits = (int)POP_NUMERIC_I();
     int64_t a = POP_NUMERIC_I();
-    PUSH_I(bc_vm_mulshr_int(a, a, bits));
+    PUSH_I(mm_mulshr(a, a, bits));
     DISPATCH();
 }
 
@@ -4200,7 +4533,7 @@ op_math_mulshradd: {
     int bits = (int)POP_NUMERIC_I();
     int64_t b = POP_NUMERIC_I();
     int64_t a = POP_NUMERIC_I();
-    PUSH_I(bc_vm_mulshr_int(a, b, bits) + c);
+    PUSH_I(mm_mulshr(a, b, bits) + c);
     DISPATCH();
 }
 
@@ -4216,7 +4549,7 @@ op_inc_i: {
         if (idx >= VM_MAX_LOCALS) bc_vm_error(vm, "Local variable overflow");
         dst = &vm->locals[idx];
     } else {
-        dst = &vm->globals[slot];
+        dst = vm->gref[slot];
     }
 
     dst->i += delta;
@@ -4236,7 +4569,7 @@ op_inc_f: {
         if (idx >= VM_MAX_LOCALS) bc_vm_error(vm, "Local variable overflow");
         dst = &vm->locals[idx];
     } else {
-        dst = &vm->globals[slot];
+        dst = vm->gref[slot];
     }
 
     dst->f += delta;
@@ -4260,7 +4593,7 @@ op_read_i: {
     else if (item->type == T_NBR)
         val = (int64_t)item->value.f;
     else
-        bc_vm_error(vm, "Type mismatch in READ (expected number, got string)");
+        bc_vm_read_not_number(vm, item);
     PUSH_I(val);
     DISPATCH();
 }
@@ -4277,7 +4610,7 @@ op_read_f: {
     else if (item->type == T_INT)
         val = (MMFLOAT)item->value.i;
     else
-        bc_vm_error(vm, "Type mismatch in READ (expected number, got string)");
+        bc_vm_read_not_number(vm, item);
     PUSH_F(val);
     DISPATCH();
 }
@@ -4319,7 +4652,32 @@ op_restore: {
 
 op_restore_data: {
     uint16_t idx = READ_U16();
+    if (idx == 0xFFFF) bc_vm_error(vm, "Cannot find label");
     vm->data_ptr = idx;
+    DISPATCH();
+}
+
+op_target: {
+    /* GOTO, GOSUB or RESTORE to a line (or a label, for RESTORE) worked out
+     * at run time */
+    uint8_t how = READ_U8();
+    if (how == BC_TARGET_RESTORE_LABEL) {
+        vm->data_ptr = bc_vm_label_target(vm, POP_S())->data_index;
+        DISPATCH();
+    }
+    const BCLineTarget * t = bc_vm_line_target(vm, POP_I());
+    if (how == BC_TARGET_RESTORE) {
+        vm->data_ptr = t->data_index;
+        DISPATCH();
+    }
+    if (how == BC_TARGET_GOSUB) {
+        if (vm->gsp >= VM_MAX_GOSUB)
+            bc_vm_error(vm, "GOSUB stack overflow");
+        vm->gosub_stack[vm->gsp].return_pc = vm->pc;
+        vm->gsp++;
+    }
+    uint8_t * to = vm->bytecode + t->offset;
+    vm->pc = to < vm->pc ? bc_vm_poll_interrupts(vm, to) : to;
     DISPATCH();
 }
 
@@ -4329,32 +4687,24 @@ op_restore_data: {
 
 op_str_space: {
     /* SPACE$(n%) -> str$ of n spaces */
-    int64_t n = POP_I();
-    if (n < 0 || n > MAXSTRLEN) bc_vm_error(vm, "SPACE$ count out of range");
-    uint8_t * buf = STR_TEMP();
-    memset(buf + 1, ' ', (int)n);
-    buf[0] = (uint8_t)n;
-    PUSH_S(buf);
+    int64_t n = bc_vm_int_arg(vm, POP_I(), 0, MAXSTRLEN);
+    PUSH_S(StrFill(STR_TEMP(), ' ', (int)n));
     DISPATCH();
 }
 
 op_str_string: {
     /* STRING$(n%, char%) -> str$ of n copies of char */
     int64_t ch = POP_I();
-    int64_t n = POP_I();
-    if (n < 0 || n > MAXSTRLEN) bc_vm_error(vm, "STRING$ count out of range");
-    if (ch < 0 || ch > 255) bc_vm_error(vm, "STRING$ char out of range");
-    uint8_t * buf = STR_TEMP();
-    memset(buf + 1, (int)ch, (int)n);
-    buf[0] = (uint8_t)n;
-    PUSH_S(buf);
+    int64_t n = bc_vm_int_arg(vm, POP_I(), 0, MAXSTRLEN);
+    if (ch < 0 || ch > 255) bc_vm_error(vm, "Argument value: %lld", (long long)ch);
+    PUSH_S(StrFill(STR_TEMP(), (int)ch, (int)n));
     DISPATCH();
 }
 
 op_str_field3: {
     /* FIELD$(source$, field%, delims$), matching the common 3-arg form. */
     uint8_t * delims = POP_S();
-    int64_t field = POP_I();
+    int64_t field = bc_vm_int_arg(vm, POP_I(), 1, MAXSTRLEN);
     uint8_t * src = POP_S();
     uint8_t * out = STR_TEMP();
     int start = 1;
@@ -4440,19 +4790,15 @@ op_str_time: {
      * ================================================================== */
 
 op_rnd: {
-    /* RND -> float 0.0 <= x < 1.0
-     *
-     * Mirror Functions.c:fun_rnd exactly so a program that draws from
-     * RND in compiled code reads the same sequence as it would under
-     * the interpreter — e.g. Picovaders' noise%() array (`Int(Rnd*1000)`)
-     * fills with the same pitches in both engines. */
-    MMFLOAT f = (MMFLOAT)hal_random_u32() / (MMFLOAT)0x100000000;
-    PUSH_F(f);
+    /* RND -> float 0.0 <= x < 1.0, from the interpreter's RndVal, so a
+     * program that draws from RND reads the same sequence in both engines
+     * (e.g. Picovaders' noise%() array, `Int(Rnd*1000)`). */
+    PUSH_F(RndVal());
     DISPATCH();
 }
 
 op_timer: {
-    PUSH_F((MMFLOAT)(readusclock() - timeroffset) / 1000.0);
+    PUSH_F(TimerVal());
     DISPATCH();
 }
 
@@ -4522,7 +4868,9 @@ op_bridge_cmd: {
     uint16_t len = READ_U16();
     const uint8_t * tok = vm->pc;
     vm->pc += len;
+    vm->resume_pc = vm->pc; /* a stop in the statement goes on after it */
     bc_bridge_call_cmd(vm, tok, len);
+    vm->resume_pc = NULL;
     DISPATCH();
 }
 
@@ -4550,6 +4898,15 @@ op_bridge_fun_s: {
     const uint8_t * args = vm->pc;
     vm->pc += arg_len;
     bc_bridge_call_fun(vm, fun_idx, args, arg_len, T_STR);
+    DISPATCH();
+}
+
+op_shadow: {
+    uint16_t kind = READ_U16();
+    uint16_t text_len = READ_U16();
+    const uint8_t * text = vm->pc;
+    vm->pc += text_len;
+    bc_bridge_shadow(vm, kind, text, text_len);
     DISPATCH();
 }
 
@@ -4616,11 +4973,10 @@ op_font: {
 }
 
 op_pause: {
-    int64_t ms = POP_NUMERIC_I();
-    if (ms < 0) bc_vm_error(vm, "Number out of bounds");
-    if (ms < 1) DISPATCH();
-    uint64_t until = readusclock() + (uint64_t)ms * 1000ULL;
-    while (readusclock() < until) CheckAbort();
+    uint8_t * op = vm->pc - 1;
+    MMFLOAT value = POP_NUMERIC_F();
+    uint8_t * next = bc_vm_pause(vm, op, value);
+    if (next) vm->pc = next;
     DISPATCH();
 }
 
@@ -4700,150 +5056,6 @@ op_servo: {
     DISPATCH();
 }
 
-op_file: {
-    uint8_t subop = *vm->pc++;
-    switch (subop) {
-    case BC_FILE_OPEN: {
-        int mode = *vm->pc++;
-        int fnbr = (int)READ_U16();
-        uint8_t * name = POP_S();
-        int len = name ? name[0] : 0;
-        char filename[STRINGSIZE + 1];
-        if (len <= 0 || len > STRINGSIZE) bc_vm_error(vm, "File name");
-        memcpy(filename, name + 1, len);
-        filename[len] = '\0';
-        vm_sys_file_open(filename, fnbr, mode);
-        break;
-    }
-    case BC_FILE_CLOSE: {
-        int fnbr = (int)READ_U16();
-        vm_sys_file_close(fnbr);
-        break;
-    }
-    case BC_FILE_PRINT_INT: {
-        int fnbr = (int)READ_U16();
-        int64_t val = POP_NUMERIC_I();
-        char num[64];
-        char out[80];
-        int pos = 0;
-        IntToStr(num, val, 10);
-        if (val >= 0) out[pos++] = ' ';
-        int len = (int)strlen(num);
-        memcpy(out + pos, num, len);
-        pos += len;
-        vm_sys_file_print_buf(fnbr, out, pos);
-        break;
-    }
-    case BC_FILE_PRINT_FLT: {
-        int fnbr = (int)READ_U16();
-        MMFLOAT val = (vm->stack_types[vm->sp] == T_INT) ? (MMFLOAT)POP_I() : POP_F();
-        char num[64];
-        char out[80];
-        int pos = 0;
-        FloatToStr(num, val, 0, STR_AUTO_PRECISION, ' ');
-        if (val >= 0.0) out[pos++] = ' ';
-        int len = (int)strlen(num);
-        int start = 0;
-        while (start < len && num[start] == ' ') start++;
-        memcpy(out + pos, num + start, len - start);
-        pos += len - start;
-        vm_sys_file_print_buf(fnbr, out, pos);
-        break;
-    }
-    case BC_FILE_PRINT_STR: {
-        int fnbr = (int)READ_U16();
-        uint8_t * val = POP_S();
-        vm_sys_file_print_str(fnbr, val);
-        break;
-    }
-    case BC_FILE_PRINT_NEWLINE: {
-        int fnbr = (int)READ_U16();
-        vm_sys_file_print_newline(fnbr);
-        break;
-    }
-    case BC_FILE_LINE_INPUT: {
-        uint8_t is_local = *vm->pc++;
-        uint16_t slot = READ_U16();
-        int fnbr = (int)READ_U16();
-        uint8_t * dest = bc_vm_string_lvalue(vm, is_local, slot);
-        vm_sys_file_line_input(fnbr, dest);
-        break;
-    }
-    case BC_FILE_DRIVE: {
-        uint8_t * s = POP_S();
-        int len = s ? s[0] : 0;
-        char drive[STRINGSIZE + 1];
-        if (len <= 0 || len > STRINGSIZE) bc_vm_error(vm, "Invalid disk");
-        memcpy(drive, s + 1, len);
-        drive[len] = '\0';
-        vm_sys_file_drive(drive);
-        break;
-    }
-    case BC_FILE_SEEK: {
-        int fnbr = (int)READ_U16();
-        int position = (int)POP_NUMERIC_I();
-        vm_sys_file_seek(fnbr, position);
-        break;
-    }
-    case BC_FILE_MKDIR:
-    case BC_FILE_CHDIR:
-    case BC_FILE_RMDIR:
-    case BC_FILE_KILL: {
-        uint8_t * s = POP_S();
-        int len = s ? s[0] : 0;
-        char path[STRINGSIZE + 1];
-        if (len <= 0 || len > STRINGSIZE) bc_vm_error(vm, "File name");
-        memcpy(path, s + 1, len);
-        path[len] = '\0';
-        if (subop == BC_FILE_MKDIR)
-            vm_sys_file_mkdir(path);
-        else if (subop == BC_FILE_CHDIR)
-            vm_sys_file_chdir(path);
-        else if (subop == BC_FILE_RMDIR)
-            vm_sys_file_rmdir(path);
-        else
-            vm_sys_file_kill(path);
-        break;
-    }
-    case BC_FILE_RENAME: {
-        uint8_t * new_s = POP_S();
-        uint8_t * old_s = POP_S();
-        int old_len = old_s ? old_s[0] : 0;
-        int new_len = new_s ? new_s[0] : 0;
-        char old_name[STRINGSIZE + 1];
-        char new_name[STRINGSIZE + 1];
-        if (old_len <= 0 || old_len > STRINGSIZE || new_len <= 0 || new_len > STRINGSIZE)
-            bc_vm_error(vm, "File name");
-        memcpy(old_name, old_s + 1, old_len);
-        old_name[old_len] = '\0';
-        memcpy(new_name, new_s + 1, new_len);
-        new_name[new_len] = '\0';
-        vm_sys_file_rename(old_name, new_name);
-        break;
-    }
-    case BC_FILE_COPY: {
-        int mode = *vm->pc++;
-        uint8_t * to_s = POP_S();
-        uint8_t * from_s = POP_S();
-        int from_len = from_s ? from_s[0] : 0;
-        int to_len = to_s ? to_s[0] : 0;
-        char from_name[STRINGSIZE + 1];
-        char to_name[STRINGSIZE + 1];
-        if (from_len <= 0 || from_len > STRINGSIZE || to_len <= 0 || to_len > STRINGSIZE)
-            bc_vm_error(vm, "File name");
-        memcpy(from_name, from_s + 1, from_len);
-        from_name[from_len] = '\0';
-        memcpy(to_name, to_s + 1, to_len);
-        to_name[to_len] = '\0';
-        vm_sys_file_copy(from_name, to_name, mode);
-        break;
-    }
-    default:
-        bc_vm_error(vm, "Invalid file syscall");
-    }
-    DISPATCH();
-}
-
 op_rgb: {
     int b = (int)POP_I();
     int g = (int)POP_I();
@@ -4887,7 +5099,7 @@ op_fast_loop: {
         memcpy(&slot, vm->pc, 2);
         vm->pc += 2;
         global_slots[i] = slot;
-        regs[nlocals + i] = vm->globals[slot].i;
+        regs[nlocals + i] = vm->gref[slot]->i;
     }
 
     /* Load array references */
@@ -4941,8 +5153,9 @@ op_fast_loop: {
         }
 
         case ROP_CHECKINT:
+            /* registers hold the loop's variables: an interrupt waits for
+             * the loop to end */
             CheckAbort();
-            check_interrupt();
             break;
 
         /* --- Integer arithmetic --- */
@@ -4981,6 +5194,7 @@ op_fast_loop: {
             memcpy(&fa, &regs[a], 8);
             memcpy(&fb, &regs[b], 8);
             fr = fa + fb;
+            if (fr == INFINITY) bc_vm_error(vm, "Overflow");
             memcpy(&regs[d], &fr, 8);
             break;
         }
@@ -4999,6 +5213,7 @@ op_fast_loop: {
             memcpy(&fa, &regs[a], 8);
             memcpy(&fb, &regs[b], 8);
             fr = fa * fb;
+            if (fr == INFINITY) bc_vm_error(vm, "Overflow");
             memcpy(&regs[d], &fr, 8);
             break;
         }
@@ -5009,6 +5224,7 @@ op_fast_loop: {
             memcpy(&fb, &regs[b], 8);
             if (fb == 0.0) bc_vm_error(vm, "Divide by zero");
             fr = fa / fb;
+            if (fr == INFINITY) bc_vm_error(vm, "Overflow");
             memcpy(&regs[d], &fr, 8);
             break;
         }
@@ -5114,17 +5330,17 @@ op_fast_loop: {
         }
         case ROP_SQRSHR: {
             uint8_t d = *rpc++, a = *rpc++, bits = *rpc++;
-            regs[d] = bc_vm_mulshr_int(regs[a], regs[a], (int)regs[bits]);
+            regs[d] = mm_mulshr(regs[a], regs[a], (int)regs[bits]);
             break;
         }
         case ROP_MULSHR: {
             uint8_t d = *rpc++, a = *rpc++, b = *rpc++, bits = *rpc++;
-            regs[d] = bc_vm_mulshr_int(regs[a], regs[b], (int)regs[bits]);
+            regs[d] = mm_mulshr(regs[a], regs[b], (int)regs[bits]);
             break;
         }
         case ROP_MULSHRADD: {
             uint8_t d = *rpc++, a = *rpc++, b = *rpc++, bits = *rpc++, c = *rpc++;
-            regs[d] = bc_vm_mulshr_int(regs[a], regs[b], (int)regs[bits]) + regs[c];
+            regs[d] = mm_mulshr(regs[a], regs[b], (int)regs[bits]) + regs[c];
             break;
         }
 
@@ -5232,36 +5448,36 @@ op_fast_loop: {
         case ROP_LOAD_ARR_I: {
             uint8_t d = *rpc++, ai = *rpc++, ir = *rpc++;
             BCArray * a = arr_ptrs[ai];
-            int64_t idx = regs[ir];
+            int64_t idx = regs[ir] - g_OptionBase;
             if (idx < 0 || idx >= (int64_t)a->total_elements)
-                bc_vm_error(vm, "Array index out of bounds (%lld)", (long long)idx);
+                bc_vm_error(vm, "Index out of bounds");
             regs[d] = a->data[idx].i;
             break;
         }
         case ROP_STORE_ARR_I: {
             uint8_t vr = *rpc++, ai = *rpc++, ir = *rpc++;
             BCArray * a = arr_ptrs[ai];
-            int64_t idx = regs[ir];
+            int64_t idx = regs[ir] - g_OptionBase;
             if (idx < 0 || idx >= (int64_t)a->total_elements)
-                bc_vm_error(vm, "Array index out of bounds (%lld)", (long long)idx);
+                bc_vm_error(vm, "Index out of bounds");
             a->data[idx].i = regs[vr];
             break;
         }
         case ROP_LOAD_ARR_F: {
             uint8_t d = *rpc++, ai = *rpc++, ir = *rpc++;
             BCArray * a = arr_ptrs[ai];
-            int64_t idx = regs[ir];
+            int64_t idx = regs[ir] - g_OptionBase;
             if (idx < 0 || idx >= (int64_t)a->total_elements)
-                bc_vm_error(vm, "Array index out of bounds (%lld)", (long long)idx);
+                bc_vm_error(vm, "Index out of bounds");
             memcpy(&regs[d], &a->data[idx].f, 8);
             break;
         }
         case ROP_STORE_ARR_F: {
             uint8_t vr = *rpc++, ai = *rpc++, ir = *rpc++;
             BCArray * a = arr_ptrs[ai];
-            int64_t idx = regs[ir];
+            int64_t idx = regs[ir] - g_OptionBase;
             if (idx < 0 || idx >= (int64_t)a->total_elements)
-                bc_vm_error(vm, "Array index out of bounds (%lld)", (long long)idx);
+                bc_vm_error(vm, "Index out of bounds");
             memcpy(&a->data[idx].f, &regs[vr], 8);
             break;
         }
@@ -5283,7 +5499,7 @@ fast_loop_done:
 
     /* Write back globals */
     for (int i = 0; i < nglobals; i++) {
-        vm->globals[global_slots[i]].i = regs[nlocals + i];
+        vm->gref[global_slots[i]]->i = regs[nlocals + i];
         vm->global_valid[global_slots[i]] = 1;
     }
 
@@ -5299,20 +5515,47 @@ fast_loop_done:
 op_line: {
     uint16_t lineno = READ_U16();
     vm->current_line = lineno;
+    vm->trace_ring[vm->trace_idx++ & (BC_TRACE_RING - 1)] = lineno;
     DISPATCH();
 }
 
+op_line_n: {
+    /* Only a program with OP_LINE_N markers can turn TRACE on: TRACE and
+     * EXECUTE both select them. */
+    uint16_t lineno = READ_U16();
+    uint16_t next = READ_U16();
+    vm->current_line = lineno;
+    vm->trace_ring[vm->trace_idx++ & (BC_TRACE_RING - 1)] = lineno;
+    if (TraceOn) bc_vm_trace_print(lineno);
+    vm->stmt_next = next == BC_STMT_NO_NEXT ? NULL : vm->pc + next;
+    BC_COUNT_SKIP_STATEMENT();
+    DISPATCH();
+}
+
+op_stmt: {
+    uint16_t next = READ_U16();
+    vm->stmt_next = next == BC_STMT_NO_NEXT ? NULL : vm->pc + next;
+    BC_COUNT_SKIP_STATEMENT();
+    DISPATCH();
+}
+
+op_stmt_count:
+    BC_COUNT_SKIP_STATEMENT();
+    DISPATCH();
+
 op_checkint:
     CheckAbort();
-    check_interrupt();
+    vm->pc = bc_vm_take_interrupt(vm, vm->pc);
     DISPATCH();
 
 op_end:
+    ExecDepth = saved_exec_depth;
     memcpy(ErrNext, saved_err_next, sizeof(jmp_buf));
     return;
 
 op_halt:
     vm_output(vm, "STOP\r\n");
+    ExecDepth = saved_exec_depth;
     memcpy(ErrNext, saved_err_next, sizeof(jmp_buf));
     return;
 

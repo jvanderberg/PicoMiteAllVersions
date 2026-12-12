@@ -34,6 +34,12 @@ void * GetPSMemory(int size) {
     return NULL;
 }
 
+void PSHeapFreed(unsigned char * last) {
+    (void)last;
+}
+
+void PSHeapHintReset(void) {}
+
 /* PSRAM init stubs for ports that don't link psram.c (rp2040 ports
  * never run this code path since the call is inside #ifdef rp2350;
  * rp2350 WEB/VGA-WIFI ports' Option.PSRAM_CS_PIN stays 0 because the

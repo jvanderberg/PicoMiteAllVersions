@@ -245,6 +245,7 @@ void gpio_callback(unsigned int gpio, uint32_t events);
         };                                  \
     }
 extern int CheckPin(int pin, int action);
+extern unsigned int CFuncmSec;
 extern unsigned int CFuncInt1;
 extern unsigned int CFuncInt2;
 extern unsigned int CFuncInt3;
@@ -254,7 +255,6 @@ extern void CallCFuncInt2(void);
 extern void CallCFuncInt3(void);
 extern void CallCFuncInt4(void);
 
-extern int InterruptUsed;
 typedef enum {
     GPIO_Mode_IN = 0x00,  /*!< GPIO Input Mode */
     GPIO_Mode_OUT = 0x01, /*!< GPIO Output Mode */

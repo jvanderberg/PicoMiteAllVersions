@@ -83,7 +83,7 @@ int massage(char * buff) {
 void importfile(char * pp, char * tp, char ** p, uint32_t buf, int convertdebug, bool message) {
     int fnbr;
     char buff[256];
-    char qq[FF_MAX_LFN] = {0};
+    char qq[STRINGSIZE] = {0}; // the #INCLUDE name beside the program: BasicFileOpen checks the path's length
     int importlines = 0;
     int ignore = 0;
     char *fname, *sbuff, *op, *ip;
@@ -99,6 +99,7 @@ void importfile(char * pp, char * tp, char ** p, uint32_t buf, int convertdebug,
     q = &fname[strlen(fname) - 4];
     if (strcasecmp(q, ".inc") != 0) error("must be a .inc file");
     if (!(fname[1] == ':' && (fname[0] == 'A' || fname[0] == 'a' || fname[0] == 'B' || fname[0] == 'b'))) {
+        if (strlen(pp) + strlen(fname) >= sizeof(qq)) error("Pathname > % characters", FF_MAX_LFN - 1);
         strcpy(qq, pp);
         strcat(qq, fname);
     } else
@@ -239,7 +240,7 @@ void importfile(char * pp, char * tp, char ** p, uint32_t buf, int convertdebug,
 int FileLoadCMM2Program(char * fname, bool message) {
     int fnbr;
     char *p, *op, *ip, *buf, *sbuff, buff[STRINGSIZE];
-    char pp[FF_MAX_LFN] = {0};
+    char pp[FF_MAX_LFN + 4] = {0}; // the drive, the program's directory and a slash
     int c;
     int convertdebug = 1;
     int ignore = 0;

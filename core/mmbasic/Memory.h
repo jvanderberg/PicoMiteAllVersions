@@ -58,14 +58,40 @@ typedef enum _M_Req { M_PROG,
 
 extern void m_alloc(int type);
 extern void * GetMemory(int msize);
+extern void * GetSRAMMemory(int msize); // never from PSRAM (the variables' records)
 extern void * GetSystemMemory(int msize);
 extern void * GetTempMemory(int NbrBytes);
 extern void * GetTempStrMemory(void);
 extern void ClearTempMemory(void);
 extern void ClearSpecificTempMemory(void * addr);
-extern void TestStackOverflow(void);
+/* The stack check. StackWarn is 1K above the stack's floor (hal_stack_floor,
+   set by InitBasic); a check is one compare, and only a stack below StackWarn
+   calls StackNearLimit, which raises the overflow error below the floor and
+   otherwise keeps the lowest stack seen for a warning at the next prompt.
+   The address of a local stands for the stack pointer, on every port. */
+extern uintptr_t StackFloor, StackWarn, StackLow;
+extern int StackLowDepth;
+extern void StackInit(void);
+extern void StackNearLimit(uintptr_t stack);
+static inline __attribute__((always_inline)) void TestStackOverflow(void) {
+    char here;
+    if ((uintptr_t)&here < StackWarn) StackNearLimit((uintptr_t)&here);
+}
 extern void FreeMemory(unsigned char * addr);
 extern void InitHeap(bool all);
+extern void HeapHintsReset(void); // call after anything that rewrites mmap or psmap wholesale
+/* Heap search hints: every page above a hint is in use.  FreeMemory bumps
+   heap_frees; a search that sees it change while it ran stores NULL ("start
+   at the top") rather than a hint that could hide the pages just freed. */
+extern volatile unsigned int heap_frees;
+#define HEAP_SET_HINT(hint, value, frees0) \
+    do {                                   \
+        (hint) = (value);                  \
+        if (heap_frees != (frees0))        \
+            (hint) = NULL;                 \
+    } while (0)
+extern void PSHeapFreed(unsigned char * last);
+extern void PSHeapHintReset(void);
 extern unsigned char * HeapBottom(void);
 extern int FreeSpaceOnHeap(void);
 extern int LargestContiguousHeap(void);
@@ -77,6 +103,12 @@ extern void * GetAlignedMemory(int size);
 extern void FreeMemorySafe(void ** addr);
 extern int MemSize(void * addr);
 extern unsigned char * MMHeap;
+#ifdef HAL_PORT_PSRAM_MAP_IN_HEAP
+extern unsigned int * psmap;
+#else
+extern unsigned int psmap[];
+#endif
+extern const unsigned int psmap_size_bytes;
 /* Frame / layer buffers. VGA-family uses Write+Frame+SecondFrame+
  * Display+Layer+SecondLayer; SPI-LCD ports use Write+Frame+Layer+
  * Shadow plus a DMA channel handle. Declared as a universal extern
@@ -115,6 +147,11 @@ extern struct s_ctrl * Ctrl; // list of the controls
 #define PUSED 1 // flag that indicates that the page is in use
 #define PLAST 2 // flag to show that this is the last page in a single allocation
 
+/* Ports may lend adjacent, inactive peripheral buffers to the heap. */
+#ifndef HAL_PORT_HEAP_EXTRA_BYTES
+#define HAL_PORT_HEAP_EXTRA_BYTES 0
+#endif
+#define HEAP_MAP_WORDS ((HEAP_MEMORY_SIZE + HAL_PORT_HEAP_EXTRA_BYTES) / PAGESIZE / PAGESPERWORD)
 #define PAGESPERWORD ((sizeof(unsigned int) * 8) / PAGEBITS)
 
 #define MRoundUp(a) (((a) + (PAGESIZE - 1)) & (~(PAGESIZE - 1)))           // round up to the nearest page size      [position 131:9]

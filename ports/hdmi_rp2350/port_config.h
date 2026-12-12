@@ -1,9 +1,5 @@
-/*
- * ports/hdmi_rp2350/port_config.h — COMPILE=HDMI and HDMIUSB.
- *
- * Port-scoped compile-time constants. See ports/pico/port_config.h for
- * the mechanism; values below are plain #defines with no #ifdef gates.
- */
+/* Unified RP2350 HDMI port. HSTX and the optional CYW43 use separate
+ * GPIOs. The radio uses GP23/24/25/29 only when enabled at boot. */
 #ifndef PORT_CONFIG_H
 #define PORT_CONFIG_H
 
@@ -17,11 +13,18 @@
 #define HAL_PORT_GPIO_COUNT 48
 #define HAL_PORT_PIO_COUNT 3
 #define HAL_PORT_PULLDOWN_NEEDS_RESET 1
-/* HDMI uses HSTX peripheral for scanout; PIOs are free, audio I²S
- * goes on PIO 2. */
+/* HDMI + WiFi: HSTX scanout (no PIO), audio I²S on PIO 2 matching the
+ * legacy HDMI port's choice. The CYW43 bus PIO uses
+ * pio_claim_free_sm_and_add_program_for_gpio_range so it picks
+ * whichever PIO instance has a free SM — typically PIO 0 once I²S
+ * has claimed PIO 2. KNOWN ISSUE: combining HDMI HSTX + WiFi + I²S
+ * audio with high-numbered pins (>GP31) can hard-fault during boot;
+ * not yet root-caused. Use lower-numbered I²S pins or skip I²S on
+ * this port until the conflict is understood. */
 #define HAL_PORT_AUDIO_I2S_PIO_NUM 2
-/* HDMI HSTX scanout requires the higher 480p clock (Freq480P). */
-#define HAL_PORT_DEFAULT_CPU_SPEED_KHZ 315000
+/* The speed an unrunnable CPU speed falls back to: 252 MHz, the 640x480
+ * default (port_set_default_options), which every board runs. */
+#define HAL_PORT_DEFAULT_CPU_SPEED_KHZ 252000
 
 #define HAL_PORT_HAS_I2C_KEYPAD 0
 #define HAL_PORT_BACKLIGHT_VIA_KEYPAD_I2C 0
@@ -31,11 +34,12 @@
 /* MMInkey pinned to RAM — rp2350 has plenty of SRAM. */
 #define MMINKEY_DECL(name) __not_in_flash_func(name)
 
-/* Stage-A palette flags (decascade plan). HDMI shares the VGA-PIO scanout
- * scaffolding but adds the HDMI sink + DVI mode tables. No GUICONTROLS
- * today — touchscreen widgets are PICOMITE/WEBRP2350 only. */
-#define HAL_PORT_HAS_WIFI 0
+/* HDMI + WiFi combined. PSRAM + UPNG + DEFINES inherit from HDMI
+ * (RM2's CYW43 lives off the QSPI pins so PSRAM stays available).
+ * GUICONTROLS off — no touch panel on a DVI display. */
+#define HAL_PORT_HAS_WIFI 1
 #define HAL_PORT_HAS_GUICONTROLS 0
+/* HAL_PORT_KEYBOARD_USB_HOST is set by usb_role() in port_sources.cmake. */
 
 /* core1stack[] size in words. HDMI runs the DVI scanout loop on core1
  * (hdmi_scanout::HDMICore, 512-byte stack). */
@@ -47,16 +51,22 @@
  * Freq* constant aliases are defined in configuration.h under
  * HAL_PORT_IS_VGA so HDMI / VGA programs can still write the symbolic
  * speed constants. */
-#define HAL_PORT_HEAP_MEMORY_SIZE (184 * 1024)
+/* AllMemory includes room for the optional PSRAM page map. The
+ * allocation bitmap also covers the adjacent pools in heap_layout.cmake. */
+#define HAL_PORT_PSRAM_MAP_IN_HEAP 1
+#define HAL_PORT_HEAP_EXTRA_BYTES (64 * 1024)
+#define HAL_PORT_HEAP_MEMORY_SIZE (168 * 1024) // with the variables' records (see MMBasic.h)
+#define MAX_PROG_SIZE (120 * 1024)             // the flash layout, independent of the heap
 #define HAL_PORT_MAX_CPU 378000
 #define HAL_PORT_MIN_CPU 250000
 #define HAL_PORT_MAX_VARS 768
 #define HAL_PORT_MAX_SUBFUN 512
 #define HAL_PORT_MAX_MODES 5
-#define HAL_PORT_FLASH_TARGET_OFFSET (1088 * 1024)
-#define HAL_PORT_FLASH_TARGET_OFFSET_USB (1088 * 1024)
-#define HAL_PORT_MAGIC_KEY 0x9787B2A0
-#define HAL_PORT_MAGIC_KEY_USB 0x85223124
+#define HAL_PORT_FLASH_TARGET_OFFSET (1408 * 1024)
+#define HAL_PORT_FLASH_TARGET_OFFSET_USB (1408 * 1024)
+/* Unique magic key — pick anything not used by an existing port. */
+#define HAL_PORT_MAGIC_KEY 0xD51F77E4
+#define HAL_PORT_MAGIC_KEY_USB 0xD51F77E4
 #define HAL_PORT_HEAP_TOP 0x2007D000
 #define HAL_PORT_HEAP_TOP_USB 0x2007D000
 #define HAL_PORT_CONSOLE_RX_BUF_SIZE 256
@@ -68,7 +78,14 @@
 #define HAL_PORT_PIO2_CLAIMED true
 #define HAL_PORT_PSRAM_BASE 0x11000000
 #define HAL_PORT_PSRAM_BLOCK_SIZE 0x1A0000
-#define HAL_PORT_ADC_CHANNEL_MAX 4
+/* CYW43 owns the LED on standard pico2_w pinout (RM2 module on
+ * pico_stretch wires the same way). No user-pickable heartbeat pin. */
+/* GP29 is CYW43 SPI clock when WiFi is enabled. RP2350B exposes
+ * GP40-47 with additional ADC channels; bump this number once the
+ * core ADC code is taught about them. */
+#include <stdbool.h>
+extern bool port_radio_enabled(void);
+#define HAL_PORT_ADC_CHANNEL_MAX (port_radio_enabled() ? 3 : 4)
 
 /* cmd_files flist[] cap. Device has the RAM and the SaveContext+InitHeap
  * dance to allocate ~76 KB. Host caps lower in host/port_config.h. */

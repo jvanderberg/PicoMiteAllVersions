@@ -68,8 +68,9 @@ multiboot2_header_end:
 
 .section .bss
 .align 16
+.global stack_bottom                /* hal_stack_floor (pc386_runtime.c) */
 stack_bottom:
-    .skip   16384                   /* 16 KB boot stack */
+    .skip   65536                   /* 64 KB kernel stack */
 stack_top:
 
 /* GDT — own it ourselves rather than relying on the bootloader's

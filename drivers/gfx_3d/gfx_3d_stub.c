@@ -12,7 +12,7 @@
  * `#else` of PICOMITEWEB, so WEB links don't need stubs for them.
  */
 
-void error(char * msg, ...);
+__attribute__((noreturn)) void error(char * msg, ...);
 
 void closeall3d(void) {}
 void cmd_3D(void) {

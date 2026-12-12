@@ -34,6 +34,7 @@ int isatty(int fd);
 #include "MMBasic_Includes.h"
 #include "Hardware_Includes.h"
 #include "bytecode.h"
+#include "hal/hal_stack.h"
 #include "runtime/runtime.h"
 
 #include "host_fs.h"
@@ -294,6 +295,13 @@ static void choose_options_file(const char * argv0) {
         return;
     }
     host_options_set_executable_path(argv0);
+}
+
+/* ATRANS reserves [0x11000020, data start) for the main thread's
+ * fixed stack (128 KiB by default). Leave 16 KiB for libc and error
+ * handling. Desktop musl's mapping probe cannot discover this bound. */
+uintptr_t hal_stack_floor(void) {
+    return 0x11000020u + 16 * 1024;
 }
 
 static void usage(const char * argv0) {

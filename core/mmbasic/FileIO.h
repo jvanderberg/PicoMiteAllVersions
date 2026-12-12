@@ -111,6 +111,13 @@ extern void positionfile(int fnbr, int idx);
  *   MaxCtrls             — GUICONTROLS widget table cap
  *   HDMIclock/HDMId0..d2 — HDMI clock + 3 data PIO pair indices
  */
+/* Option.Compile: RUN interprets the program (OFF), compiles it for the VM
+ * (ON), or compiles it with each computed value checked against the
+ * interpreter (SHADOW). */
+#define OPTION_COMPILE_OFF 0
+#define OPTION_COMPILE_ON 1
+#define OPTION_COMPILE_SHADOW 2
+
 struct option_s {
     int Magic;
     char Autorun;
@@ -191,7 +198,8 @@ struct option_s {
     uint8_t HDMId0;
     uint8_t HDMId1;
     uint8_t HDMId2;
-    unsigned char spare3[3]; //104
+    unsigned char Compile;   // OPTION COMPILE: OPTION_COMPILE_OFF, _ON or _SHADOW
+    unsigned char spare3[2]; //104
     unsigned int FlashSize;  //108
     unsigned char SD_CS;
     unsigned char SYSTEM_MOSI;
@@ -325,6 +333,7 @@ enum {
 };
 #define FILE_SLOT_MARKER (MAXCOMPORTS + 1)
 extern struct uFileTable FileTable[MAXOPENFILES + 1];
+extern int FileCharPos[MAXOPENFILES + 1];
 /* Per-fnbr HAL fd (see FileIO.c for ownership semantics). Indexed by
  * MMBasic file number (1..MAXOPENFILES); slot 0 is the console sentinel.
  * Callers that used to read FileTable[fnbr].fptr / .lfsptr should use

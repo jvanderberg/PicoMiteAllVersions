@@ -46,7 +46,7 @@ typedef enum {
     OP_CVT_F2I = 0x15,         /* — convert TOS float → int */
     OP_PUSHREF_G = 0x1B,       /* slot:16, type:8 — push a by-reference handle to a global scalar */
     OP_PUSHREF_L = 0x1C,       /* slot:16, type:8 — push a by-reference handle to a local scalar */
-    OP_PUSHREF_AELEM = 0x1D,   /* slot:16, is_local:8, ndim:8 — pop indices, push a ref to that array element */
+    OP_PUSHREF_AELEM = 0x1D,   /* slot:16, flags:8 (1 local, 2 string), ndim:8 — pop indices, push a ref to that array element */
     OP_DIM_LOCAL_ARR_I = 0x25, /* slot:16, ndim:8 — allocate a local integer array (sizes on stack) */
     OP_DIM_LOCAL_ARR_F = 0x26, /* slot:16, ndim:8 — allocate a local float array */
     OP_DIM_LOCAL_ARR_S = 0x27, /* slot:16, ndim:8 — allocate a local string array */
@@ -65,6 +65,23 @@ typedef enum {
     OP_DIV_F = 0x2B,
     OP_POW_F = 0x2C,
     OP_MOD_F = 0x2D,
+    OP_POW_I = 0x2E, /* integer ^ a non-negative integer, as the interpreter's op_exp */
+
+    /* Numbers whose type is decided at run time, as the interpreter does for
+     * integer ^ integer (an integer for an exponent >= 0, else a float).
+     * kinds:8 gives each operand's type: bits 0-1 the left, bits 2-3 the
+     * right; BC_KIND_INT, BC_KIND_FLT, or BC_KIND_TAG for the stack slot's
+     * own type.  An operation on two integers gives an integer. */
+    OP_POW_N = 0x1E,         /* kinds:8 */
+    OP_ARITH_N = 0x1F,       /* op:8 ('+', '-', '*'), kinds:8 */
+    OP_CMP_N = 0x2F,         /* rel:8 ('=', 'n', '<', '>', 'l', 'g'), kinds:8 */
+    OP_NEG_N = 0x31,         /* negate TOS of either type */
+    OP_TO_I = 0x32,          /* TOS of either type -> integer */
+    OP_TO_F = 0x33,          /* TOS of either type -> float */
+    OP_PRINT_NUM = 0x34,     /* flags:8 — print TOS as its run-time type */
+    OP_LOCAL_LENGTH = 0x35,  /* offset:16 — pop n, LENGTH n for that string local */
+    OP_GLOBAL_LENGTH = 0x36, /* slot:16 — pop n, LENGTH n for that string global */
+    OP_ARR_INIT = 0x37,      /* flags:8 slot:16 k:16 — pop a value into element k (BC_ARR_INIT_*) */
 
     /* String Operations */
     OP_ADD_S = 0x30, /* concatenate (pop 2, push 1) */
@@ -119,6 +136,7 @@ typedef enum {
     OP_FOR_NEXT_I = 0x67, /* var:16, lim:16, step:16, loop_off:16 */
     OP_FOR_INIT_F = 0x68, /* var:16, lim:16, step:16, exit_off:16 */
     OP_FOR_NEXT_F = 0x69, /* var:16, lim:16, step:16, loop_off:16 */
+    OP_FOR_POP = 0x6A,    /* drop the innermost FOR (EXIT FOR) */
 
     /* SUB / FUNCTION */
     OP_CALL_SUB = 0x70, /* idx:16, nargs:8 */
@@ -150,6 +168,7 @@ typedef enum {
     OP_PRINT_FLT = 0x89,     /* flags:8 */
     OP_PRINT_STR = 0x8A,     /* flags:8 */
     OP_PRINT_NEWLINE = 0x8B, /* — emit CR/LF */
+    OP_SHADOW = 0x8D,        /* kind:16 len:16 tokenized_expr... — OPTION COMPILE SHADOW: check the value on top */
     OP_PRINT_TAB = 0x8C,     /* — emit tab */
 
     /* DIM arrays */
@@ -199,21 +218,22 @@ typedef enum {
     OP_STORE_STRUCT_NESTED_S = 0x1A,
 
     /* Native string functions (compiled arguments) */
-    OP_STR_LEN = 0xA0,   /* pop str, push int len */
-    OP_STR_LEFT = 0xA1,  /* pop int n, pop str, push str LEFT$(s,n) */
-    OP_STR_RIGHT = 0xA2, /* pop int n, pop str, push str RIGHT$(s,n) */
-    OP_STR_MID2 = 0xA3,  /* pop int start, pop str, push str MID$(s,start) */
-    OP_STR_MID3 = 0xA4,  /* pop int len, pop int start, pop str, push str MID$(s,start,len) */
-    OP_STR_UCASE = 0xA5, /* pop str, push str UCASE$(s) */
-    OP_STR_LCASE = 0xA6, /* pop str, push str LCASE$(s) */
-    OP_STR_VAL = 0xA7,   /* pop str, push float VAL(s) */
-    OP_STR_STR = 0xA8,   /* pop float, push str STR$(n) */
-    OP_STR_CHR = 0xA9,   /* pop int, push str CHR$(n) */
-    OP_STR_ASC = 0xAA,   /* pop str, push int ASC(s) */
-    OP_STR_INSTR = 0xAB, /* nargs:8 — INSTR([start%,] haystack$, needle$) */
-    OP_STR_HEX = 0xAC,   /* pop int, push str HEX$(n) */
-    OP_STR_OCT = 0xAD,   /* pop int, push str OCT$(n) */
-    OP_STR_BIN = 0xAE,   /* pop int, push str BIN$(n) */
+    OP_STR_LEN = 0xA0,       /* pop str, push int len */
+    OP_STR_LEFT = 0xA1,      /* pop int n, pop str, push str LEFT$(s,n) */
+    OP_STR_RIGHT = 0xA2,     /* pop int n, pop str, push str RIGHT$(s,n) */
+    OP_STR_MID2 = 0xA3,      /* pop int start, pop str, push str MID$(s,start) */
+    OP_STR_MID3 = 0xA4,      /* pop int len, pop int start, pop str, push str MID$(s,start,len) */
+    OP_STR_UCASE = 0xA5,     /* pop str, push str UCASE$(s) */
+    OP_STR_LCASE = 0xA6,     /* pop str, push str LCASE$(s) */
+    OP_STR_VAL = 0xA7,       /* pop str, push VAL(s): an int or a float, as the string reads */
+    OP_STR_STR = 0xA8,       /* pop int or float, push str STR$(n) */
+    OP_STR_CHR = 0xA9,       /* pop int, push str CHR$(n) */
+    OP_STR_ASC = 0xAA,       /* pop str, push int ASC(s) */
+    OP_STR_FILL_CHAR = 0xAF, /* pop str, push int: its first char (STRING$'s string form; empty is an error) */
+    OP_STR_INSTR = 0xAB,     /* nargs:8 — INSTR([start%,] haystack$, needle$) */
+    OP_STR_HEX = 0xAC,       /* pop int width, pop int, push str HEX$(n, width) */
+    OP_STR_OCT = 0xAD,       /* pop int width, pop int, push str OCT$(n, width) */
+    OP_STR_BIN = 0xAE,       /* pop int width, pop int, push str BIN$(n, width) */
 
     /* Native math functions (compiled arguments) */
     OP_MATH_SIN = 0xB0,  /* pop float, push float SIN(x) */
@@ -225,7 +245,7 @@ typedef enum {
     OP_MATH_EXP = 0xB6,  /* pop float, push float EXP(x) */
     OP_MATH_ABS = 0xB7,  /* pop num, push num ABS(x) — preserves type */
     OP_MATH_SGN = 0xB8,  /* pop num, push int SGN(x) */
-    OP_MATH_INT = 0xB9,  /* pop float, push float INT(x) — floor */
+    OP_MATH_INT = 0xB9,  /* pop float, push int INT(x) — floor */
     OP_MATH_FIX = 0xBA,  /* pop float, push int FIX(x) — truncate */
     OP_MATH_CINT = 0xBB, /* pop float, push int CINT(x) — round */
     OP_MATH_RAD = 0xBC,  /* pop float, push float RAD(x) */
@@ -240,6 +260,8 @@ typedef enum {
     OP_READ_S = 0xC3,       /* — push next data item as string */
     OP_RESTORE = 0xC4,      /* — reset data pointer to 0 */
     OP_RESTORE_DATA = 0x87, /* data_index:u16 — set data pointer to absolute index */
+    OP_TARGET = 0x3C,       /* how:u8 — a line or label named at run time (BC_TARGET_*) */
+    OP_IRETURN = 0x3D,      /* in_sub:u8 — end an interrupt (a label handler; in a SUB, its own frame must be the interrupt's) */
 
     /* Additional string functions */
     OP_STR_SPACE = 0xC5,  /* pop int n, push str SPACE$(n) */
@@ -285,7 +307,6 @@ typedef enum {
     OP_SETPIN = 0xE9,         /* mode:16 option:16 — pop pin, SETPIN pin, mode[, option] */
     OP_PIN_READ = 0xEA,       /* pop pin, push int PIN(pin) */
     OP_PIN_WRITE = 0xEB,      /* pop value, pop pin, PIN(pin)=value */
-    OP_FILE = 0xEC,           /* subop:8 — native file syscalls */
     OP_PIXEL_READ = 0xED,     /* pop y, pop x, push int PIXEL(x,y) */
     OP_MATH_MULSHR = 0xEE,    /* pop bits, pop b, pop a, push int trunc((a*b)/2^bits) */
     OP_RBOX = 0xEF,           /* — native RBOX */
@@ -303,8 +324,17 @@ typedef enum {
     OP_MOV_VAR = 0xFD,        /* kind:8 src_raw:16 dst_raw:16 — direct typed variable copy */
 
     /* Housekeeping */
-    OP_LINE = 0xF0,     /* lineno:16 — for errors/trace */
-    OP_CHECKINT = 0xF1, /* — check CTRL-C / interrupts */
+    OP_LINE = 0xF0, /* lineno:16 — for errors/trace */
+    /* Statement markers, in a program that can set ON ERROR SKIP or IGNORE.
+     * Every line starts with OP_LINE_N instead of OP_LINE, and every further
+     * `:` statement with OP_STMT. ON ERROR SKIP counts one statement at each
+     * marker, and an error under ON ERROR SKIP/IGNORE resumes at the next
+     * one, as CONTINUE after an error does: `next` is the distance from the
+     * end of the marker to the next OP_LINE_N or OP_STMT (0xFFFF: none). */
+    OP_LINE_N = 0x6B,     /* lineno:16 next:16 */
+    OP_STMT = 0x6C,       /* next:16 */
+    OP_STMT_COUNT = 0x6D, /* — counts a statement that is not a resume point (a single-line IF's THEN or ELSE statement) */
+    OP_CHECKINT = 0xF1,   /* — check CTRL-C / interrupts */
     OP_END = 0xFE,
     OP_HALT = 0xFF, /* STOP statement */
 } BCOpcode;
@@ -413,23 +443,6 @@ typedef enum {
 #define PRINT_TAB_AFTER 0x02
 #define PRINT_SEMICOLON 0x04
 
-/* Native file syscall sub-operations for OP_FILE */
-#define BC_FILE_OPEN 1          /* mode:8 fn:16, pop filename$ */
-#define BC_FILE_CLOSE 2         /* fn:16 */
-#define BC_FILE_PRINT_INT 3     /* fn:16, pop integer */
-#define BC_FILE_PRINT_FLT 4     /* fn:16, pop float */
-#define BC_FILE_PRINT_STR 5     /* fn:16, pop string */
-#define BC_FILE_PRINT_NEWLINE 6 /* fn:16 */
-#define BC_FILE_LINE_INPUT 7    /* is_local:8 slot:16 fn:16 */
-#define BC_FILE_DRIVE 9         /* pop drive$ */
-#define BC_FILE_SEEK 10         /* fn:16, pop position */
-#define BC_FILE_MKDIR 11        /* pop path$ */
-#define BC_FILE_CHDIR 12        /* pop path$ */
-#define BC_FILE_RMDIR 13        /* pop path$ */
-#define BC_FILE_KILL 14         /* pop path$ */
-#define BC_FILE_RENAME 15       /* pop new$, pop old$ */
-#define BC_FILE_COPY 16         /* mode:8, pop to$, pop from$ */
-
 /* Native PWM sub-operations for OP_PWM */
 #define BC_PWM_CONFIG 1 /* present:8, pop defer/phase/dutyB/dutyA/freq/slice */
 #define BC_PWM_SYNC 2   /* present:16, pop optional counts[0..11] */
@@ -489,7 +502,6 @@ typedef enum {
     BC_SYS_MM_FONTWIDTH,
     BC_SYS_MM_FONTHEIGHT,
     BC_SYS_PRINT_AT,
-    BC_SYS_PAUSE,
     BC_SYS_DATE_STR,
     BC_SYS_TIME_STR,
     BC_SYS_KEYDOWN,
@@ -500,22 +512,13 @@ typedef enum {
     BC_SYS_PWM_SYNC,
     BC_SYS_PWM_OFF,
     BC_SYS_SERVO,
-    BC_SYS_FILE_OPEN,
-    BC_SYS_FILE_CLOSE,
+    BC_SYS_FILE_PRINT_BEGIN,
+    BC_SYS_FILE_PRINT_END,
     BC_SYS_FILE_PRINT_INT,
     BC_SYS_FILE_PRINT_FLT,
     BC_SYS_FILE_PRINT_STR,
     BC_SYS_FILE_PRINT_NEWLINE,
     BC_SYS_FILE_LINE_INPUT,
-    BC_SYS_FILE_DRIVE,
-    BC_SYS_FILE_SEEK,
-    BC_SYS_FILE_MKDIR,
-    BC_SYS_FILE_CHDIR,
-    BC_SYS_FILE_RMDIR,
-    BC_SYS_FILE_KILL,
-    BC_SYS_FILE_RENAME,
-    BC_SYS_FILE_COPY,
-    BC_SYS_RUN,
 } BCSyscallId;
 
 typedef enum {
@@ -595,6 +598,10 @@ typedef struct {
     int64_t const_ival; /* integer value if is_const && type==T_INT */
     double const_fval;  /* float value if is_const && type==T_NBR */
     int16_t struct_idx; /* g_structtbl index if type == T_STRUCT, else -1 */
+    uint32_t sub_use;   /* 1 + the code offset of its latest use in a SUB or FUNCTION, 0 for none */
+    uint8_t implied;    /* its type came from AS, DIM INTEGER/FLOAT/STRING or CONST: the bare name finds it */
+    uint8_t dimmed;     /* 1: declared by a DIM the program compiled; 2: by one the declaration pass found */
+    uint8_t scalar_use; /* used as a scalar, so it cannot become an array */
 } BCSlot;
 
 /*
@@ -609,7 +616,9 @@ typedef struct {
     uint8_t param_is_byval[BC_MAX_PARAMS]; /* 1 if param is BYVAL (force pass by value) */
     uint8_t return_type;                   /* 0 for SUB, T_INT/T_NBR/T_STR for FUNCTION */
     uint8_t bridged;                       /* 1 = owned by interpreter, call via OP_BRIDGE_CMD */
+    uint8_t suffix;                        /* the type of the suffix its definition's name has, 0 for none */
     uint16_t nlocals;                      /* total local slots (params + LOCAL vars) */
+    uint16_t line;                         /* the SUB/FUNCTION line, for errors */
 } BCSubFun;
 
 /*
@@ -641,8 +650,49 @@ typedef struct {
  */
 typedef struct {
     uint16_t lineno;
+    uint16_t data_index; /* cs->data_count at the line: RESTORE to the line seeks here */
+    uint8_t numbered;    /* the line has a number in the program (else lineno is its place) */
     uint32_t offset;
 } BCLineMap;
+
+/* A numbered line, for a GOTO, GOSUB or RESTORE whose line is worked out at
+ * run time. */
+typedef struct {
+    uint16_t lineno;
+    uint16_t data_index;
+    uint32_t offset;
+} BCLineTarget;
+
+/* A bridged statement in a SUB or FUNCTION: while compiling, where it
+ * starts; after compact, the locals its text names (count of them from
+ * bsite_locals[first]), which are all the interpreter is given for it.
+ * BC_BRIDGE_ALL_LOCALS: it can reach any of them (EXECUTE, EVAL). */
+#ifndef BC_MAX_BRIDGE_SITES
+#define BC_MAX_BRIDGE_SITES 256
+#endif
+#define BC_BRIDGE_ALL_LOCALS 0xFFFF
+/* The fun_idx of a BRIDGE_FUN that evaluates its arguments as one expression,
+ * for an expression the compiler cannot compile inside a compiled statement. */
+#define BC_BRIDGE_EVAL 0xFFFF
+/* OP_SHADOW's kind: the type of the value it checks (T_INT, T_NBR or T_STR),
+ * with BC_SHADOW_COND for a condition, whose truth is what is compared. */
+#define BC_SHADOW_COND 0x100
+typedef struct {
+    uint16_t offset;
+    uint16_t subfun;
+} BCBridgePending;
+typedef struct {
+    uint16_t offset;
+    uint16_t first;
+    uint16_t count;
+} BCBridgeSite;
+
+/* OP_TARGET's operand: what to do with the line number (or, for
+ * BC_TARGET_RESTORE_LABEL, the label's name) on the stack. */
+#define BC_TARGET_GOTO 0
+#define BC_TARGET_GOSUB 1
+#define BC_TARGET_RESTORE 2
+#define BC_TARGET_RESTORE_LABEL 3
 
 /*
  * Label name → bytecode offset mapping.  GOTO/GOSUB <name> resolve to
@@ -712,7 +762,8 @@ typedef struct {
         MMFLOAT f;
         int64_t i;
     } value;
-    uint8_t type; /* T_INT, T_NBR, or T_STR (for T_STR, .i = const pool index) */
+    uint8_t type;  /* T_INT, T_NBR, or T_STR (for T_STR, .i = const pool index) */
+    uint16_t line; /* the DATA statement's line, for errors */
 } BCDataItem;
 
 /*
@@ -721,22 +772,25 @@ typedef struct {
 typedef struct {
     char name[MAXVARLEN + 1];
     uint8_t type;
-    uint8_t is_array;
+    uint8_t is_array : 1;
+    uint8_t is_static : 1; /* names the global SUBNAME.VAR slot (bc_static_slot_name) */
 } BCLocalMeta;
 
 /*
  * Local variable record (used during compilation)
  *
- * is_static/static_slot are compile-only: a STATIC variable is a name in local
- * scope that actually resolves to a persistent global slot. bc_commit_locals
- * copies only the BCLocalMeta prefix to the runtime, so these stay compile-side.
+ * A STATIC variable is a name in local scope that resolves to a persistent
+ * global slot. bc_commit_locals copies only the BCLocalMeta prefix to the
+ * runtime, so static_slot stays compile-side; the runtime finds the slot by
+ * its name.
  */
 typedef struct {
     char name[MAXVARLEN + 1];
     uint8_t type;
-    uint8_t is_array;
-    uint8_t is_static;    /* 1 if this name aliases a persistent global slot */
-    uint16_t static_slot; /* the global slot to use when is_static */
+    uint8_t is_array : 1;
+    uint8_t is_static : 1; /* 1 if this name aliases a persistent global slot */
+    uint16_t static_slot;  /* the global slot to use when is_static */
+    uint8_t implied;       /* its type came from AS (or INTEGER/FLOAT/STRING after LOCAL): the bare name finds it */
 } BCLocalVar;
 
 /*
@@ -774,6 +828,28 @@ typedef struct {
     /* Line map (allocated: BC_MAX_LINEMAP entries) */
     BCLineMap * linemap;
     uint16_t linemap_count;
+    uint32_t lines_end;   /* code offset where the program's lines end */
+    uint32_t stmt_link;   /* offset of the `next` operand still to patch, or BC_NO_STMT_LINK */
+    uint8_t stmt_markers; /* the program can set ON ERROR SKIP/IGNORE: emit statement markers */
+    /* After compact, in a program without statement markers: each line's
+     * code offset, where CONTINUE goes on after an error in the line before
+     * (NULL when there was no room for it). */
+    uint16_t * line_starts;
+    uint16_t line_start_count;
+    /* After compact, in a program with an OP_TARGET: its numbered lines in
+     * order of number (the first of a number first), and its labels. */
+    uint8_t run_targets;
+    BCLineTarget * line_targets;
+    uint16_t line_target_count;
+    BCLabelMap * run_labels;
+    uint16_t run_label_count;
+    /* The bridged statements in SUBs and FUNCTIONs (BCBridgeSite): pending
+     * while compiling, then in order of offset. */
+    BCBridgePending * bsite_pending;
+    uint16_t bsite_pending_count;
+    BCBridgeSite * bsites;
+    uint16_t bsite_count;
+    uint16_t * bsite_locals;
 
     /* Label map (allocated: BC_MAX_LABELS entries) */
     BCLabelMap * labelmap;
@@ -782,10 +858,16 @@ typedef struct {
     /* Control flow nesting stack (allocated: BC_MAX_NEST entries) */
     BCNestEntry * nest_stack;
     int nest_depth;
+    uint32_t sub_first_label; /* the first label or numbered line in the current SUB, or UINT32_MAX */
 
     /* Current context */
     int current_subfun; /* -1 if not in SUB/FUNCTION */
     uint16_t current_line;
+    /* The type a name without a suffix gets (OPTION DEFAULT): in the main
+     * program from where its OPTION DEFAULT is, and in a SUB or FUNCTION,
+     * which runs after it, the program's (T_NOTYPE for NONE). */
+    uint8_t default_type;
+    uint8_t prog_default_type;
 
     /* Local variable tracking (allocated: BC_MAX_LOCALS entries) */
     BCLocalVar * locals;
@@ -803,6 +885,17 @@ typedef struct {
     int error_line;
     char error_msg[128];
     int has_error;
+    uint8_t error_hard;     /* the error is a limit of the compiler's (bc_set_limit_error) */
+    uint32_t cmp_end;       /* where the last numeric compare op ends: a jump emitted there may fuse with it */
+    uint8_t shadow;         /* OPTION COMPILE SHADOW: emit OP_SHADOW checks */
+    uint16_t shadow_impure; /* calls compiled whose value or effect a second evaluation would change */
+
+    /* Coverage: the statements compiled, those holding a bridge of their
+     * own, the bridges emitted, and the first bridged statement's line and
+     * reason (MM.INFO(COMPILE)) */
+    uint16_t stmt_count, stmt_bridged, bridges;
+    uint16_t bridge_line;
+    char bridge_why[40];
 } BCCompiler;
 
 /*
@@ -829,18 +922,36 @@ typedef union {
 /* Array-element by-reference handle: the resolved element BCValue* is stashed in
  * the stack entry's pointer field. */
 #define BC_STK_SREF_AELEM 0x88
+/* String array element by reference: the stack value packs
+ * (is_local << 48) | (array index << 32) | element offset, resolved to the
+ * element's bytes and its LENGTH when the parameter is bound. */
+#define BC_STK_SREF_SELEM 0x89
 
 /*
  * VM call stack frame
  */
+#define BC_NO_STMT_LINK 0xFFFFFFFFu
+#define BC_KIND_INT 0
+#define BC_KIND_FLT 1
+#define BC_KIND_TAG 2
+
+/* OP_ARR_INIT flags: slot is a local offset; END checks k is the array's size */
+#define BC_ARR_INIT_LOCAL 0x01
+#define BC_ARR_INIT_END 0x02
+
+#define BC_TRACE_RING 128 /* TRACE_BUFF_SIZE; a power of two */
+#define BC_STMT_NO_NEXT 0xFFFFu
+
 typedef struct {
     uint8_t * return_pc;
     int frame_base; /* index into locals[] */
     int locals_top; /* caller's live local extent */
     int for_sp;     /* caller's FOR stack depth */
     int saved_sp;
-    uint16_t nlocals;    /* number of locals in this frame */
-    uint16_t subfun_idx; /* active SUB/FUNCTION metadata */
+    uint8_t * stmt_next;  /* caller's resume point for ON ERROR SKIP */
+    uint16_t nlocals;     /* number of locals in this frame */
+    uint16_t subfun_idx;  /* active SUB/FUNCTION metadata */
+    uint8_t is_interrupt; /* the frame of an interrupt's SUB: returning from it ends the interrupt */
 } BCCallFrame;
 
 /*
@@ -868,16 +979,22 @@ typedef struct {
     BCArrayDim dims[MAXDIM]; /* dimension sizes */
     uint8_t ndims;
     uint8_t elem_type;     /* T_INT, T_NBR, T_STR */
-    uint8_t data_external; /* 1 = data is aliased into g_vartbl
+    uint8_t data_external; /* 1 = data is aliased into the interpreter's variables
                                  *     (bridged REDIM rebound the buffer);
                                  *     bc_array_release must NOT bc_free it.
                                  *     On device MMHeap is shared so the
                                  *     distinction is cosmetic, but on host
                                  *     bc_alloc/bc_free use libc malloc
-                                 *     while g_vartbl uses the MMHeap
+                                 *     while the interpreter's variables use the MMHeap
                                  *     simulator — mixing them crashes. */
     uint32_t total_elements;
+    uint16_t str_stride; /* bytes per string element (LENGTH + 1) when the
+                          * interpreter allocated the buffer; 0 = STRINGSIZE */
 } BCArray;
+
+static inline uint32_t bc_array_str_stride(const BCArray * arr) {
+    return arr->str_stride ? arr->str_stride : STRINGSIZE;
+}
 
 /*
  * VM state
@@ -920,10 +1037,20 @@ typedef struct {
     uint8_t stack_types[VM_STACK_SIZE];
     int sp; /* stack pointer (-1 = empty) */
 
-    /* Global variable storage (allocated: BC_MAX_SLOTS entries) */
+    /* Global variable storage (allocated: BC_MAX_SLOTS entries). A named
+     * scalar's value is its interpreter variable's (gref points into the
+     * record) once the variable exists, made at the first bridged statement
+     * after the VM uses it, as the interpreter makes one at its first use;
+     * until then, and for a slot without a name, gref is its cell in globals. */
+    BCValue ** gref;
     BCValue * globals;
-    uint8_t * global_types; /* tracks what's stored */
-    uint8_t * global_valid; /* slot has runtime state to sync */
+    uint8_t * global_types;   /* tracks what's stored */
+    uint8_t * global_valid;   /* the VM has used the slot (read, written or passed) */
+    uint8_t * global_str_max; /* a string's LENGTH; 0 = MAXSTRLEN */
+    uint16_t * unbound;       /* the named scalar slots still on their own cells */
+    uint16_t unbound_count;
+    unsigned var_gen;     /* g_VarGen when the slots were last bound to records */
+    uint8_t arrays_dirty; /* a global array has been dimensioned since the interpreter last saw them */
 
     /* Array storage for globals (allocated: BC_MAX_SLOTS entries) */
     BCArray * arrays; /* parallel to globals[], used if is_array */
@@ -955,6 +1082,9 @@ typedef struct {
      * (or a harmless scratch cell for array elements). */
     BCValue * local_ref_val[VM_MAX_LOCALS];
     uint8_t * local_ref_typ[VM_MAX_LOCALS];
+    /* A string local's LENGTH (0 = MAXSTRLEN); a by-reference parameter
+     * takes its argument's. For a sized string array, the element length. */
+    uint8_t local_str_max[VM_MAX_LOCALS];
 
     /* FOR loop stack (inline — small, fixed) */
     BCForEntry for_stack[VM_MAX_FOR];
@@ -970,6 +1100,28 @@ typedef struct {
 
     /* Error reporting */
     uint16_t current_line;
+    uint8_t * stmt_next; /* where the next statement starts (ON ERROR SKIP) */
+    uint8_t * resume_pc; /* while a loop's jump polls for a break: where CONTINUE goes on */
+
+    /* An interrupt the VM is running (in_interrupt): where a label handler's
+     * IRETURN goes on (NULL for a SUB, whose frame is marked), and the
+     * interrupted code's line and error state, given back when it ends. */
+    uint8_t in_interrupt;
+    uint8_t * int_label_return;
+    uint8_t * int_stmt_next;
+    uint16_t int_line;
+    int int_save_skip;
+    int int_save_errno;
+    char int_save_msg[MAXERRMSG];
+    /* A PAUSE an interrupt broke into: the op, run again when the interrupt
+     * ends, and when it started, so the time it waits is counted from then. */
+    uint8_t * pause_resume;
+    uint64_t pause_start;
+
+    /* The last lines run, for TRACE LIST: ring[(idx - 1) & mask] is the newest,
+     * 0 an unused entry. bc_vm_trace_publish() hands them to the interpreter. */
+    uint16_t trace_ring[BC_TRACE_RING];
+    uint8_t trace_idx;
 
     /* String temp storage (inline — small, fixed) */
     uint8_t str_temp[4][STRINGSIZE];
@@ -999,20 +1151,39 @@ void bc_vm_init(BCVMState * vm, BCCompiler * cs);
 void bc_vm_execute(BCVMState * vm);
 void bc_vm_error(BCVMState * vm, const char * msg, ...);
 void bc_vm_release_arrays(BCVMState * vm);
+void bc_vm_prepare_continue(BCVMState * vm);
 
 /* Commands */
 int bc_run_source_string(const char * source, const char * source_name);
 int bc_try_compile_line(const char * line);
 void bc_run_immediate(const char * line);
-void bc_run_file(const char * filename);
 
 /* Bridge */
 void bc_bridge_call_cmd(BCVMState * vm, const uint8_t * tok, uint16_t len);
 void bc_bridge_call_fun(BCVMState * vm, uint16_t fun_idx, const uint8_t * args, uint16_t arg_len, uint8_t ret_type);
+void bc_bridge_shadow(BCVMState * vm, uint16_t kind, const uint8_t * text, uint16_t len);
 void bc_bridge_reset_sync(void);
+void bc_bridge_publish(BCVMState * vm);
+void bc_bridge_bind(BCVMState * vm);
+void bc_bridge_global_length(BCVMState * vm, uint16_t slot, int length);
+int bc_bridge_site_scan(const BCCompiler * cs, uint16_t offset, int sf, uint16_t * out, int max);
+/* An interrupt's target, which points into the bridge's copy of the program:
+ * returns the compiled SUB it names (its name in *name, *name_len), or -1
+ * with *code the code of the label or numbered line it names (NULL if it
+ * names none the VM has). */
+int bc_bridge_interrupt_target(BCVMState * vm, unsigned char * intaddr, uint8_t ** code, const uint8_t ** name,
+                               int * name_len);
+/* The interpreter's side of an interrupt the VM runs: begin saves the
+ * interrupted code's error state and clears it, sets InterruptReturn and the
+ * interrupt's name; end gives it all back. */
+void bc_bridge_interrupt_begin(BCVMState * vm, uint8_t * resume, const uint8_t * name, int name_len);
+void bc_bridge_interrupt_end(BCVMState * vm);
+void bc_bridge_hide_subfun(void);
+void bc_bridge_show_subfun(void);
+void bc_bridge_forget_subfun_buffer(void);
 
 /* Tokenise `source` into a RAM side-buffer and populate subfun[] (and
- * funtbl[] on rp2350) so bridged FindSubFun lookups can resolve
+ * the name index) so bridged FindSubFun lookups can resolve
  * user-defined SUB/FUNCTION names. Call before VM execution; pair with
  * bc_bridge_release_subfun_buffer() after execution completes.
  * Returns 0 on success, non-zero on OOM. */
@@ -1027,11 +1198,15 @@ unsigned char * bc_bridge_get_prog_buf(void);
 
 /* Helpers */
 uint16_t bc_find_slot(BCCompiler * cs, const char * name, int name_len);
+uint16_t bc_find_slot_any_type(BCCompiler * cs, const char * name, int name_len);
+int bc_static_slot_name(const char * sub, const char * var, char * out);
 uint16_t bc_add_slot(BCCompiler * cs, const char * name, int name_len, uint8_t type, int is_array);
 int bc_find_subfun(BCCompiler * cs, const char * name, int name_len);
 uint16_t bc_add_constant_string(BCCompiler * cs, const uint8_t * data, int len);
-int bc_add_linemap_entry(BCCompiler * cs, uint16_t lineno, uint32_t offset);
+int bc_add_linemap_entry(BCCompiler * cs, uint16_t lineno, uint32_t offset, int numbered);
 int bc_commit_locals(BCCompiler * cs, int sf_idx);
+void bc_note_bridge_site(BCCompiler * cs);
+void bc_note_text_site(BCCompiler * cs);
 uint32_t bc_linemap_lookup(BCCompiler * cs, uint16_t lineno);
 
 /* Output capture API (for FTEST comparison) */
@@ -1053,8 +1228,19 @@ void bc_patch_i16(BCCompiler * cs, uint32_t addr, int16_t v);
 void bc_patch_u32(BCCompiler * cs, uint32_t addr, uint32_t v);
 
 /* Debug / diagnostic tools */
-extern int bc_debug_enabled; /* set to 1 to dump stats+disassembly on VM run */
-extern int bc_opt_level;     /* host/device frontend optimization level (default 1) */
+extern int bc_debug_enabled; /* set to 1 to dump the disassembly on VM run */
+/* Host debugging aids, installed by a host through bc_debug_hooks (NULL on
+ * every other build); each one may be NULL. */
+typedef struct {
+    void (*disasm)(BCCompiler * cs);                        /* list the compiled program (bc_disasm.c) */
+    void (*state)(BCVMState * vm);                          /* dump the VM on an error with no program line */
+    void (*report_bridge)(int line, const char * why);      /* coverage: a statement compiled with a bridge */
+    void (*report_run)(int line);                           /* coverage: a bridge run on a line */
+    void (*shadow_skew)(uint16_t kind, BCValue * compiled); /* change the value an OP_SHADOW checks */
+} BCDebugHooks;
+extern const BCDebugHooks * bc_debug_hooks;
+void bc_compile_coverage(int * stmts, int * bridged);
+extern int bc_opt_level; /* host/device frontend optimization level (default 1) */
 void bc_disassemble(BCCompiler * cs);
 
 /* Native FASTGFX helpers implemented by the platform runtime. */

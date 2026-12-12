@@ -5,9 +5,11 @@
  * when added.
  */
 
+#include <string.h>
 #include "pico/stdlib.h"
 #include "hardware/adc.h"
 #include "hardware/gpio.h"
+#include "hardware/structs/iobank0.h"
 #include "hardware/structs/ioqspi.h"
 #include "hardware/structs/sio.h"
 
@@ -166,6 +168,57 @@ void hal_pin_irq_set_edge(uint32_t gpio, uint32_t edge_mask, bool enabled) {
     if (edge_mask & HAL_PIN_EDGE_RISE) sdk |= GPIO_IRQ_EDGE_RISE;
     if (edge_mask & HAL_PIN_EDGE_FALL) sdk |= GPIO_IRQ_EDGE_FALL;
     gpio_set_irq_enabled(gpio, sdk, enabled);
+}
+
+/* The IO bank's raw INTR registers latch both edges of every pin whether or
+   not its interrupt is enabled. Nothing else clears the bits of a watched
+   pin: the SDK's GPIO dispatcher only acknowledges pins whose interrupt is
+   enabled. A peripheral read is slow, so the checks read only the registers
+   that hold watched pins. */
+#define EDGE_REGS ((NUM_BANK0_GPIOS + 7) / 8)
+#define EDGE_BITS(gp) (0xCu << (4 * ((gp) & 7))) // EDGE_LOW | EDGE_HIGH
+static uint32_t edge_mask[EDGE_REGS];            // edge bits of the watched pins
+static uint8_t edge_reg[EDGE_REGS], edge_regs;   // the registers holding them, and how many
+
+static void edge_list(void) {
+    int n = 0;
+    for (int r = 0; r < EDGE_REGS; r++)
+        if (edge_mask[r]) edge_reg[n++] = r;
+    edge_regs = n;
+}
+
+void hal_pin_edge_watch(uint32_t gpio, bool watch) {
+    if (watch) {
+        io_bank0_hw->intr[gpio >> 3] = EDGE_BITS(gpio); // forget edges from before (write 1 to clear)
+        edge_mask[gpio >> 3] |= EDGE_BITS(gpio);
+    } else
+        edge_mask[gpio >> 3] &= ~EDGE_BITS(gpio);
+    edge_list();
+}
+
+void hal_pin_edge_unwatch_all(void) {
+    memset(edge_mask, 0, sizeof(edge_mask));
+    edge_list();
+}
+
+int hal_pin_edges_watched(void) {
+    return edge_regs;
+}
+
+bool __not_in_flash_func(hal_pin_edges_seen)(void) {
+    for (int k = 0; k < edge_regs; k++) {
+        int r = edge_reg[k];
+        if (io_bank0_hw->intr[r] & edge_mask[r]) return true;
+    }
+    return false;
+}
+
+void hal_pin_edges_take(void) {
+    for (int k = 0; k < edge_regs; k++) {
+        int r = edge_reg[k];
+        uint32_t e = io_bank0_hw->intr[r] & edge_mask[r];
+        if (e) io_bank0_hw->intr[r] = e;
+    }
 }
 
 void hal_pin_init_digital(uint32_t gpio) {

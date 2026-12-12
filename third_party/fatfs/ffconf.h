@@ -122,7 +122,9 @@
  * they serve real FAT filesystems where 8.3-ish paths are the norm. */
 #define FF_MAX_LFN		255
 #else
-#define FF_MAX_LFN		63
+/* MMBasic's path buffers are char[FF_MAX_LFN] and its path checks allow
+ * FF_MAX_LFN - 1 characters: the manual's 63. */
+#define FF_MAX_LFN		64
 #endif
 /* The FF_USE_LFN switches the support for LFN (long file name).
 /

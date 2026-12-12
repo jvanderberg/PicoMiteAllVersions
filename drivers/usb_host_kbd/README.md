@@ -14,8 +14,11 @@ Exposes:
   globals read by `fun_keydown()` (MM_Misc.c). These stay
   `#ifdef USBKEYBOARD`-gated in core until a state-accessor HAL lands.
 
-Linked only when `COMPILE` is one of the USB host targets (PICOUSB,
-VGAUSB, PICOUSBRP2350, VGAUSBRP2350, HDMIUSB per CMakeLists.txt).
+The USB host driver is linked into `PICOUSB`, `VGAUSB`, `PICOUSBRP2350`,
+`VGAUSBRP2350` and `rp2350HDMI`. On `rp2350HDMI`, enter
+`OPTION USB KEYBOARD` to enable the host after an automatic reboot.
+The same firmware supports USB mice and gamepads. See the
+[HDMI guide](../../ports/hdmi_rp2350/README.md#usb-gamepads) for testing.
 
 ## Lifted from
 

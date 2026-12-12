@@ -99,17 +99,16 @@ extern "C" {
 #define E_DONE_GETVAL 0b10
 
 extern struct s_vartbl s_vartbl_val;
-struct s_funtbl {
-    char name[MAXVARLEN]; // variable's name
-    uint32_t index;
-};
-
-extern struct s_funtbl funtbl[MAXSUBFUN];
-typedef struct s_vartbl {          // structure of the variable table
-    unsigned char name[MAXVARLEN]; // variable's name
-    unsigned char type;            // its type (T_NUM, T_INT or T_STR)
-    unsigned char level;           // its subroutine or function level (used to track local variables)
-    unsigned char size;            // the number of chars to allocate for each element in a string array
+/* The index of SUBs, FUNCTIONs, labels and line-number targets (MMBasic.c) */
+void NameIndexForget(void);                   // the heap has been cleared (InitHeap)
+void NameIndexFree(void);                     // gone: lookups walk the program
+void NameIndexRebuild(void);                  // SaveContext/RestoreContext replaced the heap
+void NameIndexBuildFor(unsigned char * prog); // the VM's bridge set subfun[] for prog
+typedef struct s_vartbl {                     // structure of the variable table
+    unsigned char name[MAXVARLEN];            // variable's name
+    unsigned char type;                       // its type (T_NUM, T_INT or T_STR)
+    unsigned char level;                      // its subroutine or function level (used to track local variables)
+    unsigned char size;                       // the number of chars to allocate for each element in a string array
     unsigned char namelen;
 #ifdef rp2350
     int __attribute__((aligned(4))) dims[MAXDIM]; // the dimensions. it is an array if the first dimension is NOT zero
@@ -126,8 +125,9 @@ typedef struct s_vartbl {          // structure of the variable table
 } vartbl_val;
 
 typedef struct s_hash {
-    short hash;
-    short level;
+    short hash;         // a local's slot (variable number)
+    short level;        // its level, -1 once freed
+    unsigned short key; // its name's hash, as findvar makes it
 } hash_val;
 
 // TYPE / STRUCT — ported from UKTailwind 6.02. Shared by interpreter and VM.
@@ -164,14 +164,45 @@ void * ResolveStructMember(unsigned char * struct_ptr, int struct_idx, unsigned 
 
 // Only fires after findvar: struct-member array syntax (e.g. pt.arr(i)) is unsupported in Phase 1.
 // Phase 3 adds array-of-struct-member support and this macro stops rejecting those calls.
-#define CHECK_STRUCT_MEMBER_ARRAY()                                              \
-    do {                                                                         \
-        if ((g_vartbl[g_VarIndex].type & T_STRUCT) && g_StructMemberType != 0 && \
-            g_vartbl[g_VarIndex].dims[0] > 0)                                    \
-            error("Struct member array not yet supported");                      \
+#define CHECK_STRUCT_MEMBER_ARRAY()                                           \
+    do {                                                                      \
+        if ((VREC(g_VarIndex)->type & T_STRUCT) && g_StructMemberType != 0 && \
+            VREC(g_VarIndex)->dims[0] > 0)                                    \
+            error("Struct member array not yet supported");                   \
     } while (0)
 
-extern struct s_vartbl g_vartbl[];
+/* A variable's record is reached through its number: VREC(i). Every record
+   is in the SRAM heap, in a chunk of VARCHUNK records, and stays where it is
+   while the variable exists. A global's record comes from a chunk when the
+   global is made; a chunk of local slots (VARCHUNK numbers on the local
+   stack) gets its records the first time the stack reaches it and keeps them
+   for the run. A slot with no record of its own (a free or blocked global,
+   or a local slot the stack has not reached) points at a shared placeholder,
+   so a probe or a walk reads every slot the same way. */
+extern struct s_vartbl * g_slotrec[MAXVARS];
+#define VREC(i) (g_slotrec[(i)]) // the record of variable number i
+#define VARCHUNK 32              // records per chunk
+struct s_varmem {
+    struct s_vartbl * chunk[MAXGLOBALVARS / VARCHUNK + 1]; // the chunks of globals' records
+    struct s_vartbl * lchunk[MAXLOCALVARS / VARCHUNK + 1]; // local slots VARCHUNK*k on: their records, or NULL
+    int chunks;                                            // globals' chunks made
+    int cur;                                               // the chunk globals' records come from
+    struct s_vartbl *next, *end;                           // its records not yet used
+    struct s_vartbl * free;                                // erased globals' records, newest first, linked through the name
+};
+extern struct s_varmem g_varmem; // (SAVE CONTEXT keeps it with g_slotrec)
+// changes whenever a global's record is made, erased or cleared, or the
+// records are replaced: a pointer kept to one is checked when it changes
+extern unsigned g_VarGen;
+void InitVarSlots(void);
+void VarChunksForget(void);
+void VarChunkSeed(void);
+void VarRecordRelease(int slot, bool blocked);
+int IsGlobalData(void * data);   // a pointer kept past the statement must be to a global's data
+void RequireGlobal(void * data); // (the error when it is not)
+// a short string kept in its own record (val.s == &dims[1]), not in a heap
+// block of its own: never free it
+#define VAR_INLINE_STR(r) ((void *)(r)->val.s == (void *)&(r)->dims[1])
 
 extern int g_varcnt; // number of variables defined (eg, largest index into the variable table)
 //extern int g_Localvarcnt;                              // number of LOCAL variables defined (eg, largest index into the variable table)
@@ -230,8 +261,8 @@ typedef enum _BOOL { FALSE = 0,
 //#define isnamestart(c)  (namestart[(uint8_t)c])                    // true if valid start of a variable name
 //#define isnamechar(c)   (namein[(uint8_t)c])        // true if valid part of a variable name
 //#define isnameend(c)    (nameend[(uint8_t)c])        // true if valid at the end of a variable name
-#define isnamestart(c) (isalpha((unsigned char)c) || c == '_')                                                                                // true if valid start of a variable name
-#define isnamechar(c) (isalnum((unsigned char)c) || c == '_' || c == '.')                                                                     // true if valid part of a variable name
+#define isnamestart(c) (isalpha((unsigned char)(c)) || (c) == '_')                                                                            // true if valid start of a variable name
+#define isnamechar(c) (isalnum((unsigned char)(c)) || (c) == '_' || (c) == '.')                                                               // true if valid part of a variable name
 #define isnameend(c) (isalnum((unsigned char)c) || c == '_' || c == '.' || c == '$' || c == '!' || c == '%')                                  // true if valid at the end of a variable name
 #define tokentype(i) ((i >= C_BASETOKEN && i < TokenTableSize - 1 + C_BASETOKEN) ? (tokentbl[i - C_BASETOKEN].type) : 0)                      // get the type of a token
 #define tokenfunction(i) ((i >= C_BASETOKEN && i < TokenTableSize - 1 + C_BASETOKEN) ? (tokentbl[i - C_BASETOKEN].fptr) : (tokentbl[0].fptr)) // get the function pointer  of a token
@@ -264,6 +295,7 @@ extern int NextData;                                       // used to track the 
 extern unsigned char * NextDataLine;                       // used to track the next line to read in DATA & READ stmts
 extern unsigned char *CurrentLinePtr, *SaveCurrentLinePtr; // pointer to the current line being executed
 extern unsigned char * ContinuePoint;                      // Where to continue from if using the continue statement
+extern int ContinueLocalIndex;                             // and the SUB/FUNCTION level it was at
 extern int ProgramChanged;                                 // true if the program in memory has been changed and not saved
 
 extern unsigned char inpbuf[];  // used to store user keystrokes until we have a line
@@ -280,7 +312,8 @@ extern unsigned char * cmdline;  // Command line terminated with a zero unsigned
 extern unsigned char * nextstmt; // Pointer to the next statement to be executed.
 extern unsigned char * ep;       // Pointer to the argument to a function
 
-extern int OptionErrorSkip; // value of OPTION ERROR
+extern int OptionErrorSkip;           // value of OPTION ERROR
+extern int ExecDepth, ErrorSkipDepth; // ON ERROR SKIP's count: see ExecuteProgram
 extern int MMerrno;
 
 extern char MMErrMsg[MAXERRMSG]; // array holding the error msg
@@ -297,6 +330,14 @@ struct s_tokentbl {           // structure of the token table
 };
 extern const struct s_tokentbl tokentbl[];
 extern const struct s_tokentbl commandtbl[];
+/* True when p starts a statement that is a command: two token bytes whose
+   decoded number is inside commandtbl and names a command.  Two adjacent
+   one-byte function or operator tokens pass the byte test alone. */
+static inline int commandtbl_is_cmd(const unsigned char * p) {
+    if (!(p[0] >= C_BASETOKEN && p[1] >= C_BASETOKEN)) return 0;
+    unsigned int t = ((unsigned int)(p[0] & 0x7f)) | ((unsigned int)(p[1] & 0x7f) << 7);
+    return t < (unsigned int)(CommandTableSize - 1) && (commandtbl[t].type & T_CMD);
+}
 
 extern unsigned char tokenTHEN, tokenELSE, tokenGOTO, tokenEQUAL, tokenTO, tokenSTEP, tokenWHILE, tokenUNTIL, tokenGOSUB, tokenAS, tokenFOR;
 extern unsigned short cmdIF, cmdENDIF, cmdEND_IF, cmdELSEIF, cmdELSE_IF, cmdELSE, cmdSELECT_CASE, cmdFOR, cmdNEXT, cmdWHILE, cmdENDSUB, cmdENDFUNCTION, cmdLOCAL, cmdSTATIC, cmdCASE, cmdDO, cmdLOOP, cmdCASE_ELSE, cmdEND_SELECT;
@@ -307,7 +348,7 @@ extern unsigned char * GetIntAddress(unsigned char * p);
 extern void MMPrintString(char * s);
 
 // void error(unsigned char *msg) ;
-void error(char * msg, ...);
+__attribute__((noreturn)) void error(char * msg, ...);
 void InitBasic(void);
 int FloatToInt32(MMFLOAT);
 int64_t FloatToInt64(MMFLOAT x);
@@ -315,6 +356,7 @@ void makeargs(unsigned char ** tp, int maxargs, unsigned char * argbuf, unsigned
 void * findvar(unsigned char *, int);
 void erasearray(unsigned char * n);
 void ClearVars(int level, bool all);
+void LocalTopRestore(void);
 void ClearStack(void);
 void ClearRuntime(bool all);
 void ClearProgram(bool psram);
@@ -337,6 +379,7 @@ unsigned char * skipvar(unsigned char * p, int noerror);
 unsigned char * skipexpression(unsigned char * p);
 int FunctionType(unsigned char * p);
 unsigned char * getclosebracket(unsigned char * p);
+unsigned char * GetAssignedValue(unsigned char * p);
 void makeupper(unsigned char * p);
 void checkend(unsigned char * p);
 char * fstrstr(const char * s1, const char * s2);

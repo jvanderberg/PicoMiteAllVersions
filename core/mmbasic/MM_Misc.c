@@ -35,6 +35,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
 #include <complex.h>
 #include "drivers/pio_rp2/pio_rp2.h"
 #include "hal/hal_adc.h"
+#include "hal/hal_stack.h"
 #include "hal/hal_cycle_counter.h"
 #include "hal/hal_flash.h"
 #include "hal/hal_time.h"
@@ -49,6 +50,8 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
 #include "xregex.h"
 #include "aes.h"
 #include "OptionCommands.h"
+#include "bc_compile_option.h"
+#include "shared/mmbasic/mm_info.h"
 
 /* PicoCalc HW hooks — real impls are linked by PicoCalc ports; other
  * ports link stubs. */
@@ -98,7 +101,6 @@ extern int port_mminfo_system_spi_speed(int64_t * out_iret);
 extern int port_mminfo_valid_cpuspeed(uint32_t speed_khz);
 /* CPU address of the flash MOD-buffer region (XIP window + offset). */
 extern char * port_modbuff_address(void);
-extern int port_poke_display_panel(unsigned char * p);
 extern void port_apply_default_console_colors(int default_fc, int default_bc);
 extern void port_web_print_options(void);
 extern int port_web_option_setter(unsigned char * cmdline);
@@ -148,7 +150,6 @@ static inline CommandToken commandtbl_decode(const unsigned char * p) {
 }
 extern int busfault;
 const char * OrientList[] = {"LANDSCAPE", "PORTRAIT", "RLANDSCAPE", "RPORTRAIT"};
-const char * KBrdList[] = {"", "US", "FR", "GR", "IT", "BE", "UK", "ES"};
 extern const void * const CallTable[];
 struct s_inttbl inttbl[NBRINTERRUPTS];
 unsigned char * InterruptReturn;
@@ -617,38 +618,6 @@ void MIPS16 cmd_library(void) {
     error("Invalid syntax");
 }
 
-// set up the tick interrupt
-void cmd_settick(void) {
-    int period;
-    int irq = 0;
-    ;
-    //    int pause=0;
-    char * s = GetTempMemory(STRINGSIZE);
-    getargs(&cmdline, 5, (unsigned char *)",");
-    strcpy(s, (char *)argv[0]);
-    if (!(argc == 3 || argc == 5)) error("Argument count");
-    if (argc == 5) irq = getint(argv[4], 1, NBRSETTICKS) - 1;
-    if (strcasecmp((char *)argv[0], "PAUSE") == 0) {
-        TickActive[irq] = 0;
-        return;
-    } else if (strcasecmp((char *)argv[0], "RESUME") == 0) {
-        TickActive[irq] = 1;
-        return;
-    } else
-        period = getint(argv[0], -1, INT_MAX);
-    if (period == 0) {
-        TickInt[irq] = NULL; // turn off the interrupt
-        TickPeriod[irq] = 0;
-        TickTimer[irq] = 0; // set the timer running
-        TickActive[irq] = 0;
-    } else {
-        TickPeriod[irq] = period;
-        TickInt[irq] = GetIntAddress(argv[2]); // get a pointer to the interrupt routine
-        TickTimer[irq] = 0;                    // set the timer running
-        InterruptUsed = true;
-        TickActive[irq] = 1;
-    }
-}
 void PO(char * s) {
     MMPrintString("OPTION ");
     MMPrintString(s);
@@ -726,6 +695,7 @@ void MIPS16 printoptions(void) {
     port_print_system_spi();
     port_print_lcd_spi();
     i2c_config_print_option();
+    option_print_common();
     if (Option.Autorun) {
         PO("AUTORUN ");
         if (Option.Autorun > 0 && Option.Autorun <= MAXFLASHSLOTS)
@@ -1674,698 +1644,54 @@ uint32_t __get_MSP(void) {
     __asm volatile("MRS %0, msp" : "=r"(result));
     return (result);
 }
+
+uintptr_t mminfo_stack_pointer(void) {
+    return __get_MSP();
+}
+
+/* The main stack sits above the C heap, which ends at HEAPTOP. */
+uintptr_t hal_stack_floor(void) {
+    return HEAPTOP;
+}
+
+/* Every MM.INFO key on this board is answered by the shared fun_info. */
+int mminfo_board_key(unsigned char * ep) {
+    (void)ep;
+    return 0;
+}
+int peek_board_key(int argc, unsigned char ** argv) {
+    (void)argc;
+    (void)argv;
+    return 0;
+}
+int poke_board_key(int argc, unsigned char ** argv) {
+    (void)argc;
+    (void)argv;
+    return 0;
+}
 /* FileSize / ExistsFile / ExistsDir now live in mm_misc_shared.c so the
  * ESP32 port (which doesn't compile MM_Misc.c) can reuse the same
  * drivecheck + lfs_stat / f_stat routing. */
 
-void MIPS16 fun_info(void) {
-    unsigned char * tp;
-    sret = GetTempMemory(STRINGSIZE); // this will last for the life of the command
-    if (checkstring(ep, (unsigned char *)"AUTORUN")) {
-        if (Option.Autorun == false)
-            strcpy((char *)sret, "Off");
-        else
-            strcpy((char *)sret, "On");
-        CtoM(sret);
-        targ = T_STR;
-        return;
-    } else if ((tp = checkstring(ep, (unsigned char *)"TILE HEIGHT"))) {
-        /* ytileheight is defined in Memory.c on every device build (VGA
-         * tile renderer height + non-VGA SPI-LCD scroll-block height). */
-        iret = ytileheight;
-        targ = T_INT;
-        return;
-    } else if ((tp = checkstring(ep, (unsigned char *)"ADC DMA"))) {
-        targ = T_INT;
-        iret = ADCDualBuffering | dmarunning;
-        return;
-    } else if ((tp = checkstring(ep, (unsigned char *)"ADC"))) {
-        targ = T_INT;
-        iret = hal_adc_capture_buffer();
-        return;
-    } else if ((tp = checkstring(ep, (unsigned char *)"BATTERY"))) {
-        iret = port_picocalc_battery_pct();
-        targ = T_INT;
-        return;
-    } else if (checkstring(ep, (unsigned char *)"BCOLOUR") || checkstring(ep, (unsigned char *)"BCOLOR")) {
-        iret = gui_bcolour;
-        targ = T_INT;
-        return;
-    } else if (checkstring(ep, (unsigned char *)"BOOT COUNT")) {
-        int boot_count;
-        int FatFSFileSystemSave = FatFSFileSystem;
-        FatFSFileSystem = 0;
-        int fnbr = FindFreeFileNbr();
-        BasicFileOpen("bootcount", fnbr, FA_READ);
-        {
-            ssize_t rc = hal_fs_read(hal_fds[fnbr], &boot_count, sizeof(boot_count));
-            if (rc < 0) {
-                FSerror = (int)rc;
-                ErrorCheck(fnbr);
-            } else
-                FSerror = 0;
-        }
-        FileClose(fnbr);
-        FatFSFileSystem = FatFSFileSystemSave;
-        iret = boot_count;
-        targ = T_INT;
-    } else if (checkstring(ep, (unsigned char *)"BOOT")) {
-        const char * boot_label = NULL;
-        if (restart_reason == 0xFFFFFFFF)
-            boot_label = "Restart";
-        else if (restart_reason == 0xFFFFFFFE)
-            boot_label = "S/W Watchdog";
-        else if (restart_reason == 0xFFFFFFFD)
-            boot_label = "H/W Watchdog";
-        else if (restart_reason == 0xFFFFFFFC)
-            boot_label = "Firmware update";
-        else
-            boot_label = port_boot_reason_label(restart_reason);
-        if (boot_label)
-            strcpy((char *)sret, boot_label);
-        else
-            sprintf((char *)sret, "Unknown code %X", (unsigned int)restart_reason);
-        CtoM(sret);
-        targ = T_STR;
-        return;
-    } else if (*ep == 'c' || *ep == 'C') {
-        if (checkstring(ep, (unsigned char *)"CALLTABLE")) {
-            iret = (int64_t)(uint32_t)CallTable;
-            targ = T_INT;
-            return;
-        } else if ((tp = checkstring(ep, (unsigned char *)"CHARGING"))) {
-            iret = port_picocalc_is_charging();
-            targ = T_INT;
-            return;
-        } else if (checkstring(ep, (unsigned char *)"CPUSPEED")) {
-            IntToStr((char *)sret, Option.CPU_Speed * 1000, 10);
-            CtoM(sret);
-            targ = T_STR;
-            return;
-        } else if (checkstring(ep, (unsigned char *)"CURRENT")) {
-            if (ProgMemory[0] == 1 && ProgMemory[1] == 39 && ProgMemory[2] == 35) {
-                strcpy((char *)sret, (char *)&ProgMemory[3]);
-            } else
-                strcpy((char *)sret, "NONE");
-            CtoM(sret);
-            targ = T_STR;
-            return;
-        } else
-            error("Syntax");
-    } else if (*ep == 'd' || *ep == 'D') {
-        if (checkstring(ep, (unsigned char *)"DEVICE")) {
-            fun_device();
-            return;
-        } else if ((tp = checkstring(ep, (unsigned char *)"DRIVE"))) {
-            strcpy((char *)sret, FatFSFileSystem ? "B:" : "A:");
-            CtoM(sret);
-            targ = T_STR;
-            return;
-        } else if ((tp = checkstring(ep, (unsigned char *)"DEBUG"))) {
-            iret = abs(hal_time_us_64() - mSecTimer * 1000);
-            targ = T_INT;
-            return;
-        } else if (checkstring(ep, (unsigned char *)"DISK SIZE")) {
-            if (FatFSFileSystem) {
-                if (!InitSDCard()) error((char *)FErrorMsg[20]); // setup the SD card
-                FATFS * fs;
-                DWORD fre_clust;
-                /* Get volume information and free clusters of drive 1 */
-                f_getfree("0:", &fre_clust, &fs);
-                /* Get total sectors and free sectors */
-                iret = (uint64_t)(fs->n_fatent - 2) * (uint64_t)fs->csize * (uint64_t)FF_MAX_SS;
-            } else {
-                iret = (Option.FlashSize - (Option.modbuff ? 1024 * Option.modbuffsize : 0) - RoundUpK4(TOP_OF_SYSTEM_FLASH));
-            }
-            targ = T_INT;
-            return;
-        } else
-            error("Syntax");
-    } else if (*ep == 'e' || *ep == 'E') {
-        if (checkstring(ep, (unsigned char *)"ERRNO")) {
-            iret = MMerrno;
-            targ = T_INT;
-            return;
-        } else if ((tp = checkstring(ep, (unsigned char *)"EXISTS DIR"))) {
-            char dir[FF_MAX_LFN] = {0};
-            char * p = (char *)getFstring(tp);
-            int filesystem;
-            targ = T_INT;
-            iret = ExistsDir(p, dir, &filesystem);
-            return;
-        } else if ((tp = checkstring(ep, (unsigned char *)"EXISTS FILE"))) {
-            char * p = (char *)getFstring(tp);
-            iret = ExistsFile(p);
-            targ = T_INT;
-            return;
-        } else if (checkstring(ep, (unsigned char *)"ERRMSG")) {
-            int i = OptionFileErrorAbort;
-            strcpy((char *)sret, MMErrMsg);
-            CtoM(sret);
-            targ = T_STR;
-            OptionFileErrorAbort = i;
-            return;
-        } else
-            error("Syntax");
-    } else if (*ep == 'f' || *ep == 'F') {
-        if ((tp = checkstring(ep, (unsigned char *)"FONT POINTER"))) {
-            iret = (int64_t)((uint32_t)&FontTable[getint(tp, 1, FONT_TABLE_SIZE) - 1]);
-            targ = T_INT;
-            return;
-        } else if ((tp = checkstring(ep, (unsigned char *)"FONT ADDRESS"))) {
-            iret = (int64_t)((uint32_t)FontTable[getint(tp, 1, FONT_TABLE_SIZE) - 1]);
-            targ = T_INT;
-            return;
-        } else if ((tp = checkstring(ep, (unsigned char *)"FLASH ADDRESS"))) {
-            /* uintptr_t round-trip — `(unsigned int)` truncates pointers
-             * on 64-bit hosts (macOS / wasm64) and silently zeroes the
-             * upper bits, returning 0 to BASIC. */
-            iret = (int64_t)(uintptr_t)(flash_target_contents + (getint(tp, 1, MAXFLASHSLOTS) - 1) * MAX_PROG_SIZE);
-            targ = T_INT;
-            return;
-        } else if ((tp = checkstring(ep, (unsigned char *)"FILESIZE"))) {
-            char * p = (char *)getFstring(tp);
-            iret = FileSize(p);
-            targ = T_INT;
-            return;
-        } else if (checkstring(ep, (unsigned char *)"FREE SPACE")) {
-            if (FatFSFileSystem) {
-                if (!InitSDCard()) error((char *)FErrorMsg[20]); // setup the SD card
-                FATFS * fs;
-                DWORD fre_clust;
-                /* Get volume information and free clusters of drive 1 */
-                f_getfree("0:", &fre_clust, &fs);
-                /* Get total sectors and free sectors */
-                iret = (uint64_t)fre_clust * (uint64_t)fs->csize * (uint64_t)FF_MAX_SS;
-            } else {
-                iret = Option.FlashSize - (Option.modbuff ? 1024 * Option.modbuffsize : 0) - RoundUpK4(TOP_OF_SYSTEM_FLASH) - lfs_fs_size(&lfs) * 4096;
-            }
-            targ = T_INT;
-            return;
-        } else if (checkstring(ep, (unsigned char *)"FLASHTOP")) {
-            iret = (int64_t)(uint32_t)TOP_OF_SYSTEM_FLASH;
-            targ = T_INT;
-            return;
-        } else if (checkstring(ep, (unsigned char *)"FONTWIDTH")) {
-            iret = FontTable[gui_font >> 4][0] * (gui_font & 0b1111);
-            targ = T_INT;
-            return;
-        } else if (checkstring(ep, (unsigned char *)"FLASH")) {
-            iret = FlashLoad;
-            targ = T_INT;
-            return;
-        } else if (checkstring(ep, (unsigned char *)"FCOLOUR") || checkstring(ep, (unsigned char *)"FCOLOR")) {
-            iret = gui_fcolour;
-            targ = T_INT;
-            return;
-        } else if (checkstring(ep, (unsigned char *)"FONT")) {
-            iret = (gui_font >> 4) + 1;
-            targ = T_INT;
-            return;
-        } else if (checkstring(ep, (unsigned char *)"FONTHEIGHT")) {
-            iret = FontTable[gui_font >> 4][1] * (gui_font & 0b1111);
-            targ = T_INT;
-            return;
-        } else
-            error("Syntax");
-    } else if (*ep == 'h' || *ep == 'H') {
-        if (checkstring(ep, (unsigned char *)"HEAP")) {
-            iret = FreeSpaceOnHeap();
-            targ = T_INT;
-            return;
-        } else if (checkstring(ep, (unsigned char *)"HPOS")) {
-            iret = CurrentX;
-            targ = T_INT;
-            return;
-        } else
-            error("Syntax");
-    } else if (checkstring(ep, (unsigned char *)"ID")) {
-        strcpy((char *)sret, id_out);
-        CtoM(sret);
-        targ = T_STR;
-        return;
-    } else if (port_web_mminfo(ep, &iret, sret, &targ)) {
-        return;
-    } else if (checkstring(ep, (unsigned char *)"INTERRUPTS")) {
-        if (port_mminfo_interrupts(&iret)) {
-            targ = T_INT;
-            return;
-        }
+/* LIST PINS: each GP pin, its physical pin and its use, one line each as
+ * PRINT "GP"+STR$(n), MM.INFO(PINNO ...), MM.INFO(PIN ...) prints them. */
+void ListPins(void) {
+    char name[8];
+    char * text = (char *)GetTempMemory(STRINGSIZE);
+    int maxgp = (HAL_PORT_GPIO_COUNT > 30 && !rp2350a) ? 47 : 29; // MM.INFO(MAX GP)
+    for (int gp = 0; gp <= maxgp; gp++) {
+        sprintf(name, "GP%d", gp);
+        int pin = mminfo_pinno((unsigned char *)name);
+        MMPrintString(name);
+        MMputchar('\t', 0);              // PRINT's comma
+        if (pin >= 0) MMputchar(' ', 0); // the space PRINT puts before a number
+        PInt(pin);
+        MMputchar('\t', 0);
+        mminfo_pin_text(pin, text);
+        MMPrintString(text);
+        MMPrintString("\r\n");
+        CheckAbort();
     }
-    /* LCDPANEL / LCD320 are SPI-LCD-port concepts — VGA has no
-     * runtime panel switcher. Hooks return 1 if matched. */
-    else if (port_mminfo_lcdpanel(ep, sret, &targ))
-        return;
-    else if (port_mminfo_lcd320(ep, &iret, &targ))
-        return;
-    /* USB device info: routed through port_usb_* hooks so the HID[4]
-     * array (≈336 B BSS) only exists on USB device builds. */
-    else if ((tp = checkstring(ep, (unsigned char *)"USB VID"))) {
-        int n = getint((unsigned char *)tp, 1, 4);
-        iret = port_usb_hid_field(n, 0);
-        targ = T_INT;
-        return;
-    } else if ((tp = checkstring(ep, (unsigned char *)"USB PID"))) {
-        int n = getint((unsigned char *)tp, 1, 4);
-        iret = port_usb_hid_field(n, 1);
-        targ = T_INT;
-        return;
-    } else if ((tp = checkstring(ep, (unsigned char *)"USB"))) {
-        int n = getint((unsigned char *)tp, 0, 4);
-        iret = (n == 0) ? port_usb_count() : port_usb_hid_field(n, 2);
-        targ = T_INT;
-        return;
-    } else if (checkstring(ep, (unsigned char *)"LINE")) {
-        if (!CurrentLinePtr) {
-            strcpy((char *)sret, "UNKNOWN");
-        } else if (CurrentLinePtr >= ProgMemory + MAX_PROG_SIZE) {
-            strcpy((char *)sret, "LIBRARY");
-        } else {
-            sprintf((char *)sret, "%d", CountLines(CurrentLinePtr));
-        }
-        CtoM(sret);
-        targ = T_STR;
-        return;
-    } else if ((tp = checkstring(ep, (unsigned char *)"MODBUFF ADDRESS"))) {
-        iret = (int64_t)((uint32_t)port_modbuff_address());
-        targ = T_INT;
-        return;
-    } else if ((tp = checkstring(ep, (unsigned char *)"MODIFIED"))) {
-        //		int i,j;
-        DIR djd;
-        FILINFO fnod;
-        sret = GetTempMemory(STRINGSIZE); // this will last for the life of the command
-        targ = T_STR;
-        memset(&djd, 0, sizeof(DIR));
-        memset(&fnod, 0, sizeof(FILINFO));
-        char * p = (char *)getFstring(tp);
-        char q[FF_MAX_LFN] = {0};
-        int waste = 0, t = FatFSFileSystem + 1;
-        t = drivecheck(p, &waste);
-        p += waste;
-        getfullfilename(p, q);
-        FatFSFileSystem = t - 1;
-        if (FatFSFileSystem == 0) {
-            int dt;
-            FSerror = lfs_getattr(&lfs, q, 'A', &dt, 4);
-            if (FSerror != 4)
-                return;
-            else {
-                WORD * p = (WORD *)&dt;
-                fnod.fdate = (WORD)p[1];
-                fnod.ftime = (WORD)p[0];
-            }
-        } else {
-            if (!InitSDCard()) {
-                iret = -1;
-                return;
-            }
-            FSerror = f_stat(p, &fnod);
-            if (FSerror != FR_OK) return;
-        }
-        IntToStr((char *)sret, ((fnod.fdate >> 9) & 0x7F) + 1980, 10);
-        sret[4] = '-';
-        IntToStrPad((char *)sret + 5, (fnod.fdate >> 5) & 0xF, '0', 2, 10);
-        sret[7] = '-';
-        IntToStrPad((char *)sret + 8, fnod.fdate & 0x1F, '0', 2, 10);
-        sret[10] = ' ';
-        IntToStrPad((char *)sret + 11, (fnod.ftime >> 11) & 0x1F, '0', 2, 10);
-        sret[13] = ':';
-        IntToStrPad((char *)sret + 14, (fnod.ftime >> 5) & 0x3F, '0', 2, 10);
-        sret[16] = ':';
-        IntToStrPad((char *)sret + 17, (fnod.ftime & 0x1F) * 2, '0', 2, 10);
-        FatFSFileSystem = FatFSFileSystemSave;
-        CtoM(sret);
-        targ = T_STR;
-        return;
-    } else if ((tp = checkstring(ep, (unsigned char *)"ONEWIRE"))) {
-        fun_mmOW();
-        return;
-    } else if ((tp = checkstring(ep, (unsigned char *)"OPTION"))) {
-        if (checkstring(tp, (unsigned char *)"AUTORUN")) {
-            if (Option.Autorun == false)
-                strcpy((char *)sret, "Off");
-            else if (Option.Autorun == MAXFLASHSLOTS + 1)
-                strcpy((char *)sret, "On");
-            else {
-                char b[10];
-                IntToStr(b, Option.Autorun, 10);
-                strcpy((char *)sret, b);
-            }
-            CtoM(sret);
-            targ = T_STR;
-            return;
-        } else if (checkstring(tp, (unsigned char *)"BASE")) {
-            if (g_OptionBase == 1)
-                iret = 1;
-            else
-                iret = 0;
-            targ = T_INT;
-            return;
-        } else if (checkstring(tp, (unsigned char *)"AUDIO")) {
-            if (Option.AUDIO_L)
-                strcpy((char *)sret, "PWM");
-            else if (Option.AUDIO_MISO_PIN)
-                strcpy((char *)sret, "VS1053");
-            else if (Option.AUDIO_CLK_PIN)
-                strcpy((char *)sret, "SPI");
-            else if (Option.audio_i2s_bclk)
-                strcpy((char *)sret, "I2S");
-            else
-                strcpy((char *)sret, "NONE");
-            CtoM(sret);
-            targ = T_STR;
-            return;
-        } else if (checkstring(tp, (unsigned char *)"BREAK")) {
-            iret = BreakKey;
-            targ = T_INT;
-            return;
-        } else if (checkstring(tp, (unsigned char *)"AUTOREFRESH")) {
-            if (Option.Refresh)
-                strcpy((char *)sret, "ON");
-            else
-                strcpy((char *)sret, "OFF");
-            CtoM(sret);
-            targ = T_STR;
-            return;
-        } else if (checkstring(tp, (unsigned char *)"ANGLE")) {
-            if (optionangle == 1.0)
-                strcpy((char *)sret, "RADIANS");
-            else
-                strcpy((char *)sret, "DEGREES");
-            CtoM(sret);
-            targ = T_STR;
-            return;
-        } else if (checkstring(tp, (unsigned char *)"DEFAULT")) {
-            if (DefaultType == T_INT)
-                strcpy((char *)sret, "Integer");
-            else if (DefaultType == T_NBR)
-                strcpy((char *)sret, "Float");
-            else if (DefaultType == T_STR)
-                strcpy((char *)sret, "String");
-            else
-                strcpy((char *)sret, "None");
-            CtoM(sret);
-            targ = T_STR;
-            return;
-        } else if (checkstring(tp, (unsigned char *)"KEYBOARD")) {
-            /* USB builds populate Option.USBKeyboard; PS/2 builds populate
-				 * Option.KeyboardConfig. The other field stays zero. */
-            int kb = Option.USBKeyboard ? Option.USBKeyboard : Option.KeyboardConfig;
-            if (kb == CONFIG_I2C)
-                strcpy((char *)sret, "I2C");
-            else
-                strcpy((char *)sret, (char *)KBrdList[kb]);
-            CtoM(sret);
-            targ = T_STR;
-            return;
-        } else if (checkstring(tp, (unsigned char *)"EXPLICIT")) {
-            if (OptionExplicit == false)
-                strcpy((char *)sret, "Off");
-            else
-                strcpy((char *)sret, "On");
-            CtoM(sret);
-            targ = T_STR;
-            return;
-        } else if (checkstring(tp, (unsigned char *)"FLASH SIZE")) {
-            uint8_t rxbuf[4] = {0};
-            hal_flash_read_jedec_id(rxbuf);
-            iret = 1 << rxbuf[3];
-            targ = T_INT;
-            return;
-        } else if (checkstring(tp, (unsigned char *)"HEIGHT")) {
-            iret = Option.Height;
-            targ = T_INT;
-            return;
-        } else if (checkstring(tp, (unsigned char *)"CONSOLE")) {
-            if (Option.DISPLAY_CONSOLE)
-                strcpy((char *)sret, "Both");
-            else
-                strcpy((char *)sret, "Serial");
-            CtoM(sret);
-            targ = T_STR;
-            return;
-        } else if (checkstring(tp, (unsigned char *)"WIDTH")) {
-            iret = Option.Width;
-            targ = T_INT;
-            return;
-        } else if (checkstring(tp, (unsigned char *)"SSID") && port_web_get_ssid(sret, &targ)) {
-            return;
-        } else
-            error("Syntax");
-    } else if (*ep == 'p' || *ep == 'P') {
-        if ((tp = checkstring(ep, (unsigned char *)"PINNO"))) {
-            int pin;
-            MMFLOAT f;
-            int64_t i64;
-            unsigned char * ss;
-            int t = 0;
-            char code, *ptr;
-            char * string = GetTempMemory(STRINGSIZE);
-            skipspace(tp);
-            iret = port_pinno_alias_for_name((const char *)tp);
-            if (iret) {
-                targ = T_INT;
-                return;
-            }
-            if (codecheck(tp)) evaluate(tp, &f, &i64, &ss, &t, false);
-            if (t & T_STR) {
-                ptr = (char *)getCstring(tp);
-                strcpy(string, ptr);
-            } else {
-                strcpy(string, (char *)tp);
-            }
-            iret = port_pinno_alias_for_name((const char *)string);
-            if (iret) {
-                targ = T_INT;
-                return;
-            }
-            if (!(code = codecheck((unsigned char *)string)))
-                string += 2;
-            else
-                error("Syntax");
-            pin = getinteger((unsigned char *)string);
-            if (!code) pin = codemap(pin);
-            if (port_pin_is_reserved_alias(pin)) {
-                iret = pin;
-                targ = T_INT;
-                return;
-            }
-            if (IsInvalidPin(pin)) error("Invalid pin");
-            iret = pin;
-            targ = T_INT;
-            return;
-        } else if ((tp = checkstring(ep, (unsigned char *)"PERSISTENT"))) {
-            iret = _persistent;
-            targ = T_INT;
-            return;
-        } else if ((tp = checkstring(ep, (unsigned char *)"PIO RX DMA"))) {
-            iret = pio_rp2_dma_rx_busy();
-            targ = T_INT;
-            return;
-        } else if ((tp = checkstring(ep, (unsigned char *)"PIO TX DMA"))) {
-            iret = pio_rp2_dma_tx_busy();
-            targ = T_INT;
-            return;
-        } else if ((tp = checkstring(ep, (unsigned char *)"PWM COUNT"))) {
-            /* rp2040: 8 slices (0..7). rp2350a (30-pin / RP2040 fixed-
-             * true): only 0..7 accessible. rp2350b: 0..11. */
-            int max_slice = rp2350a ? 7 : (HAL_PORT_PWM_SLICE_COUNT - 1);
-            int channel = getint(tp, 0, max_slice);
-            uint32_t top;
-            if (hal_pwm_query(channel, &top, NULL, NULL) != 0) error("Number out of bounds");
-            iret = top;
-            targ = T_INT;
-            return;
-        } else if ((tp = checkstring(ep, (unsigned char *)"PWM DUTY"))) {
-            getargs(&tp, 3, (unsigned char *)",");
-            if (argc != 3) error("Syntax");
-            int max_slice = rp2350a ? 7 : (HAL_PORT_PWM_SLICE_COUNT - 1);
-            int channel = getint(argv[0], 0, max_slice);
-            int AorB = getint(argv[2], 0, 1);
-            uint32_t level_a, level_b;
-            if (hal_pwm_query(channel, NULL, &level_a, &level_b) != 0) error("Number out of bounds");
-            iret = AorB ? level_b : level_a;
-            targ = T_INT;
-            return;
-        } else if ((tp = checkstring(ep, (unsigned char *)"PIN"))) {
-            int pin;
-            char code;
-            if (!(code = codecheck(tp))) tp += 2;
-            pin = getinteger(tp);
-            if (!code) pin = codemap(pin);
-            {
-                const char * reserved = port_pin_reserved_label(pin);
-                if (reserved) {
-                    strcpy((char *)sret, reserved);
-                    CtoM(sret);
-                    targ = T_STR;
-                    return;
-                }
-            }
-            if (IsInvalidPin(pin))
-                strcpy((char *)sret, "Invalid");
-            else
-                strcpy((char *)sret, PinFunction[ExtCurrentConfig[pin] & 0xFF]);
-            if (ExtCurrentConfig[pin] & EXT_BOOT_RESERVED) {
-                strcpy((char *)sret, "Boot Reserved : ");
-                strcat((char *)sret, pinsearch(pin));
-            }
-            if (ExtCurrentConfig[pin] & EXT_COM_RESERVED) strcat((char *)sret, ": Reserved for function");
-            if (ExtCurrentConfig[pin] & EXT_DS18B20_RESERVED) strcat((char *)sret, ": In use for DS18B20");
-            CtoM(sret);
-            targ = T_STR;
-            return;
-        } else if (checkstring(ep, (unsigned char *)"PROGRAM")) {
-            iret = (int64_t)(uint32_t)ProgMemory;
-            targ = T_INT;
-            return;
-        } else if (checkstring(ep, (unsigned char *)"PSRAM SIZE")) {
-            iret = PSRAMsize;
-            targ = T_INT;
-            return;
-        } else if (checkstring(ep, (unsigned char *)"PS2")) {
-            /* PS2code is 0 on USB-keyboard builds (USBKeyboard.c stubs it). */
-            iret = (int64_t)(uint32_t)PS2code;
-            targ = T_INT;
-            return;
-        } else if (checkstring(ep, (unsigned char *)"PATH")) {
-            //            strcpy((char *)sret,GetCWD());
-            //            if(sret[strlen((char *)sret)-1]!='/')strcat((char *)sret,"/");
-            if (ProgMemory[0] == 1 && ProgMemory[1] == 39 && ProgMemory[2] == 35) {
-                strcpy((char *)sret, (char *)&ProgMemory[3]);
-                for (int i = strlen((char *)sret) - 1; i > 0; i--) {
-                    if (sret[i] != '/')
-                        sret[i] = 0;
-                    else
-                        break;
-                }
-            } else
-                strcpy((char *)sret, "NONE");
-            CtoM(sret);
-            targ = T_STR;
-            return;
-        } else if (checkstring(ep, (unsigned char *)"PLATFORM")) {
-            strcpy((char *)sret, (char *)Option.platform);
-            CtoM(sret);
-            targ = T_STR;
-            return;
-        } else
-            error("Syntax");
-    } else if (*ep == 's' || *ep == 'S') {
-        if (checkstring(ep, (unsigned char *)"SDCARD")) {
-            int i = OptionFileErrorAbort;
-            OptionFileErrorAbort = 0;
-            FatFSFileSystemSave = FatFSFileSystem;
-            FatFSFileSystem = 1;
-            if (!(Option.SD_CS || Option.CombinedCS))
-                strcpy((char *)sret, "Not Configured");
-            else if (!InitSDCard())
-                strcpy((char *)sret, "Not present");
-            else
-                strcpy((char *)sret, "Ready");
-            CtoM(sret);
-            targ = T_STR;
-            OptionFileErrorAbort = i;
-            FatFSFileSystem = FatFSFileSystemSave;
-            return;
-        } else if (checkstring(ep, (unsigned char *)"SYSTEM I2C")) {
-            if (!Option.SYSTEM_I2C_SDA)
-                strcpy((char *)sret, "Not set");
-            else if (I2C0locked)
-                strcpy((char *)sret, "I2C");
-            else
-                strcpy((char *)sret, "I2C2");
-            CtoM(sret);
-            targ = T_STR;
-            return;
-        } else if (checkstring(ep, (unsigned char *)"SPI SPEED")) {
-            if (!port_mminfo_system_spi_speed(&iret)) error("System SPI not configured");
-            targ = T_INT;
-            return;
-        } else if (checkstring(ep, (unsigned char *)"STACK")) {
-            iret = (int64_t)((uint32_t)__get_MSP());
-            targ = T_INT;
-            return;
-        } else if ((tp = checkstring(ep, (unsigned char *)"SYSTICK"))) {
-            iret = (int64_t)hal_cycle_remaining();
-            targ = T_INT;
-            return;
-        } else if (checkstring(ep, (unsigned char *)"SYSTEM HEAP")) {
-            iret = (int64_t)(uint32_t)getFreeHeap();
-            targ = T_INT;
-            return;
-        } else if (checkstring(ep, (unsigned char *)"PLAYING") ||
-                   checkstring(ep, (unsigned char *)"SOUND")) {
-            strcpy((char *)sret, PlayingStr[CurrentlyPlaying]);
-            CtoM(sret);
-            targ = T_STR;
-            return;
-        } else if (checkstring(ep, (unsigned char *)"SCROLL")) {
-            if (port_mminfo_scroll_start(&iret)) {
-                targ = T_INT;
-                return;
-            }
-            error("Syntax");
-        } else if (checkstring(ep, (unsigned char *)"SCREENBUFF")) {
-            if (port_mminfo_screenbuff(&iret)) {
-                targ = T_INT;
-                return;
-            }
-            error("Syntax");
-        } else
-            error("Syntax");
-    } else if (checkstring(ep, (unsigned char *)"TOUCH")) {
-        if (port_mminfo_touch_status(sret)) {
-            CtoM(sret);
-            targ = T_STR;
-            return;
-        }
-        error("Syntax");
-    } else if (checkstring(ep, (unsigned char *)"TRACK")) {
-        if (CurrentlyPlaying == P_MP3 || CurrentlyPlaying == P_FLAC || CurrentlyPlaying == P_WAV || CurrentlyPlaying == P_MOD || CurrentlyPlaying == P_MIDI)
-            strcpy((char *)sret, WAVfilename);
-        else
-            strcpy((char *)sret, "OFF");
-        CtoM(sret);
-        targ = T_STR;
-        return;
-    } else if (*ep == 'v' || *ep == 'V') {
-        if (checkstring(ep, (unsigned char *)"VARCNT")) {
-            iret = (int64_t)((uint32_t)g_varcnt);
-            targ = T_INT;
-            return;
-        } else if (checkstring(ep, (unsigned char *)"VERSION")) {
-            fun_version();
-            return;
-        } else if (checkstring(ep, (unsigned char *)"VPOS")) {
-            iret = CurrentY;
-            targ = T_INT;
-            return;
-        } else if ((tp = checkstring(ep, (unsigned char *)"VALID CPUSPEED"))) {
-            uint32_t speed = getint(tp, MIN_CPU, MAX_CPU);
-            iret = port_mminfo_valid_cpuspeed(speed);
-            targ = T_INT;
-            return;
-        } else
-            error("Syntax");
-    } else if (checkstring(ep, (unsigned char *)"WRITEBUFF")) {
-        iret = (int64_t)((uint32_t)WriteBuf);
-        targ = T_INT;
-        return;
-    } else if ((tp = checkstring(ep, (unsigned char *)"UPTIME"))) {
-        fret = (MMFLOAT)hal_time_us_64() / 1000000.0;
-        targ = T_NBR;
-        return;
-    } else if ((tp = checkstring(ep, (unsigned char *)"MAX GP"))) {
-        /* rp2040: 30 GPIOs (0..29). rp2350a==true: 0..29. rp2350a==false
-         * (RP2350B): 0..47. HAL_PORT_GPIO_COUNT is 30 on rp2040, 48 on
-         * rp2350. */
-        iret = (HAL_PORT_GPIO_COUNT > 30 && !rp2350a) ? 47 : 29;
-        targ = T_INT;
-        return;
-    } else
-        error("Syntax");
 }
 
 void cmd_watchdog(void) {
@@ -2423,7 +1749,7 @@ void cmd_csubinterrupt(void) {
         } else {
             CSubInterrupt = (char *)GetIntAddress(argv[0]);
             CSubComplete = 0;
-            InterruptUsed = true;
+            IntPollArm();
         }
     } else
         CSubComplete = 1;
@@ -2455,113 +1781,6 @@ void cmd_cfunction(void) {
     }
 }
 
-// utility function used by cmd_poke() to validate an address
-unsigned int GetPokeAddr(unsigned char * p) {
-    unsigned int i;
-    i = getinteger(p);
-    //    if(!POKERANGE(i)) error("Address");
-    return i;
-}
-
-void cmd_poke(void) {
-    unsigned char *p, *q;
-    void * pp;
-    if ((p = checkstring(cmdline, (unsigned char *)"DISPLAY"))) {
-        if (!Option.DISPLAY_TYPE) error("Display not configured");
-        if ((q = checkstring(p, (unsigned char *)"HRES"))) {
-            HRes = getint(q, 0, 1920);
-            return;
-        } else if ((q = checkstring(p, (unsigned char *)"VRES"))) {
-            VRes = getint(q, 0, 1200);
-            return;
-        } else if (port_poke_display_panel(p)) {
-            return;
-        }
-        error("Syntax");
-    } else {
-        getargs(&cmdline, 5, (unsigned char *)",");
-        if ((p = checkstring(argv[0], (unsigned char *)"BYTE"))) {
-            if (argc != 3) error("Argument count");
-            uint32_t a = GetPokeAddr(p);
-            uint8_t * padd = (uint8_t *)(a);
-            *padd = getinteger(argv[2]);
-            return;
-        }
-        if ((p = checkstring(argv[0], (unsigned char *)"SHORT"))) {
-            if (argc != 3) error("Argument count");
-            uint32_t a = GetPokeAddr(p);
-            if (a % 2) error("Address not divisible by 2");
-            uint16_t * padd = (uint16_t *)(a);
-            *padd = getinteger(argv[2]);
-            return;
-        }
-
-        if ((p = checkstring(argv[0], (unsigned char *)"WORD"))) {
-            if (argc != 3) error("Argument count");
-            uint32_t a = GetPokeAddr(p);
-            if (a % 4) error("Address not divisible by 4");
-            uint32_t * padd = (uint32_t *)(a);
-            *padd = getinteger(argv[2]);
-            return;
-        }
-
-        if ((p = checkstring(argv[0], (unsigned char *)"INTEGER"))) {
-            if (argc != 3) error("Argument count");
-            uint32_t a = GetPokeAddr(p);
-            if (a % 8) error("Address not divisible by 8");
-            uint64_t * padd = (uint64_t *)(a);
-            *padd = getinteger(argv[2]);
-            return;
-        }
-        if ((p = checkstring(argv[0], (unsigned char *)"FLOAT"))) {
-            if (argc != 3) error("Argument count");
-            uint32_t a = GetPokeAddr(p);
-            if (a % 8) error("Address not divisible by 8");
-            MMFLOAT * padd = (MMFLOAT *)(a);
-            *padd = getnumber(argv[2]);
-            return;
-        }
-
-        if (argc != 5) error("Argument count");
-
-        if (checkstring(argv[0], (unsigned char *)"VARTBL")) {
-            *((char *)g_vartbl + (unsigned int)getinteger(argv[2])) = getinteger(argv[4]);
-            return;
-        }
-        if ((p = checkstring(argv[0], (unsigned char *)"VAR"))) {
-            pp = findvar(p, V_FIND | V_EMPTY_OK | V_NOFIND_ERR);
-            if (g_vartbl[g_VarIndex].type & T_CONST) error("Cannot change a constant");
-            *((char *)pp + (unsigned int)getinteger(argv[2])) = getinteger(argv[4]);
-            return;
-        }
-        // the default is the old syntax of:   POKE hiaddr, loaddr, byte
-        *(char *)(((int)getinteger(argv[0]) << 16) + (int)getinteger(argv[2])) = getinteger(argv[4]);
-    }
-}
-
-// function to find a CFunction
-// only used by fun_peek() below
-unsigned int GetCFunAddr(int * ip, int i, unsigned char * offset) {
-    while (*ip != 0xffffffff) {
-        //if(*ip++ == (unsigned int)(subfun[i]-ProgMemory)) {                      // if we have a match
-        if (*ip++ == (unsigned int)(subfun[i] - offset)) { // if we have a match
-            ip++;                                          // step over the size word
-            i = *ip++;                                     // get the offset
-            return (unsigned int)(ip + i);                 // return the entry point
-        }
-        ip += (*ip + 4) / sizeof(unsigned int);
-    }
-    return 0;
-}
-
-// utility function used by fun_peek() to validate an address
-unsigned int MMB_HOT_FUNC(GetPeekAddr)(unsigned char * p) {
-    unsigned int i;
-    i = getinteger(p);
-    //    if(!PEEKRANGE(i)) error("Address");
-    return i;
-}
-
 #define SPIsend(a)              \
     {                           \
         uint8_t b = a;          \
@@ -2572,138 +1791,6 @@ unsigned int MMB_HOT_FUNC(GetPeekAddr)(unsigned char * p) {
         SPIsend(0); \
         SPIsend(a); \
     }
-
-// Will return a byte within the PIC32 virtual memory space.
-void fun_peek(void) {
-    unsigned char * p;
-    void * pp;
-    getargs(&ep, 3, (unsigned char *)",");
-    if ((p = checkstring(argv[0], (unsigned char *)"INT8"))) {
-        if (argc != 1) error("Syntax");
-        iret = *(unsigned char *)GetPeekAddr(p);
-        targ = T_INT;
-        return;
-    }
-
-    if ((p = checkstring(argv[0], (unsigned char *)"VARADDR"))) {
-        if (argc != 1) error("Syntax");
-        pp = findvar(p, V_FIND | V_EMPTY_OK | V_NOFIND_ERR);
-        iret = (unsigned int)pp;
-        targ = T_INT;
-        return;
-    }
-
-    if ((p = checkstring(argv[0], (unsigned char *)"BP"))) {
-        if (argc != 1) error("Syntax");
-        findvar(p, V_FIND | V_NOFIND_ERR);
-        if (!(g_vartbl[g_VarIndex].type & T_INT)) error("Not integer variable");
-        iret = *(unsigned char *)(uint32_t)g_vartbl[g_VarIndex].val.i;
-        g_vartbl[g_VarIndex].val.i++;
-        targ = T_INT;
-        return;
-    }
-    if ((p = checkstring(argv[0], (unsigned char *)"WP"))) {
-        if (argc != 1) error("Syntax");
-        findvar(p, V_FIND | V_NOFIND_ERR);
-        if (!(g_vartbl[g_VarIndex].type & T_INT)) error("Not integer variable");
-        if (g_vartbl[g_VarIndex].val.i & 3) error("Not on word boundary");
-        iret = *(unsigned int *)(uint32_t)g_vartbl[g_VarIndex].val.i;
-        g_vartbl[g_VarIndex].val.i += 4;
-        targ = T_INT;
-        return;
-    }
-    if ((p = checkstring(argv[0], (unsigned char *)"SP"))) {
-        if (argc != 1) error("Syntax");
-        findvar(p, V_FIND | V_NOFIND_ERR);
-        if (!(g_vartbl[g_VarIndex].type & T_INT)) error("Not integer variable");
-        if (g_vartbl[g_VarIndex].val.i & 1) error("Not on short boundary");
-        iret = *(unsigned short *)(uint32_t)g_vartbl[g_VarIndex].val.i;
-        g_vartbl[g_VarIndex].val.i += 2;
-        targ = T_INT;
-        return;
-    }
-    if ((p = checkstring(argv[0], (unsigned char *)"VAR"))) {
-        pp = findvar(p, V_FIND | V_EMPTY_OK | V_NOFIND_ERR);
-        iret = *((char *)pp + (int)getinteger(argv[2]));
-        targ = T_INT;
-        return;
-    }
-
-    if ((p = checkstring(argv[0], (unsigned char *)"VARHEADER"))) {
-        if (argc != 1) error("Syntax");
-        pp = findvar(p, V_FIND | V_EMPTY_OK | V_NOFIND_ERR);
-        iret = (unsigned int)&g_vartbl[g_VarIndex].name[0];
-        targ = T_INT;
-        return;
-    }
-
-    if ((p = checkstring(argv[0], (unsigned char *)"CFUNADDR"))) {
-        int i, j;
-        if (argc != 1) error("Syntax");
-        i = FindSubFun(p, true);               // search for a function first
-        if (i == -1) i = FindSubFun(p, false); // and if not found try for a subroutine
-        if (i == -1) {
-            skipspace(p);
-            getargs(&p, 1, (unsigned char *)",");
-            if (argc != 1) error("Syntax");
-            unsigned char * q = getCstring(argv[0]);
-            i = FindSubFun(q, true);               // search for a function first
-            if (i == -1) i = FindSubFun(q, false); // and if not found try for a subroutine
-        }
-        if (i == -1 || !(commandtbl_decode(subfun[i]) == cmdCSUB)) error("Invalid argument");
-        // search through program flash and the library looking for a match to the function being called
-        j = GetCFunAddr((int *)CFunctionFlash, i, ProgMemory);
-        if (!j) j = GetCFunAddr((int *)CFunctionLibrary, i, LibMemory); //Check the library
-        if (!j) error("Internal fault 6(sorry)");
-        iret = (unsigned int)j; // return the entry point
-        targ = T_INT;
-        return;
-    }
-
-    if ((p = checkstring(argv[0], (unsigned char *)"WORD"))) {
-        if (argc != 1) error("Syntax");
-        iret = *(unsigned int *)(GetPeekAddr(p) & 0b11111111111111111111111111111100);
-        targ = T_INT;
-        return;
-    }
-    if ((p = checkstring(argv[0], (unsigned char *)"SHORT"))) {
-        if (argc != 1) error("Syntax");
-        iret = (unsigned long long int)(*(unsigned short *)(GetPeekAddr(p) & 0b11111111111111111111111111111110));
-        targ = T_INT;
-        return;
-    }
-    if ((p = checkstring(argv[0], (unsigned char *)"INTEGER"))) {
-        if (argc != 1) error("Syntax");
-        iret = *(uint64_t *)(GetPeekAddr(p) & 0xFFFFFFF8);
-        targ = T_INT;
-        return;
-    }
-
-    if ((p = checkstring(argv[0], (unsigned char *)"FLOAT"))) {
-        if (argc != 1) error("Syntax");
-        fret = *(MMFLOAT *)(GetPeekAddr(p) & 0xFFFFFFF8);
-        targ = T_NBR;
-        return;
-    }
-
-    if (argc != 3) error("Syntax");
-
-    if ((checkstring(argv[0], (unsigned char *)"PROGMEM"))) {
-        iret = *((char *)ProgMemory + (int)getinteger(argv[2]));
-        targ = T_INT;
-        return;
-    }
-
-    if ((checkstring(argv[0], (unsigned char *)"VARTBL"))) {
-        iret = *((char *)g_vartbl + (int)getinteger(argv[2]));
-        targ = T_INT;
-        return;
-    }
-
-    // default action is the old syntax of  b = PEEK(hiaddr, loaddr)
-    iret = *(char *)(((int)getinteger(argv[0]) << 16) + (int)getinteger(argv[2]));
-    targ = T_INT;
-}
 
 /***********************************************************************************************
 interrupt check
@@ -2727,31 +1814,40 @@ Tick Interrupts (1 to 4 in that order)
 
 ************************************************************************************************/
 
-// check if an interrupt has occured and if so, set the next command to the interrupt routine
-// will return true if interrupt detected or false if not
-int checkdetailinterrupts(void) {
+/* Interrupt pins (SETPIN n, INTH/INTL/INTB) are watched through the GPIO
+   block's edge latches (hal_pin_edge_watch): check_interrupt() scans only
+   when one of the armed pins has latched an edge, and the scan compares
+   levels exactly as before. */
+static void IntPinsUpdate(void) {
+    if (hal_pin_edges_watched())
+        IntReady.poll |= INT_POLL_PINS;
+    else
+        IntReady.poll &= ~INT_POLL_PINS;
+}
+// start watching an interrupt pin; call before reading its level into inttbl[].last
+void IntPinArm(int pin) {
+    hal_pin_edge_watch(PinDef[pin].GPno, true);
+    IntPinsUpdate();
+}
+void IntPinDisarm(int pin) {
+    hal_pin_edge_watch(PinDef[pin].GPno, false);
+    IntPinsUpdate();
+}
+void IntPinsClear(void) {
+    hal_pin_edge_unwatch_all();
+    IntPinsUpdate();
+}
+
+// the target (a SUB, a label's line or a numbered line) of an interrupt that has occured, which
+// is taken (its source re-armed), or NULL if none has
+static char * checkdetailinterrupts(void) {
     int i, v;
     char * intaddr;
-    static char rti[2];
-    for (int i = 1; i <= MAXPID; i++) {
-        if (PIDchannels[i].interrupt != NULL && hal_time_us_64() > PIDchannels[i].timenext && PIDchannels[i].active) {
-            PIDchannels[i].timenext = hal_time_us_64() + (PIDchannels[i].PIDparams->T * 1000000);
-            intaddr = (char *)PIDchannels[i].interrupt;
-            goto GotAnInterrupt;
-        }
-    }
+    intaddr = (char *)mmbasic_runtime_pid_interrupt_pending();
+    if (intaddr) goto GotAnInterrupt;
 
-    // check for an  ON KEY loc  interrupt
-    if (KeyInterrupt != NULL && Keycomplete) {
-        Keycomplete = false;
-        intaddr = KeyInterrupt; // set the next stmt to the interrupt location
-        goto GotAnInterrupt;
-    }
-
-    if (OnKeyGOSUB && kbhitConsole()) {
-        intaddr = (char *)OnKeyGOSUB; // set the next stmt to the interrupt location
-        goto GotAnInterrupt;
-    }
+    intaddr = (char *)mmbasic_runtime_onkey_interrupt_pending();
+    if (intaddr) goto GotAnInterrupt;
     if (OnPS2GOSUB && PS2int) {
         /* PS2int is always false on USB-keyboard builds. */
         intaddr = (char *)OnPS2GOSUB;
@@ -2858,6 +1954,7 @@ int checkdetailinterrupts(void) {
         goto GotAnInterrupt;
     }
 
+    hal_pin_edges_take();                 // the loop below compares levels, and any later edge latches again
     for (i = 0; i < NBRINTERRUPTS; i++) { // scan through the interrupt table
         if (inttbl[i].pin != 0) {         // if this entry has an interrupt pin set
             v = ExtInp(inttbl[i].pin);    // get the current value of the pin
@@ -2871,22 +1968,20 @@ int checkdetailinterrupts(void) {
         }
     }
 
-    // check if one of the tick interrupts is enabled and if it has occured
-    for (i = 0; i < NBRSETTICKS; i++) {
-        if (TickInt[i] != NULL && TickTimer[i] > TickPeriod[i]) {
-            // reset for the next tick but skip any ticks completely missed
-            while (TickTimer[i] > TickPeriod[i]) TickTimer[i] -= TickPeriod[i];
-            intaddr = (char *)TickInt[i];
-            if (intaddr) goto GotAnInterrupt;
-        }
-    }
+    intaddr = (char *)mmbasic_runtime_tick_interrupt_pending();
+    if (intaddr) goto GotAnInterrupt;
 
     // if no interrupt was found then return having done nothing
-    return 0;
+    return NULL;
 
-    // an interrupt was found if we jumped to here
 GotAnInterrupt:
-    g_LocalIndex++; // IRETURN will decrement this
+    return intaddr;
+}
+
+// send the program to the interrupt routine at intaddr: the next command will be in it
+static int IntEnter(char * intaddr) {
+    static char rti[4]; // the IRETURN token, then zeros: the statement has to end in this array
+    g_LocalIndex++;     // IRETURN will decrement this
     mmbasic_runtime_interrupt_save_error_state(&SaveOptionErrorSkip,
                                                SaveErrorMessage,
                                                sizeof(SaveErrorMessage),
@@ -2908,27 +2003,29 @@ GotAnInterrupt:
     nextstmt = (unsigned char *)intaddr; // the next command will be in the interrupt routine
     return 1;
 }
-int MMB_HOT_FUNC(check_interrupt)(void) {
-    hal_gui_controls_periodic();
-    hal_keyboard_service();
-
-    if (!InterruptUsed) return 0;                                    // quick exit if there are no interrupts set
-    if (InterruptReturn != NULL || CurrentLinePtr == NULL) return 0; // skip if we are in an interrupt or in immediate mode
+// the target of a due interrupt, taken, once IntReady.any is known to be set
+static inline char * IntScan(void) {
+    if (InterruptReturn != NULL) return NULL; // skip if we are in an interrupt
+    if (!IntTake() && !((IntReady.poll & INT_POLL_PINS) && hal_pin_edges_seen()))
+        return NULL; // only interrupt pins to watch, and none has moved
     return checkdetailinterrupts();
 }
 
-// get the address for a MMBasic interrupt
-// this will handle a line number, a label or a subroutine
-// all areas of MMBasic that can generate an interrupt use this function
-unsigned char * GetIntAddress(unsigned char * p) {
-    int i;
-    if (isnamestart((uint8_t)*p)) { // if it starts with a valid name char
-        i = FindSubFun(p, 0);       // try to find a matching subroutine
-        if (i == -1)
-            return findlabel(p); // if a subroutine was NOT found it must be a label
-        else
-            return subfun[i]; // if a subroutine was found, return the address of the sub
-    }
+// the target of an interrupt that is due now, taken, or NULL: for an engine that enters it itself
+unsigned char * MMB_HOT_FUNC(IntDue)(void) {
+    hal_gui_controls_periodic();
+    hal_keyboard_service();
+    if (!IntReady.any) return NULL; // quick exit: nothing signalled and nothing to poll
+    return (unsigned char *)IntScan();
+}
 
-    return findline(getinteger(p), true); // otherwise try for a line number
+int MMB_HOT_FUNC(check_interrupt)(void) {
+    char * intaddr;
+    hal_gui_controls_periodic();
+    hal_keyboard_service();
+
+    if (!IntReady.any) return 0;          // quick exit: nothing signalled and nothing to poll
+    if (CurrentLinePtr == NULL) return 0; // skip if we are in immediate mode
+    if ((intaddr = IntScan()) == NULL) return 0;
+    return IntEnter(intaddr);
 }

@@ -23,6 +23,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
 
 ************************************************************************************************************************/
 
+#include "variable_range.h"
 #include "MMBasic_Includes.h"
 #include "Hardware_Includes.h"
 #include "hal/hal_net.h"
@@ -35,6 +36,11 @@ static uint8_t * pico_tcp_stream_buf;
 static int pico_tcp_stream_size;
 static int64_t * pico_tcp_stream_read;
 static int64_t * pico_tcp_stream_write;
+
+bool tcp_stream_uses_variable(VariableRange range) {
+    return pico_tcp_stream_active && (variable_contains(range, pico_tcp_stream_buf) ||
+                                      variable_contains(range, pico_tcp_stream_read) || variable_contains(range, pico_tcp_stream_write));
+}
 
 void close_tcpclient(void) {
     if (pico_tcp_client_opened) {

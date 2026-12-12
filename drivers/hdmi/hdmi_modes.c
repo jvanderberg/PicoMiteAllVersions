@@ -37,26 +37,9 @@ extern const int CMM1map[16];
  * The following section will be excluded from the documentation.
  */
 void DrawRectangle555(int x1, int y1, int x2, int y2, int c) {
-    int x, y, t;
+    int x, y;
     uint16_t col = ((c & 0xf8) >> 3) | ((c & 0xf800) >> 6) | ((c & 0xf80000) >> 9);
-    if (x1 < 0) x1 = 0;
-    if (x1 >= HRes) x1 = HRes - 1;
-    if (x2 < 0) x2 = 0;
-    if (x2 >= HRes) x2 = HRes - 1;
-    if (y1 < 0) y1 = 0;
-    if (y1 >= VRes) y1 = VRes - 1;
-    if (y2 < 0) y2 = 0;
-    if (y2 >= VRes) y2 = VRes - 1;
-    if (x2 <= x1) {
-        t = x1;
-        x1 = x2;
-        x2 = t;
-    }
-    if (y2 <= y1) {
-        t = y1;
-        y1 = y2;
-        y2 = t;
-    }
+    if (!ClipRectangle(&x1, &y1, &x2, &y2)) return;
     for (y = y1; y <= y2; y++) {
         uint16_t * p = (uint16_t *)((uint8_t *)(WriteBuf + ((y * HRes + x1) * 2)));
         for (x = x1; x <= x2; x++) {
@@ -343,10 +326,7 @@ void cmd_map(void) {
     } else {
         int cl = getint(cmdline, 0, 255);
         if (DISPLAY_TYPE != SCREENMODE5 && cl > 15) error("Mode supports 16 colours (0-15)");
-        while (*cmdline && tokenfunction(*cmdline) != op_equal) cmdline++;
-        if (!*cmdline) error("Invalid syntax");
-        ++cmdline;
-        if (!*cmdline) error("Invalid syntax");
+        cmdline = GetAssignedValue(cmdline); // the '=' after the closing bracket
         int col = getColour((char *)cmdline, 0);
         remap256[cl] = RGB555(col);
         remap555[cl] = RGB555(col) | (RGB555(col) << 16);

@@ -20,6 +20,7 @@
 #include <stdint.h>
 
 #include "hal/hal_psram.h"
+#include "pico.h"
 
 #ifdef rp2350
 #include "hardware/address_mapped.h"
@@ -67,7 +68,9 @@ void hal_psram_save_settings(void) {
 #endif
 }
 
-void hal_psram_restore_settings(void) {
+/* Rewrites the flash's (M0) timing too, so it runs from RAM: never from
+ * the flash whose timing it changes. */
+void __no_inline_not_in_flash_func(hal_psram_restore_settings)(void) {
 #ifdef rp2350
     qmi_hw->m[1].timing = m1_timing;
     qmi_hw->m[1].rfmt = m1_rfmt;

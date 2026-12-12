@@ -318,6 +318,177 @@ run_repl_piped_not_contains \
     "Error" \
     "AUTOSAVE\nPRINT \"first\"\n\x1aAUTOSAVE APPEND\nPRINT \"second\"\n\x1aLIST\n" || true
 
+# --- Program end and the prompt ---
+# A program's ON ERROR IGNORE does not stay in force at the prompt
+run_repl_piped \
+    "prompt_clears_on_error" \
+    "Divide by zero" \
+    "AUTOSAVE\nON ERROR IGNORE\n\x1aRUN\nPRINT 1/0\n" || true
+
+# Running off the last line is an implied END: SUB MM.END runs
+run_repl_piped \
+    "implied_end_runs_mm_end" \
+    "mmend ran 7" \
+    "AUTOSAVE\ng = 7\nSUB MM.END\nPRINT \"mmend ran\"; g\nEND SUB\n\x1aRUN\n" || true
+
+# ON KEY k is disarmed when the program ends: the prompt gets key k again
+run_repl_piped \
+    "on_key_disarmed_at_end" \
+    "xQx" \
+    "AUTOSAVE\nON KEY 81, H\nEND\nSUB H\nEND SUB\n\x1aRUN\nPRINT \"xQx\"\n" || true
+
+# A SUB called at the prompt after an error inside a SUB: the stopped call's
+# locals go, so the new call can declare its own
+run_repl_piped \
+    "sub_call_after_error_in_sub" \
+    "q= 1" \
+    "AUTOSAVE\nSUB Boom(x)\nLOCAL q\nq = 1 / x\nPRINT \"q=\"; q\nEND SUB\nBoom 0\n\x1aRUN\nBoom 1\n" || true
+
+# CONTINUE after a stop inside a SUB goes on at the SUB's level: its LOCAL is
+# still there and its END SUB leaves the globals alone
+STOP_IN_SUB="AUTOSAVE\ng = 7\nS\nPRINT \"main done g\"; g\nSUB S\nLOCAL n\nn = 5\nx = 1 / 0\nPRINT \"sub n\"; n\nEND SUB\nSUB T\nLOCAL n\nPRINT \"T\"\nEND SUB\n\x1aRUN\n"
+run_repl_piped \
+    "continue_in_sub_keeps_locals" \
+    "sub n 5" \
+    "${STOP_IN_SUB}CONTINUE\n" || true
+run_repl_piped \
+    "continue_in_sub_keeps_globals" \
+    "main done g 7" \
+    "${STOP_IN_SUB}CONTINUE\n" || true
+
+# Commands typed at the prompt (inspecting a variable, an error there) leave
+# the program's stop to CONTINUE from
+run_repl_piped \
+    "continue_after_inspecting" \
+    "sub n 5" \
+    "${STOP_IN_SUB}PRINT \"g is\"; g\nPRINT 1 / 0\nCONTINUE\n" || true
+
+# A SUB called at the prompt ends the stopped call: CONTINUE cannot go back
+run_repl_piped \
+    "continue_after_prompt_call" \
+    "Cannot continue" \
+    "${STOP_IN_SUB}T\nCONTINUE\n" || true
+
+# --- Programs the VM runs (FRUN, RUN under OPTION COMPILE), at the prompt ---
+# The OPTION COMPILE tests run a copy of the binary: its options.ini is its
+# own, so the setting never reaches another test.
+VM_DIR=$(mktemp -d)
+cp "$BINARY" "$VM_DIR/mmbasic_test"
+VM_BIN="$VM_DIR/mmbasic_test"
+STOP_PROG="AUTOSAVE\nDIM arr(3)\nx = 5 : s\$ = \"hi\" : arr(2) = 7\ny = 1 / 0\nPRINT \"after\"; x\n\x1a"
+
+# An error ends the command line FRUN is on, as RUN's does
+run_repl_piped_not_contains \
+    "frun_error_ends_line" \
+    "same line" \
+    "${STOP_PROG}FRUN : PRINT \"same\" + \" line\"\n" || true
+
+# The prompt sees the variables of a program the VM stopped or ended
+run_repl_piped \
+    "frun_vars_after_stop" \
+    " 5hi 7" \
+    "${STOP_PROG}FRUN\nPRINT x; s\$; arr(2)\n" || true
+run_repl_piped \
+    "frun_vars_after_end" \
+    "z is 42" \
+    "AUTOSAVE\nz = 42\n\x1aFRUN\nPRINT \"z is\"; z\n" || true
+
+# CONTINUE goes on after the error, with what was changed at the prompt
+run_repl_piped \
+    "frun_continue_after_error" \
+    "after 9" \
+    "${STOP_PROG}FRUN\nx = 9\nCONTINUE\n" || true
+
+BINARY="$VM_BIN" run_repl_piped \
+    "compiled_vars_after_stop" \
+    " 5hi 7VM" \
+    "OPTION COMPILE ON\n${STOP_PROG}RUN\nPRINT x; s\$; arr(2); MM.INFO(COMPILE)\n" || true
+BINARY="$VM_BIN" run_repl_piped \
+    "compiled_continue_after_error" \
+    "after 9" \
+    "OPTION COMPILE ON\n${STOP_PROG}RUN\nx = 9\nCONTINUE\n" || true
+
+# The stack check: a recursion that runs the interpreter's stack down to its
+# floor stops with "Stack overflow" rather than overrunning it. The binary
+# runs with a 100 KB stack, interpreted (its own copy, so its options.ini
+# has OPTION COMPILE off: the VM's calls do not recurse on the C stack); the
+# call inside ten brackets makes every level deep, so the floor comes long
+# before the 50-call nesting limit.
+mkdir -p "$VM_DIR/stack"
+cp "$BINARY" "$VM_DIR/stack/mmbasic_test"
+STACK_BIN="$VM_DIR/stack/small_stack.sh"
+printf '#!/bin/bash\nulimit -s 100\nexec "%s" "$@"\n' "$VM_DIR/stack/mmbasic_test" > "$STACK_BIN"
+chmod +x "$STACK_BIN"
+DEEP_PROG="AUTOSAVE\nFunction F(n)\nF = ((((((((((F(n + 1)))))))))) + 1\nEnd Function\nPrint F(1)\n\x1a"
+BINARY="$STACK_BIN" run_repl_piped \
+    "stack_overflow_error" \
+    "Error : Stack overflow, at depth" \
+    "${DEEP_PROG}RUN\nPRINT 6 * 7\n" || true
+# the overflow is the error; the next prompt warns of nothing
+BINARY="$STACK_BIN" run_repl_piped_not_contains \
+    "stack_overflow_no_warning" \
+    "Warning: the stack" \
+    "${DEEP_PROG}RUN\nPRINT 6 * 7\n" || true
+
+# A break (Ctrl-C) in a loop: CONTINUE goes on with the loop, with what was
+# set at the prompt (f is only ever set there). The break key needs a
+# terminal, which script(1) provides.
+run_pty_break() {
+    local name="$1"
+    local expected="$2"
+    local start="$3"
+    local tmpfile
+    local output
+    printf "  %-30s " "$name"
+    local script_cmd=()
+    if script -q -c true /dev/null >/dev/null 2>&1; then
+        script_cmd=(script -q -c "$VM_BIN --repl" /dev/null) # util-linux
+    elif script -q /dev/null true >/dev/null 2>&1; then
+        script_cmd=(script -q /dev/null "$VM_BIN" --repl) # BSD / macOS
+    else
+        echo "SKIP (no script)"
+        return 0
+    fi
+    tmpfile=$(mktemp)
+    (
+        sleep 1
+        printf 'AUTOSAVE\rx = 0\rDO WHILE x < 2000000000\rx = x + 1\rLOOP\rPRINT "done"; x; f\r\032'
+        sleep 0.5
+        printf '%s\r' "$start"
+        sleep 1.5
+        printf '\003'
+        sleep 1
+        printf 'x = 1999999990 : f = 7\rCONTINUE\r'
+        sleep 2
+        printf 'OPTION COMPILE OFF\r\004'
+        sleep 1
+    ) | "${script_cmd[@]}" > "$tmpfile" 2>&1 &
+    local pid=$!
+    local ticks=0
+    while kill -0 "$pid" 2>/dev/null && [ "$ticks" -lt 150 ]; do
+        sleep 0.1
+        ticks=$((ticks + 1))
+    done
+    pkill -f "$VM_DIR" 2>/dev/null || true
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    output=$(tr -d '\r' < "$tmpfile")
+    rm -f "$tmpfile"
+    if printf "%s" "$output" | grep -F "$expected" >/dev/null; then
+        echo "PASS"
+        PASSED=$((PASSED + 1))
+        return 0
+    fi
+    echo "FAIL"
+    FAILED=$((FAILED + 1))
+    ERRORS="${ERRORS}\n--- $name --- expected substring: ${expected}\n${output}\n"
+    return 1
+}
+run_pty_break "break_continue_interpreter" "done 2e+09 7" "RUN" || true
+run_pty_break "break_continue_frun" "done 2e+09 7" "FRUN" || true
+run_pty_break "break_continue_compiled" "done 2e+09 7" $'OPTION COMPILE ON\rRUN' || true
+rm -rf "$VM_DIR"
+
 echo ""
 echo "Results: $PASSED passed, $FAILED failed"
 

@@ -185,17 +185,13 @@ CORE_SRCS = core/mmbasic/MMBasic.c core/mmbasic/Commands.c core/mmbasic/Function
 CORE_SRCS += core/mmbasic/MMBasic_Print.c core/mmbasic/MMBasic_REPL.c core/mmbasic/MMBasic_Prompt.c
 CORE_SRCS += shared/gfx/gfx_box_shared.c shared/gfx/gfx_circle_shared.c shared/gfx/gfx_line_shared.c shared/gfx/gfx_pixel_shared.c
 CORE_SRCS += shared/gfx/gfx_cls_shared.c shared/gfx/gfx_text_shared.c shared/gfx/gfx_console_shared.c
-CORE_SRCS += shared/mmbasic/mm_misc_shared.c shared/mmbasic/options_ini.c core/mmbasic/OptionCommands.c
+CORE_SRCS += shared/mmbasic/mm_misc_shared.c shared/mmbasic/mm_info_shared.c shared/mmbasic/mm_peek_shared.c drivers/fs_hal_stat/fs_hal_stat_helpers.c drivers/mminfo_stub/mminfo_stub.c drivers/rgb121_present_pixels/rgb121_present_pixels.c shared/mmbasic/options_ini.c core/mmbasic/OptionCommands.c
 CORE_SRCS += shared/peripheral/pwm_cmd.c shared/peripheral/i2c_config.c shared/peripheral/uart_config.c shared/peripheral/spi_config.c
-CORE_SRCS += core/mmbasic/Draw.c shared/gfx/RGB121.c shared/gfx/Tilemap.c core/mmbasic/FileIO.c $(AUDIO_SHARED_CORE_SRCS) drivers/bmp_decoder/BmpDecoder.c third_party/regex/re.c third_party/picojpeg/picojpeg.c
+CORE_SRCS += core/mmbasic/Draw.c shared/gfx/RGB121.c shared/gfx/Tilemap.c core/mmbasic/FileIO.c $(AUDIO_SHARED_CORE_SRCS) drivers/bmp_decoder/BmpDecoder.c third_party/regex/re.c third_party/regex/regex.c third_party/picojpeg/picojpeg.c
 CORE_SRCS += core/mmbasic/XModem.c
 
 CORE_STATE_SRCS = display_state.c pin_state.c option_state.c audio_state.c
-# runtime_interrupt.c is omitted: pc386's check_interrupt/cmd_ireturn
-# are local stubs that don't invoke any mmbasic_runtime_* symbol, and
-# the shared TU references MQTT/UDP network externs pc386 doesn't
-# provide (pc386 has no networking).
-RUNTIME_SRCS = runtime_boot.c runtime_program.c runtime_console_putchar.c runtime_console_printstring.c runtime_console_adapter.c runtime_console_escdecode.c runtime_getline.c runtime_terminal_hooks_noop.c runtime_abort.c runtime_cmd_load_post_cleanup.c
+RUNTIME_SRCS = runtime_boot.c runtime_program.c runtime_interrupt.c runtime_console_putchar.c runtime_console_printstring.c runtime_console_adapter.c runtime_console_escdecode.c runtime_getline.c runtime_terminal_hooks_noop.c runtime_abort.c runtime_cmd_load_post_cleanup.c
 # Note: runtime_console_input_noop.c is intentionally NOT linked; pc386
 # provides real getConsole/kbhitConsole in pc386_runtime.c so XMODEM
 # RECEIVE (and any other path that calls getConsole()) actually drains
@@ -204,15 +200,13 @@ RUNTIME_SRCS = runtime_boot.c runtime_program.c runtime_console_putchar.c runtim
 # BC (bytecode) compiler + VM. ff/ffunicode/ffsystem are already in
 # FATFS_SRCS so don't re-list them here.
 BC_SRCS = runtime/vm/bc_alloc.c runtime/vm/bc_bridge.c \
-          runtime/vm/vm_sys_input.c runtime/vm/vm_sys_graphics.c runtime/vm/vm_sys_time.c runtime/vm/vm_sys_pwm.c \
+          runtime/vm/vm_sys_input.c runtime/vm/vm_sys_graphics.c runtime/vm/vm_sys_time.c runtime/vm/vm_sys_pwm.c runtime/vm/vm_sys_file.c \
           runtime/vm/bc_source.c runtime/vm/bc_compiler_core.c runtime/vm/bc_vm.c runtime/vm/bc_runtime.c runtime/vm/bc_debug.c
 # runtime/vm/vm_host_fat.c (in-RAM FAT for sim B: drive) is omitted: pc386 has
 # real FatFs over ATA-PIO from Stage 2 and provides its own
 # get_fattime() in drivers/fatfs/ff_glue.c.
 
-# vm_sys_file_sim.c lives in ports/vm_sys_sim/ rather than the repo root.
 # Pc386 has real LPT-backed pins, so vm_sys_pin is port-local.
-SIM_VM_SRCS = vm_sys_file_sim.c
 
 # Stubs inherited from host_native — same set mmbasic_stdio links.
 ifeq ($(PC386_NO_FPU),1)
@@ -239,7 +233,6 @@ CORE_DRV_SRCS = audio_mp3/audio_mp3_real.c third_party/hxcmod/hxcmod.c \
 
 CORE_C_OBJS    := $(addprefix $(BUILD_DIR)/core/,$(CORE_SRCS:.c=.o))
 BC_C_OBJS      := $(addprefix $(BUILD_DIR)/bc/,$(BC_SRCS:.c=.o))
-SIMVM_C_OBJS   := $(addprefix $(BUILD_DIR)/simvm/,$(SIM_VM_SRCS:.c=.o))
 STATE_C_OBJS   := $(addprefix $(BUILD_DIR)/state/,$(CORE_STATE_SRCS:.c=.o))
 RUNTIME_C_OBJS := $(addprefix $(BUILD_DIR)/runtime/,$(RUNTIME_SRCS:.c=.o))
 COREDRV_C_OBJS := $(addprefix $(BUILD_DIR)/coredrv/,$(CORE_DRV_SRCS:.c=.o))
@@ -275,9 +268,9 @@ DRV_C_OBJS  := $(addprefix $(BUILD_DIR)/drivers/,$(DRIVER_SRCS:.c=.o))
 ROOT_C_OBJS := $(addprefix $(BUILD_DIR)/root/,$(FATFS_SRCS:.c=.o))
 HAL_C_OBJS  := $(addprefix $(BUILD_DIR)/hal/generic/,$(HAL_GENERIC_SRCS:.c=.o))
 OBJS        := $(ASM_OBJS) $(PORT_C_OBJS) $(DRV_C_OBJS) $(ROOT_C_OBJS) $(HAL_C_OBJS) \
-               $(CORE_C_OBJS) $(BC_C_OBJS) $(SIMVM_C_OBJS) $(STATE_C_OBJS) $(RUNTIME_C_OBJS) $(COREDRV_C_OBJS)
+               $(CORE_C_OBJS) $(BC_C_OBJS) $(STATE_C_OBJS) $(RUNTIME_C_OBJS) $(COREDRV_C_OBJS)
 DEPS        := $(PORT_C_OBJS:.o=.d) $(DRV_C_OBJS:.o=.d) $(ROOT_C_OBJS:.o=.d) $(HAL_C_OBJS:.o=.d) \
-               $(CORE_C_OBJS:.o=.d) $(BC_C_OBJS:.o=.d) $(SIMVM_C_OBJS:.o=.d) \
+               $(CORE_C_OBJS:.o=.d) $(BC_C_OBJS:.o=.d) \
                $(STATE_C_OBJS:.o=.d) $(RUNTIME_C_OBJS:.o=.d) $(COREDRV_C_OBJS:.o=.d)
 
 KERNEL          := $(BUILD_DIR)/mmbasic.elf
@@ -409,10 +402,12 @@ $(BUILD_DIR)/bc/%.o: $(REPO_ROOT)/%.c
 # -Os/inline-asm caveat that keeps the rest of the kernel at -O2 does not apply.
 $(BUILD_DIR)/bc/runtime/vm/bc_source.o: CFLAGS += -Os
 $(BUILD_DIR)/bc/runtime/vm/bc_vm.o: CFLAGS += -Os
-
-$(BUILD_DIR)/simvm/%.o: $(REPO_ROOT)/ports/vm_sys_sim/%.c
-	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -c -o $@ $<
+# The vendored regex engine is portable C too, and the device builds also
+# compile it for size.
+$(BUILD_DIR)/core/third_party/regex/regex.o: CFLAGS += -Os
+# The WAV/FLAC/MP3 stream decoders: this port's OPL3 audio plays no streamed
+# PCM, so their speed does not matter here.
+$(BUILD_DIR)/core/shared/audio/audio_stream.o: CFLAGS += -Os
 
 $(BUILD_DIR):
 	@mkdir -p $@

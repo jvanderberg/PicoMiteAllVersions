@@ -39,7 +39,7 @@ void mm_net_tcp_client_parse_request(unsigned char * arg,
 
 static int64_t * parse_scalar_integer(unsigned char * expr, const char * arg_name) {
     void * ptr = findvar(expr, V_FIND | V_NOFIND_ERR);
-    if (!(g_vartbl[g_VarIndex].type & T_INT) || g_vartbl[g_VarIndex].dims[0] != 0)
+    if (!(VREC(g_VarIndex)->type & T_INT) || VREC(g_VarIndex)->dims[0] != 0)
         error("%s must be an integer", arg_name);
     return (int64_t *)ptr;
 }
@@ -53,12 +53,15 @@ void mm_net_tcp_client_parse_stream(unsigned char * arg,
     out->request = request + 1;
     out->request_len = request[0];
     out->array_bytes = parseintegerarray(argv[2], &out->dest, 2, 1, NULL, true) * 8;
+    RequireGlobal(out->dest); // written by the receive callback in the background
     out->payload_capacity = out->array_bytes - 8;
     if (out->payload_capacity <= 1) error("array too small");
     out->dest[0] = 0;
     out->buffer = (uint8_t *)&out->dest[1];
     out->read_pos = parse_scalar_integer(argv[4], "Argument 3");
+    RequireGlobal(out->read_pos);
     out->write_pos = parse_scalar_integer(argv[6], "Argument 4");
+    RequireGlobal(out->write_pos);
 }
 
 void mm_net_tcp_client_stream_append(uint8_t * buffer, int capacity,

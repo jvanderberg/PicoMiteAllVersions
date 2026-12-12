@@ -71,7 +71,7 @@
 #define Vector_SoftReset (*(unsigned int *)(BaseAddress + 0x54))           // void SoftReset(void)
 #define Vector_error (*(unsigned int *)(BaseAddress + 0x58))               // void error(char *msg)
 #define Vector_ProgFlash (*(unsigned int *)(BaseAddress + 0x5C))           // ProgFlash
-#define Vector_vartbl (*(unsigned int *)(BaseAddress + 0x60))              // g_vartbl
+#define Vector_slotrec (*(unsigned int *)(BaseAddress + 0x60))             // g_slotrec: the record of each variable number
 #define Vector_varcnt (*(unsigned int *)(BaseAddress + 0x64))              // g_varcnt
 #define Vector_DrawBuffer *(unsigned int *)(BaseAddress + 0x68)            // void DrawRectangle(int x1, int y1, int x2, int y2, int C))
 #define Vector_ReadBuffer *(unsigned int *)(BaseAddress + 0x6c)            // void DrawRectangle(int x1, int y1, int x2, int y2, int C))
@@ -130,7 +130,7 @@
 #define SoftReset() ((void (*)(void))Vector_SoftReset)()
 #define error(a) ((void (*)(char *))Vector_error)(a)
 #define ProgFlash ((int *)Vector_ProgFlash)
-#define g_vartbl (*(struct s_vartbl *)Vector_vartbl)
+#define g_slotrec ((struct s_vartbl **)Vector_slotrec)
 #define g_varcnt (*(unsigned int *)Vector_varcnt)
 #define DrawBuffer(a, b, c, d, e) ((void (*)(int, int, int, int, char *))(*(unsigned int *)Vector_DrawBuffer))(a, b, c, d, e)
 #define DrawBufferVector (*(unsigned int *)Vector_DrawBuffer)
@@ -189,8 +189,10 @@
 #define CFuncInt4 (*(unsigned int *)Vector_CFuncInt4)
 #define PIOExecute(a, b, c) ((void (*)(int, int, unsigned int))Vector_PIOExecute)(a, b, c)
 
-// the structure of the variable table, passed to the CFunction as a pointer Vector_vartbl which is #defined as g_vartbl
-struct s_vartbl {         // structure of the variable table
+// a variable's record. g_slotrec[i] points at variable i's (MAXVARS of them: the locals first, then
+// the globals, hashed); a free or erased slot points at a record whose type is 0 or T_BLOCKED.
+// A record is in the heap and stays where it is while its variable exists.
+struct s_vartbl {         // a variable's record
     char name[MAXVARLEN]; // variable's name
     char type;            // its type (T_NUM, T_INT or T_STR)
     char level;           // its subroutine or function level (used to track local variables)
@@ -208,7 +210,7 @@ struct s_vartbl {         // structure of the variable table
 
 //  Useful macros
 
-// Types used to define a variable in the variable table (g_vartbl).   Often they are ORed together.
+// Types used to define a variable in its record (the type field).   Often they are ORed together.
 // Also used in tokens and arguments to functions
 #define T_NOTYPE 0     // type not set or discovered
 #define T_NBR 0x01     // number (or float) type

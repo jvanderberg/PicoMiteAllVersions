@@ -341,7 +341,7 @@ needs an entry if your board uses a non-default platform or board
 file (see Step 3 in the worked example).
 
 The legacy `-DCOMPILE=<TARGET>` enum still works for the historical
-ports (PICO, HDMIUSB, etc.) via a backwards-compat shim in
+ports (PICO, HDMI, etc.) via a backwards-compat shim in
 `CMakeLists.txt`, but new ports should pass `-DPORT=<dir>` directly
 and not extend the COMPILE→PORT inference table.
 
@@ -388,25 +388,10 @@ in particular, but the same applies to any axis): you're splicing
 two ports, not copying one. Pick the second port that has the
 missing feature and merge into the four files above.
 
-For HDMI + WiFi specifically (`ports/dvi_wifi_rp2350/` is a worked
-example of this exact splice), you start from `ports/hdmi_rp2350/`
-and copy in:
-- WiFi stack source list from `ports/web_rp2350/port_sources.cmake`
-  (cJSON / mqtt / MMMqtt / MMTCPclient / MMtelnet / MMntp /
-  MMtcpserver / tftp / MMtftp / MMudp / MMsetwifi)
-- `pico_cyw43_arch_lwip_poll` link library
-- `-DCYW43_HOST_NAME` and `-DPICO_CYW43_ARCH_POLL` compile options
-- CYW43-pin alias hooks from `ports/web_rp2350/port_defaults.c`
-  (`port_pinno_alias_for_name` / `port_pin_is_reserved_alias` /
-  `port_pin_reserved_label` mapping `GP23/24/25/29` → 41-44)
-- `Option.ServerResponceTime = 5000;` in `port_set_default_options`
-- `HAL_PORT_HAS_WIFI 1` in `port_config.h`
-- Drop `shared/net/MMweb_stubs.c` and `drivers/ssd1963/SSD1963.c`/`drivers/gui_touch/Touch.c` from the source list
-  (drivers/gui_touch/Touch.c references `Option.TOUCH_XSCALE` which doesn't exist on
-  PICOMITEVGA's `struct option_s` layout)
-- Trim `HAL_PORT_HEAP_MEMORY_SIZE` by ~30-60 KB to make room for
-  CYW43 + lwIP buffers (HDMI alone uses 184 KB; with WiFi added,
-  ~120 KB fits cleanly on RP2350's 520 KB SRAM)
+For HDMI with optional WiFi, see `ports/hdmi_rp2350/`. Its
+`port_sources.cmake` links CYW43 and lwIP. The linker layout in
+`heap_layout.cmake` places their pools next to the BASIC heap so
+`hdmi_options.c` can reclaim them when the radio is off.
 
 ### Step 2 — pick a port-directory name
 
@@ -422,7 +407,7 @@ different `PICO_BOARD` than the default `pimoroni_pga2350`:
 
 ```cmake
 set(_RP2350_PORTS pico_rp2350 vga_rp2350 web_rp2350 hdmi_rp2350
-                  vga_wifi_rp2350 dvi_wifi_rp2350 mymite)   # add yours
+                  vga_wifi_rp2350 mymite)   # add yours
 
 if (PORT IN_LIST _RP2350_PORTS)
     set(PICO_PLATFORM rp2350)
@@ -608,23 +593,18 @@ the `-Drp2350` flag, USB stdio config — stays the same.
 
 ### Step 8 — add `mymite` to `buildall.sh`
 
-`buildall.sh` still drives `cmake -DCOMPILE=…` for the historical
-multi-board targets, so the TARGETS list is uppercase. Single-board
-new ports get added the same way (the COMPILE→PORT inference shim in
-`CMakeLists.txt` falls through to a `FATAL_ERROR`, so for a new port
-you instead want buildall.sh to call `-DPORT=mymite` directly).
-
-A simple way: add a small branch in buildall.sh that handles new
-single-board PORTs separately, or extend buildall.sh's invocation to
-prefer `-DPORT` when the target name doesn't match a legacy COMPILE
-value. Either way add the directory-style name to TARGETS:
+Add the lowercase port directory name to `TARGETS`. The script passes it
+as `-DPORT=mymite`. Names containing uppercase letters, including
+`rp2350HDMI`, use the `-DCOMPILE` mapping in `CMakeLists.txt`.
+The RAM check and release packaging read the same list with
+`./buildall.sh --list`.
 
 ```bash
 TARGETS=(
     PICO PICOUSB VGA VGAUSB WEB
     PICORP2350 PICOUSBRP2350 VGARP2350 VGAUSBRP2350
-    HDMI HDMIUSB WEBRP2350
-    VGAWIFIRP2350 DVIWIFIRP2350
+    rp2350HDMI WEBRP2350
+    VGAWIFIRP2350
 +   mymite
 )
 ```
@@ -635,7 +615,7 @@ Direct `-DPORT` invocation (preferred for new single-board ports):
 
 ```bash
 mkdir build_mymite && cd build_mymite
-cmake -DPORT=mymite -DPICO_SDK_PATH="$HOME/pico/pico-sdk" ..
+cmake -DPORT=mymite ..        # uses the pinned Pico SDK (cmake/pico_sdk_pin.cmake)
 make -j8
 ```
 
@@ -708,7 +688,7 @@ any other port that breaks yours blocks `main`.
 | `pico_define_boot_stage2 slower_boot2`? | no (rp2040-only) | no |
 | `PICO_BOARD`? | `pimoroni_pga2350` (RP2350B no CYW43) | `pimoroni_pico_plus2_w_rp2350` (RP2350B + CYW43, matches RM2 standard pinout) |
 
-`ports/dvi_wifi_rp2350/` is a complete worked example of the right column.
+The unified `ports/hdmi_rp2350/` port links WiFi and selects radio use at boot. See its README for current heap sizes.
 
 If (1) or (2) regresses while adding your board, an `#ifdef` has landed in a core or HAL file — the answer is a port-config macro, a port hook, or a driver flavour (see "Ground rules" below), not a widened exemption.
 

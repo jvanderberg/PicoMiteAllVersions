@@ -52,14 +52,32 @@ extern struct s_forstack g_forstack[MAXFORLOOPS + 1];
 extern int g_forindex;
 extern unsigned char cmdlinebuff[STRINGSIZE];
 typedef struct s_dostack {
-    unsigned char * evalptr; // pointer to the expression to be evaluated
-    unsigned char * loopptr; // pointer to the loop statement
-    unsigned char * doptr;   // pointer to the DO statement
-    unsigned char level;     // the sub/function level that the loop was created
+    // the fast path (see DoFastCompile in Commands.c): a "var OP number"
+    // condition resolved once, so LOOP compares without the evaluator
+    union {
+        long long int i;
+        MMFLOAT f;
+    } fast_limit;
+    unsigned char * evalptr;  // pointer to the expression to be evaluated
+    unsigned char * loopptr;  // pointer to the loop statement
+    unsigned char * doptr;    // pointer to the DO statement
+    void * fast_var;          // the variable's value
+    short fast_varindex;      // the variable's number (ERASE turns the fast path off)
+    unsigned char level;      // the sub/function level that the loop was created
+    unsigned char untiltest;  // 1 for DO UNTIL: the loop ends when the condition is true
+    unsigned char fast_state; // DOFAST_UNTRIED, DOFAST_ON or DOFAST_OFF
+    unsigned char fast_op;    // DOFAST_LT .. DOFAST_NE
+    unsigned char fast_until; // 1: the condition is an UNTIL, inverted
+    unsigned char fast_flags; // DOFAST_VARINT, DOFAST_INTCMP, DOFAST_LITFIRST
 } dostackval;
 
 extern struct s_dostack g_dostack[MAXDOLOOPS];
 extern int g_doindex;
+#define DOFAST_UNTRIED 0 // s_dostack.fast_state
+#define DOFAST_ON 1
+#define DOFAST_OFF 2
+void DoFastForget(int slot);         // the variable in slot has gone
+void DoFastForgetGlobals(int level); // a LOCAL was made at level
 
 extern unsigned char * gosubstack[MAXGOSUB];
 extern unsigned char * errorstack[MAXGOSUB];
@@ -94,6 +112,9 @@ struct sa_data {
 extern void SaveContext(void);
 extern void RestoreContext(bool keep);
 extern void do_end(bool ecmd);
+extern void RunMMEnd(void);
+extern bool MMEndRunning;      // SUB MM.END is running: an END inside it does not run it again
+extern bool ProgramRunStarted; // RUN started a program: its running off the end is an implied END
 extern struct sa_data datastore[MAXRESTORE];
 extern int restorepointer;
 extern unsigned short *frame, *outframe;

@@ -8,7 +8,7 @@
 #   4. mmbasic_ansi build (no test suite exists for ansi)
 #   5. host_wasm build, IF emcc is on PATH; otherwise skipped with a
 #      clear "skipped — run on CI" note.
-#   6. buildall.sh (14 device variants).
+#   6. buildall.sh (all declared firmware targets).
 #
 # Failures are recorded and reported at the end. Dependent tests are
 # skipped when their prerequisite build fails; independent stages
@@ -59,6 +59,10 @@ if run_section "host_native build" bash -c "cd '$ROOT/ports/host_native' && ./bu
         bash -c "cd '$ROOT/ports/host_native' && ./run_pixel_tests.sh"
     run_section "host_native unsupported (negative) tests" \
         bash -c "cd '$ROOT/ports/host_native' && ./run_unsupported_tests.sh"
+    run_section "host_native fidelity corpus (STATUS headers)" \
+        bash -c "cd '$ROOT/ports/host_native' && ./run_fidelity_tests.sh"
+    run_section "host_native OPTION COMPILE tests" \
+        bash -c "cd '$ROOT/ports/host_native' && ./run_compile_option_tests.sh"
     run_section "host_native NEW smoke (porttools)" \
         python3 "$ROOT/porttools/host_new_smoke.py" --no-build
 else
@@ -70,6 +74,8 @@ else
     SECTIONS+=("SKIP: host_native missing-syscall tests (build failed)")
     SECTIONS+=("SKIP: host_native pixel tests (build failed)")
     SECTIONS+=("SKIP: host_native unsupported tests (build failed)")
+    SECTIONS+=("SKIP: host_native fidelity corpus (build failed)")
+    SECTIONS+=("SKIP: host_native OPTION COMPILE tests (build failed)")
     SECTIONS+=("SKIP: host_native NEW smoke (build failed)")
 fi
 
@@ -114,8 +120,8 @@ else
     SECTIONS+=("SKIP: host_wasm build (emcc not installed)")
 fi
 
-# ---- 6. Device buildall (14 variants) ----------------------------------
-run_section "buildall.sh (14 device variants)" \
+# ---- 6. Device buildall ----------------------------------
+run_section "buildall.sh (all declared firmware targets)" \
     bash -c "SKIP_HAL_PURITY=1 '$ROOT/buildall.sh'"
 
 # ---- summary -----------------------------------------------------------

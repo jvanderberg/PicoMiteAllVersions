@@ -84,6 +84,7 @@ static const mm_options_ini_field_t option_fields[] = {
     OPT_FIELD(HDMId0, MM_OPT_INI_U8),
     OPT_FIELD(HDMId1, MM_OPT_INI_U8),
     OPT_FIELD(HDMId2, MM_OPT_INI_U8),
+    OPT_FIELD(Compile, MM_OPT_INI_U8),
     OPT_FIELD(spare3, MM_OPT_INI_HEX),
     OPT_FIELD(FlashSize, MM_OPT_INI_U32),
     OPT_FIELD(SD_CS, MM_OPT_INI_U8),

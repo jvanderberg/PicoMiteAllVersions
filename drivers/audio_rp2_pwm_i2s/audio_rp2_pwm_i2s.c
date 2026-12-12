@@ -607,11 +607,11 @@ int hal_audio_tone_interrupt_supported(void) {
 
 void hal_audio_tone(double left_hz, double right_hz,
                     int has_duration, int64_t duration_ms) {
-    SoundPlay = 1000;
     double duration = has_duration ? ((double)duration_ms / 1000.0) : 1.0;
     uint64_t play_duration = UINT64_MAX;
+    if (has_duration && duration_ms == 0) return; // a zero-length tone leaves a running one alone
+    SoundPlay = 1000;
     if (has_duration) {
-        if (duration_ms == 0) return;
         if (left_hz >= 10.0) {
             double hw = (double)PWM_FREQ / left_hz;
             double samples = duration * (double)PWM_FREQ;

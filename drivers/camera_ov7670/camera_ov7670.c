@@ -658,7 +658,7 @@ void MIPS16 cmd_camera(void) {
         cp = (unsigned char *)aint;
         // get the two variables
         MMFLOAT * outdiff = findvar(argv[2], V_FIND);
-        if (!(g_vartbl[g_VarIndex].type & T_NBR)) error("Invalid variable");
+        if (!(VREC(g_VarIndex)->type & T_NBR)) error("Invalid variable");
         if (size < 160 * 120 / 8) error("Array too small");
         int picout = 0;
         if (argc >= 5) {

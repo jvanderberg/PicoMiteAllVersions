@@ -29,6 +29,9 @@ THIRD_PARTY_CFLAGS := -I$(REPO_ROOT)/third_party/aes \
 # Compiler-table sizes come from ports/host_native/port_config.h via
 # the include path.  No build-flag dispatch.
 
+# pthread_getattr_np needs _GNU_SOURCE before the forced host_platform.h.
+%/host_stack.o: CFLAGS += -D_GNU_SOURCE
+
 CFLAGS = -std=gnu11 -g -Os -flto -Wall -Wno-unused-variable -Wno-unused-function \
          -Wno-unused-but-set-variable -Wno-misleading-indentation \
          -Wno-missing-braces -funsigned-char \
@@ -56,7 +59,7 @@ AUDIO_BACKEND_SRCS = hal_audio_host.c
 # etc. link, but the display goes through hal_display stubs.
 CORE_SRCS = core/mmbasic/MMBasic.c core/mmbasic/Commands.c core/mmbasic/Functions.c core/mmbasic/Operators.c core/mmbasic/MATHS.c core/mmbasic/Memory.c core/mmbasic/MMBasic_Print.c
 CORE_SRCS += shared/gfx/gfx_box_shared.c shared/gfx/gfx_circle_shared.c shared/gfx/gfx_line_shared.c shared/gfx/gfx_pixel_shared.c shared/gfx/gfx_cls_shared.c shared/gfx/gfx_text_shared.c shared/gfx/gfx_console_shared.c
-CORE_SRCS += shared/mmbasic/mm_misc_shared.c shared/mmbasic/options_ini.c core/mmbasic/OptionCommands.c
+CORE_SRCS += shared/mmbasic/mm_misc_shared.c shared/mmbasic/mm_info_shared.c shared/mmbasic/mm_peek_shared.c drivers/fs_hal_stat/fs_hal_stat_helpers.c drivers/mminfo_stub/mminfo_stub.c drivers/rgb121_present_pixels/rgb121_present_pixels.c shared/mmbasic/options_ini.c core/mmbasic/OptionCommands.c
 CORE_SRCS += display_state.c pin_state.c option_state.c audio_state.c
 CORE_SRCS += mm_net_interrupts.c
 CORE_SRCS += mm_net_http.c
@@ -64,7 +67,7 @@ CORE_SRCS += mm_net_ntp.c
 CORE_SRCS += mm_net_telnet_rx.c
 CORE_SRCS += mm_net_state.c
 CORE_SRCS += mm_net_json_fun.c third_party/cjson/cJSON.c
-CORE_SRCS += core/mmbasic/Draw.c shared/gfx/RGB121.c shared/gfx/Tilemap.c core/mmbasic/FileIO.c $(AUDIO_SHARED_CORE_SRCS) drivers/bmp_decoder/BmpDecoder.c third_party/regex/re.c third_party/picojpeg/picojpeg.c
+CORE_SRCS += core/mmbasic/Draw.c shared/gfx/RGB121.c shared/gfx/Tilemap.c core/mmbasic/FileIO.c $(AUDIO_SHARED_CORE_SRCS) drivers/bmp_decoder/BmpDecoder.c third_party/regex/re.c third_party/regex/regex.c third_party/picojpeg/picojpeg.c
 # Stubs inherited from host_native (dr_mp3, SPI-LCD, VGA, GUI, 3D, uPNG).
 CORE_SRCS += audio_mp3_real.c third_party/hxcmod/hxcmod.c spi_lcd_mem332_stub.c display_merge_stub.c vga_ops_stub.c vga_mode_stub.c
 CORE_SRCS += gfx_3d.c upng_sprite_stub.c gui_touch_stub.c gui_controls_stub.c psram_heap_stub.c hal_psram_stub.c i2c_keypad_stub.c heartbeat_stub.c
@@ -74,14 +77,14 @@ CORE_SRCS += shared/peripheral/pwm_cmd.c shared/peripheral/i2c_config.c shared/p
 
 # Bytecode VM — the same set the native host links (so FRUN works).
 BC_SRCS = runtime/vm/bc_alloc.c runtime/vm/bc_bridge.c runtime/vm/vm_host_fat.c third_party/fatfs/ff.c third_party/fatfs/ffunicode.c third_party/fatfs/ffsystem.c \
-          runtime/vm/vm_sys_input.c runtime/vm/vm_sys_graphics.c runtime/vm/vm_sys_time.c runtime/vm/vm_sys_pwm.c vm_sys_pin_sim.c vm_sys_file_sim.c \
+          runtime/vm/vm_sys_input.c runtime/vm/vm_sys_graphics.c runtime/vm/vm_sys_time.c runtime/vm/vm_sys_pwm.c vm_sys_pin_sim.c runtime/vm/vm_sys_file.c \
           runtime/vm/bc_source.c runtime/vm/bc_compiler_core.c runtime/vm/bc_vm.c runtime/vm/bc_runtime.c runtime/vm/bc_debug.c
 
 # Port-native files reused wholesale — the HAL impls + runtime state
 # container.  host_fb / host_fastgfx / host_terminal / host_main are
 # deliberately omitted: the stdio port has no framebuffer, no raw tty,
 # no argv-parsing loader (main.c here replaces it).
-NATIVE_SRCS = host_runtime.c host_fs_shims.c host_peripheral_stubs.c host_pins_sim.c host_fs.c \
+NATIVE_SRCS = host_runtime.c host_stack.c host_fs_shims.c host_peripheral_stubs.c host_pins_sim.c host_fs.c \
               host_sim_audio.c host_sim_slowdown.c host_sim_emit_stub.c host_time.c host_keys.c \
               host_bc_runtime_noop.c host_web_stubs.c \
               hal_flash_host.c hal_time_host.c hal_random_host.c hal_pin_host.c hal_pwm_host.c hal_storage_host.c \

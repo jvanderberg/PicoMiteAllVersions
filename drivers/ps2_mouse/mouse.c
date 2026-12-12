@@ -364,7 +364,11 @@ void __not_in_flash_func(MNInterrupt)(uint64_t dd) {
         }
     }
 }
+#ifdef HDMI_RUNTIME_OPTIONS
+void ps2_cmd_mouse(void) {
+#else
 void cmd_mouse(void) {
+#endif
     unsigned char * tp = NULL;
     int n;
     if ((tp = checkstring(cmdline, (unsigned char *)"OPEN"))) {
@@ -410,7 +414,7 @@ void cmd_mouse(void) {
         if (!(argc == 3)) error("Syntax");
         n = getint(argv[0], 2, 2);
         nunInterruptc[n] = (char *)GetIntAddress(argv[2]); // get the interrupt location
-        InterruptUsed = true;
+        IntPollArm();
         return;
     } else if ((tp = checkstring(cmdline, (unsigned char *)"SET"))) {
         getargs(&tp, 7, (unsigned char *)",");
@@ -429,8 +433,11 @@ void cmd_mouse(void) {
         error("Syntax");
 }
 
+#ifndef HDMI_RUNTIME_OPTIONS
 /* On non-USB builds there is no USB HID gamepad backend. Provide a stub
  * so core can dispatch the GAMEPAD sub-command unconditionally. */
 void cmd_gamepad(void) {
     error("GAMEPAD not supported on this build");
 }
+
+#endif

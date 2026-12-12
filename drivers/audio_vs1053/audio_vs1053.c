@@ -1,3 +1,4 @@
+#include "variable_range.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -25,6 +26,11 @@ int streamsize = 0;
 volatile int * streamwritepointer = NULL;
 volatile int * streamreadpointer = NULL;
 char * streambuffer = NULL;
+
+bool audio_stream_uses_variable(VariableRange range) {
+    return CurrentlyPlaying == P_STREAM && (variable_contains(range, streambuffer) ||
+                                            variable_contains(range, streamreadpointer) || variable_contains(range, streamwritepointer));
+}
 
 static const char toneheader[44] = {
     0x52, 0x49, 0x46, 0x46, 0xFF, 0xFF, 0xFF, 0xFF,
@@ -157,17 +163,20 @@ void audio_vs1053_play_stream(unsigned char * args) {
     void * ptr1 = NULL;
     int64_t * aint;
     streamsize = parseintegerarray(argv[0], &aint, 1, 1, NULL, true) * 8;
+    RequireGlobal(aint); // read by the audio interrupt
     streambuffer = (char *)aint;
     ptr1 = findvar(argv[2], V_FIND | V_EMPTY_OK | V_NOFIND_ERR);
-    if (g_vartbl[g_VarIndex].type & T_INT) {
-        if (g_vartbl[g_VarIndex].dims[0] != 0) error("Argument 2 must be an integer");
+    RequireGlobal(ptr1); // written by the audio interrupt
+    if (VREC(g_VarIndex)->type & T_INT) {
+        if (VREC(g_VarIndex)->dims[0] != 0) error("Argument 2 must be an integer");
         streamreadpointer = (int *)ptr1;
     } else {
         error("Argument 2 must be an integer");
     }
     ptr1 = findvar(argv[4], V_FIND | V_EMPTY_OK | V_NOFIND_ERR);
-    if (g_vartbl[g_VarIndex].type & T_INT) {
-        if (g_vartbl[g_VarIndex].dims[0] != 0) error("Argument 3 must be an integer");
+    RequireGlobal(ptr1); // read by the audio interrupt
+    if (VREC(g_VarIndex)->type & T_INT) {
+        if (VREC(g_VarIndex)->dims[0] != 0) error("Argument 3 must be an integer");
         streamwritepointer = (int *)ptr1;
     } else {
         error("Argument 3 must be an integer");
@@ -229,7 +238,7 @@ void audio_vs1053_play_midifile(unsigned char * args) {
     if (argc == 3) {
         if (!CurrentLinePtr) error("No program running");
         WAVInterrupt = (char *)GetIntAddress(argv[2]);
-        InterruptUsed = true;
+        IntPollArm();
     }
     if (FatFSFileSystem) {
         FRESULT fr;

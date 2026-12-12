@@ -148,12 +148,21 @@ void MMBasic_RunPromptLoop(void) {
         mark_armed = 1;
         error_in_recovery = 0;
         FlashLoad = 0;
+        ExecDepth = 0;       // see ExecuteProgram
+        OptionErrorSkip = 0; // the prompt has no ON ERROR of the program's
+        MMEndRunning = false;
         //        LoadOptions();
         hal_keyboard_clear_repeat_state();
         ScrewUpTimer = 0;
         ProgMemory = (uint8_t *)flash_progmemory;
-        ContinuePoint = nextstmt; // in case the user wants to use the continue command
-        *tknbuf = 0;              // we do not want to run whatever is in the token buffer
+        if (!(nextstmt >= tknbuf && nextstmt < tknbuf + STRINGSIZE)) {
+            /* Stopped in the program (not in a line typed at the prompt, which
+             * leaves the last stop to CONTINUE from): where to continue from,
+             * and its level, as a break in a SUB goes on in it. */
+            ContinuePoint = nextstmt;
+            ContinueLocalIndex = g_LocalIndex;
+        }
+        *tknbuf = 0; // we do not want to run whatever is in the token buffer
         optionangle = 1.0;
         useoptionangle = false;
         savewatchdog = WatchdogSet = false;
@@ -210,6 +219,13 @@ void MMBasic_RunPromptLoop(void) {
         ClearTempMemory();                        // clear temp string space (might have been used by the prompt)
         CurrentLinePtr = NULL;                    // do not use the line number in error reporting
         if (MMCharPos > 1) MMPrintString("\r\n"); // prompt should be on a new line
+        if (StackLow) {                           // the stack reached its last 1K above the floor since the last prompt (StackNearLimit)
+            char sbuf[96];
+            sprintf(sbuf, "Warning: the stack came within %d bytes of its limit, at depth %d\r\n",
+                    (int)(StackLow - StackFloor), StackLowDepth);
+            MMPrintString(sbuf);
+            StackLow = 0;
+        }
         while (Option.PIN && !IgnorePIN) {
             _excep_code = PIN_RESTART;
             if (Option.PIN == 99999999) // 99999999 is permanent lockdown
@@ -261,14 +277,21 @@ void MMBasic_RunPromptLoop(void) {
         WatchdogSet = savewatchdog;
         CommandToken tkn = commandtbl_decode(tknbuf);
         if (tkn == GetCommandValue((unsigned char *)"RUN") || tkn == GetCommandValue((unsigned char *)"FRUN") || tkn == GetCommandValue((unsigned char *)"EDIT") || tkn == GetCommandValue((unsigned char *)"AUTOSAVE")) i = 1;
+        ProgramRunStarted = false;
         if (setjmp(jmprun) != 0) {
+            ExecDepth = 0; // see ExecuteProgram
             PrepareProgram(false);
             CurrentLinePtr = 0;
         }
         ExecuteProgram(tknbuf); // execute the line straight away
         if (i) {
-            cmdline = NULL;
-            do_end(false);
+            if (ProgramRunStarted) { // the program ran off its last line: an implied END, which runs MM.END
+                cmdline = (unsigned char *)"";
+                do_end(true);
+            } else {
+                cmdline = NULL;
+                do_end(false);
+            }
             longjmp(mark, 1); // jump back to the input prompt
         } else {
             memset(inpbuf, 0, STRINGSIZE);

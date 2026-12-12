@@ -167,6 +167,7 @@ int resolve_path(char * path, char * result, char * pos);
 void getfullpath(char * p, char * q);
 void getfullfilepath(char * p, char * q);
 void fullpath(char * q);
+static int splitfilepath(char * p, char * q, char * pp);
 int FatFSFileSystemSave = 0;
 #define overlap (VRes % (FontTable[gui_font >> 4][1] * (gui_font & 0b1111)) ? 0 : 1)
 /* DEFINES dictionary state — typedef moved to FileIO.h so the loader
@@ -292,6 +293,7 @@ int ForceFileClose(int fnbr);
 int FSerror;
 FATFS FatFs;
 struct uFileTable FileTable[MAXOPENFILES + 1];
+int FileCharPos[MAXOPENFILES + 1]; // PRINT's column for each file or COM port: 1 when it is opened
 volatile BYTE SDCardStat = STA_NOINIT | STA_NODISK;
 int OptionFileErrorAbort = true;
 void fileio_flash_write_begin(void) {
@@ -984,9 +986,12 @@ void cmd_LoadJPGImage(unsigned char * p) {
     //    decoded_width = image_info.m_width;
     //    decoded_height = image_info.m_height;
 
-    row_pitch = image_info.m_MCUWidth * image_info.m_comps;
+    /* RGB triples whatever the file's components: a grey pixel is written as
+       three bytes too. m_comps made a greyscale file's block a third of what
+       the writes below use. */
+    row_pitch = image_info.m_MCUWidth * 3;
 
-    unsigned char * imageblock = GetTempMemory(image_info.m_MCUHeight * image_info.m_MCUWidth * image_info.m_comps);
+    unsigned char * imageblock = GetTempMemory(image_info.m_MCUHeight * image_info.m_MCUWidth * 3);
     for (;;) {
         uint8_t * pDst_row = imageblock;
         int y, x;
@@ -1015,7 +1020,7 @@ void cmd_LoadJPGImage(unsigned char * p) {
         for (y = 0; y < image_info.m_MCUHeight; y += 8) {
             const int by_limit = min(8, image_info.m_height - (mcu_y * image_info.m_MCUHeight + y));
             for (x = 0; x < image_info.m_MCUWidth; x += 8) {
-                uint8_t * pDst_block = pDst_row + x * image_info.m_comps;
+                uint8_t * pDst_block = pDst_row + x * 3;
                 // Compute source byte offset of the block in the decoder's MCU buffer.
                 uint src_ofs = (x * 8U) + (y * 16U);
                 const uint8_t * pSrcR = image_info.m_pMCUBufR + src_ofs;
@@ -1117,6 +1122,17 @@ static inline void hal_path_with_drive(char * dst, size_t n, const char * stripp
 // s$ = DIR$(fspec, DIR|FILE|ALL)       will return the first entry
 // s$ = DIR$()                          will return the next
 // If s$ is empty then no (more) files found
+// littlefs links an open directory handle into lfs.mlist and lfs_dir_close()
+// unlinks it. A command that error()s between the two (Ctrl-C at KILL's Y/N)
+// leaves the handle linked, and opening it again then makes the list
+// circular, which hangs littlefs the next time it walks the list (every
+// commit). Unlinking first is always safe: lfs_dir_close() on a handle that is
+// not in the list does nothing.
+static int lfs_dir_reopen(lfs_dir_t * dir, const char * path) {
+    lfs_dir_close(&lfs, dir);
+    return lfs_dir_open(&lfs, dir, path);
+}
+
 void fun_dir(void) {
     static hal_fs_dir_t * dir_handle = NULL;
     static struct hal_dirent dent;
@@ -1248,7 +1264,7 @@ void MIPS16 cmd_rmdir(void) {
  * was unused — it's been removed. */
 void mmbasic_chdir(char * p) {
     int i;
-    char rp[STRINGSIZE], oldfilepath[STRINGSIZE];
+    char rp[STRINGSIZE], oldfilepath[STRINGSIZE], path[STRINGSIZE];
     if (drivecheck(p, &i) != FatFSFileSystem + 1) error("Only valid on current drive");
     if (strcmp(p, ".") == 0) return;                //nothing to do
     if (strlen(p) == 0) return;                     //nothing to do
@@ -1261,6 +1277,10 @@ void mmbasic_chdir(char * p) {
             p++;
         }
     }
+    /* The new path is built in rp (STRINGSIZE) and resolved on a copy; only a
+     * resolved path that fits is stored in filepath[], an FF_MAX_LFN entry. */
+    int lead = (*p == '/') ? (int)strlen(port_filesystem_prefix(FatFSFileSystem)) : (int)strlen(filepath[FatFSFileSystem]) + 1;
+    if (lead + strlen(p) >= STRINGSIZE) error("Pathname > % characters", FF_MAX_LFN - 1);
     if (*p == '/') { //absolute path specified
         strcpy(rp, port_filesystem_prefix(FatFSFileSystem));
         strcat(rp, p);
@@ -1269,11 +1289,12 @@ void mmbasic_chdir(char * p) {
         if (rp[strlen(rp) - 1] != '/') strcat(rp, "/"); //make sure the previous pathname ends in slash, will only be the case at root
         strcat(rp, p);                                  //append the new pathname
     }
-    strcpy(filepath[FatFSFileSystem], rp);           //set the new pathname
-    resolve_path(filepath[FatFSFileSystem], rp, rp); //resolve to single absolute path
+    strcpy(path, rp);                                // resolve_path takes its argument apart
+    resolve_path(path, rp, rp);                      //resolve to single absolute path
     if (rp[1] == ':' && rp[2] == 0) strcat(rp, "/"); //if root append the slash
-    strcpy(filepath[FatFSFileSystem], rp);           //store this back to the filepath variable
-    if (!InitSDCard()) {                             //If no disk restore the old path and return
+    if (strlen(rp) >= FF_MAX_LFN) error("Pathname > % characters", FF_MAX_LFN - 1);
+    strcpy(filepath[FatFSFileSystem], rp); //store this back to the filepath variable
+    if (!InitSDCard()) {                   //If no disk restore the old path and return
         strcpy(filepath[FatFSFileSystem], oldfilepath);
         return;
     }
@@ -1328,21 +1349,7 @@ void MIPS16 cmd_kill(void) {
         memset((void *)&djd, 0, sizeof(DIR));
         memset((void *)&fnod, 0, sizeof(FILINFO));
         char * p = (char *)getFstring(argv[0]);
-        i = strlen(p) - 1;
-        while (i > 0 && !(p[i] == '/'))
-            i--;
-        if (i > 0) {
-            memcpy(q, p, i);
-            if (q[1] == ':')
-                q[0] = '0';
-            i++;
-        }
-        strcpy(pp, &p[i]);
-        if ((pp[0] == '/') && i == 0) {
-            strcpy(q, &pp[1]);
-            strcpy(pp, q);
-            strcpy(q, "0:/");
-        }
+        i = splitfilepath(p, q, pp);
         if (pp[0] == 0)
             strcpy(pp, "*");
         if (CurrentLinePtr)
@@ -1377,7 +1384,7 @@ void MIPS16 cmd_kill(void) {
             PRet();
         }
         if (fromfilesystem == 0)
-            FSerror = lfs_dir_open(&lfs, &lfs_dir, fromdir);
+            FSerror = lfs_dir_reopen(&lfs_dir, fromdir);
         else
             FSerror = hal_ff_findfirst(&djd, &fnod, fromdir, pp);
         ErrorCheck(0);
@@ -1541,7 +1548,6 @@ void MIPS16 cmd_save(void) {
     }
     if ((p = checkstring(cmdline, (unsigned char *)"COMPRESSED IMAGE")) != NULL) {
         if (!(ReadBuffer == ReadBuffer16 || ReadBuffer == ReadBuffer2)) error("Invalid for this display");
-        unsigned int nbr;
         int i, x, y, w, h, filesize;
         union colourmap {
             char rgbbytes[4];
@@ -1667,7 +1673,6 @@ void MIPS16 cmd_save(void) {
     }
     if ((p = checkstring(cmdline, (unsigned char *)"IMAGE")) != NULL) {
         if (ReadBuffer == ReadBuffer16 || ReadBuffer == ReadBuffer2) {
-            unsigned int nbr;
             int i, x, y, w, h, filesize;
             union colourmap {
                 char rgbbytes[4];
@@ -1771,7 +1776,6 @@ void MIPS16 cmd_save(void) {
             return;
         }
 
-        unsigned int nbr;
         int i, x, y, w, h, filesize;
         unsigned char bmpfileheader[14] = {'B', 'M', 0, 0, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0};
         unsigned char bmpinfoheader[40] = {40, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 24, 0};
@@ -2268,31 +2272,21 @@ void getfullfilename(char * fname, char * q) {
         fname[1] == ':' && (fname[2] == '/' || fname[2] == '\0')) {
         t = drivecheck(fname, &waste);
         fname += waste;
-    } else if (*cmdline) {
+    } else if (cmdline && *cmdline) {
         t = drivecheck(fname, &waste);
         fname += waste;
     }
     FatFSFileSystem = t - 1;
     char pp[FF_MAX_LFN] = {0};
     char * p = fname;
-    int i;
-    i = strlen(p) - 1;
-    while (i > 0 && !(p[i] == '/')) i--;
-    if (i > 0) {
-        memcpy(q, p, i);
-        if (q[1] == ':') q[0] = '0';
-        i++;
-    }
-    strcpy(pp, &p[i]);
-    if ((pp[0] == '/') && i == 0) {
-        strcpy(q, &pp[1]);
-        strcpy(pp, q);
-        strcpy(q, "0:/");
-    }
+    splitfilepath(p, q, pp);
     fullpath(q);
     //       	MMPrintString("Was: ");MMPrintString(fname);PRet();
     //      	MMPrintString("Path: ");MMPrintString(filepath[FatFSFileSystem]);PRet();
     //       	MMPrintString("File: ");MMPrintString(pp);PRet();
+    // q is an FF_MAX_LFN buffer: check the whole path before it is copied in
+    if (strlen(fullpathname[FatFSFileSystem]) + 1 + strlen(pp) >= FF_MAX_LFN)
+        error("Pathname > % characters", FF_MAX_LFN - 1);
     strcpy(q, fullpathname[FatFSFileSystem]);
     if (fullpathname[FatFSFileSystem][strlen(fullpathname[FatFSFileSystem]) - 1] != '/') strcat(q, "/");
     strcat(q, pp);
@@ -2358,6 +2352,7 @@ int BasicFileOpen(char * fname, int fnbr, int mode) {
 
     hal_fds[fnbr] = fd;
     FileTable[fnbr].com = FILE_SLOT_MARKER;
+    FileCharPos[fnbr] = 1;
     /* filesource still distinguishes A: (LFS) from B: (FatFS) for error-
      * code mapping and Audio.c's WAV-streaming SD-removal probe. The
      * SD read-cache lives in the HAL slot, not here. */
@@ -2539,7 +2534,6 @@ void MIPS16 cmd_copy(void) {
         argv[0] += waste;
         *argv[0] = '"';
         FatFSFileSystem = t - 1;
-        int i;
         //        uint32_t currentdate;
         char * p;
         //        char ts[FF_MAX_LFN] = {0};
@@ -2550,21 +2544,7 @@ void MIPS16 cmd_copy(void) {
         memset(&djd, 0, sizeof(DIR));
         memset(&fnod, 0, sizeof(FILINFO));
         p = (char *)getFstring(argv[0]);
-        i = strlen(p) - 1;
-        while (i > 0 && !(p[i] == '/'))
-            i--;
-        if (i > 0) {
-            memcpy(q, p, i);
-            if (q[1] == ':')
-                q[0] = '0';
-            i++;
-        }
-        strcpy(pp, &p[i]);
-        if ((pp[0] == '/') && i == 0) {
-            strcpy(q, &pp[1]);
-            strcpy(pp, q);
-            strcpy(q, "0:/");
-        }
+        splitfilepath(p, q, pp);
         if (pp[0] == 0)
             strcpy(pp, "*");
         if (CurrentLinePtr)
@@ -2585,7 +2565,7 @@ void MIPS16 cmd_copy(void) {
             error("Source and destination are the same");
         }
         if (fromfilesystem == 0)
-            FSerror = lfs_dir_open(&lfs, &lfs_dir, fromdir);
+            FSerror = lfs_dir_reopen(&lfs_dir, fromdir);
         else
             FSerror = hal_ff_findfirst(&djd, &fnod, fromdir, pp);
         ErrorCheck(0);
@@ -2738,6 +2718,16 @@ void fullpath(char * q) {
             p++;
         }
     }
+    /* rp is STRINGSIZE: check the current path and the argument before they
+     * are joined.  The path is resolved (".." and ".") before its length is
+     * tested against fullpathname, so a long path that leads somewhere short
+     * is accepted. */
+    int lead = (*p == '/') ? (int)strlen(port_filesystem_prefix(FatFSFileSystem)) : (int)strlen(fullpathname[FatFSFileSystem]) + 1;
+    if (lead + strlen(p) >= STRINGSIZE) {
+        FreeMemory((unsigned char *)fp);
+        FreeMemory((unsigned char *)frp);
+        error("Pathname > % characters", FF_MAX_LFN - 1);
+    }
     if (*p == '/') { // absolute path specified
         strcpy(rp, port_filesystem_prefix(FatFSFileSystem));
         strcat(rp, p);
@@ -2747,10 +2737,15 @@ void fullpath(char * q) {
             strcat(rp, "/"); // make sure the previous pathname ends in slash, will only be the case at root
         strcat(rp, p);       // append the new pathname
     }
-    strcpy(fullpathname[FatFSFileSystem], rp);           // set the new pathname
-    resolve_path(fullpathname[FatFSFileSystem], rp, rp); // resolve to single absolute path
+    strcpy(fp, rp);           // the scratch copy resolve_path takes apart
+    resolve_path(fp, rp, rp); // resolve to single absolute path
     if (rp[1] == ':' && rp[2] == 0)
-        strcat(rp, "/");                       // if root append the slash
+        strcat(rp, "/"); // if root append the slash
+    if (strlen(rp) >= FF_MAX_LFN) {
+        FreeMemory((unsigned char *)fp);
+        FreeMemory((unsigned char *)frp);
+        error("Pathname > % characters", FF_MAX_LFN - 1);
+    }
     strcpy(fullpathname[FatFSFileSystem], rp); // store this back to the filepath variable
     memmove(fullpathname[FatFSFileSystem], &fullpathname[FatFSFileSystem][2], strlen(fullpathname[FatFSFileSystem]));
     //    MMPrintString("Now: ");MMPrintString(fullpathname[FatFSFileSystem]);PRet();
@@ -2759,28 +2754,43 @@ void fullpath(char * q) {
 }
 void getfullpath(char * p, char * q) {
     //	int j;
+    if (strlen(p) >= FF_MAX_LFN) // q is an FF_MAX_LFN buffer (MKDIR, RMDIR)
+        error("Pathname > % characters", FF_MAX_LFN - 1);
     strcpy(q, p);
     if (q[1] == ':') q[0] = '0';
     fullpath(q);
     strcpy(q, fullpathname[FatFSFileSystem]);
 }
-void getfullfilepath(char * p, char * q) {
-    int i;
-    char pp[FF_MAX_LFN] = {0};
-    i = strlen(p) - 1;
+/* The path p split into its directory, into q (a drive letter made its
+ * number: "B:" -> "0:"), and its name, into pp; returns where the name starts
+ * in p. q and pp are FF_MAX_LFN buffers while p can hold 255 characters, so
+ * the lengths are checked before anything is copied. */
+static int splitfilepath(char * p, char * q, char * pp) {
+    int i = strlen(p) - 1;
+    if (i < 0) i = 0; // an empty name
     while (i > 0 && !(p[i] == '/')) i--;
     if (i > 0) {
+        if (i >= FF_MAX_LFN) error("Pathname > % characters", FF_MAX_LFN - 1);
         memcpy(q, p, i);
+        q[i] = 0;
         if (q[1] == ':') q[0] = '0';
         i++;
     }
+    if (strlen(&p[i]) >= FF_MAX_LFN) error("Filename > % characters", FF_MAX_LFN - 1);
     strcpy(pp, &p[i]);
     if ((pp[0] == '/') && i == 0) {
         strcpy(q, &pp[1]);
         strcpy(pp, q);
         strcpy(q, "0:/");
     }
+    return i;
+}
+void getfullfilepath(char * p, char * q) {
+    char pp[FF_MAX_LFN] = {0};
+    splitfilepath(p, q, pp);
     fullpath(q);
+    if (strlen(fullpathname[FatFSFileSystem]) + 1 + strlen(pp) >= FF_MAX_LFN) // q is an FF_MAX_LFN buffer (RENAME)
+        error("Pathname > % characters", FF_MAX_LFN - 1);
     strcpy(q, fullpathname[FatFSFileSystem]);
     if (q[strlen(q) - 1] != '/') strcat(q, "/");
     strcat(q, pp);
@@ -2876,7 +2886,7 @@ void MIPS16 cmd_files(void) {
         ClearRuntime(true);
     }
     SetFont(oldfont);
-    int i, c, dirs = 0, fcnt = 0, sortorder = 0;
+    int c, dirs = 0, fcnt = 0, sortorder = 0;
     static int ListCnt = 2;
     char * p;
     char ts[FF_MAX_LFN] = {0};
@@ -2892,21 +2902,7 @@ void MIPS16 cmd_files(void) {
         if (!(argc == 1 || argc == 3))
             error("Syntax");
         p = (char *)getFstring(argv[0]);
-        i = strlen(p) - 1;
-        while (i > 0 && !(p[i] == '/'))
-            i--;
-        if (i > 0) {
-            memcpy(q, p, i);
-            if (q[1] == ':')
-                q[0] = '0';
-            i++;
-        }
-        strcpy(pp, &p[i]);
-        if ((pp[0] == '/') && i == 0) {
-            strcpy(q, &pp[1]);
-            strcpy(pp, q);
-            strcpy(q, "0:/");
-        }
+        splitfilepath(p, q, pp);
         if (argc == 3) {
             if (checkstring(argv[2], (unsigned char *)"NAME"))
                 sortorder = 0;
@@ -2938,7 +2934,7 @@ void MIPS16 cmd_files(void) {
     if (!fullpathname[FatFSFileSystem][0]) MMPrintString("/");
     PRet();
     if (FatFSFileSystem == 0)
-        FSerror = lfs_dir_open(&lfs, &lfs_dir, fullpathname[FatFSFileSystem]);
+        FSerror = lfs_dir_reopen(&lfs_dir, fullpathname[FatFSFileSystem]);
     else {
         char dirpath[FF_MAX_LFN + 4];
         hal_path_with_drive(dirpath, sizeof(dirpath), fullpathname[FatFSFileSystem]);
@@ -2978,8 +2974,7 @@ void MIPS16 cmd_files(void) {
          * don't link LFS at all — using the close/open pair keeps the
          * symbol footprint identical to before this refactor.) */
         if (FatFSFileSystem == 0) {
-            lfs_dir_close(&lfs, &lfs_dir);
-            FSerror = lfs_dir_open(&lfs, &lfs_dir, fullpathname[FatFSFileSystem]);
+            FSerror = lfs_dir_reopen(&lfs_dir, fullpathname[FatFSFileSystem]);
         } else {
             hal_ff_closedir(&djd);
             char dirpath[FF_MAX_LFN + 4];
@@ -3558,6 +3553,7 @@ void cmd_open(void) {
             fnbr = FindFreeFileNbr();
             GPSfnbr = fnbr;
             FileTable[fnbr].com = fname[3] - '0';
+            FileCharPos[fnbr] = 1;
             if (mem_equal((unsigned char *)fname, (unsigned char *)"COM1:", 5))
                 GPSchannel = 1;
             if (mem_equal((unsigned char *)fname, (unsigned char *)"COM2:", 5))
@@ -3573,6 +3569,7 @@ void cmd_open(void) {
                 error("Already open");
             SerialOpen((unsigned char *)fname);
             FileTable[fnbr].com = fname[3] - '0';
+            FileCharPos[fnbr] = 1;
         }
     }
 }
@@ -3977,9 +3974,9 @@ void MIPS16 cmd_var(void) {
                 vdata = findvar((unsigned char *)b, type | V_EMPTY_OK | V_NOFIND_ERR); // find an array
             } else
                 vdata = findvar(bufp, type | V_FIND); // find or create a non arrayed variable
-            if (TypeMask(g_vartbl[g_VarIndex].type) != TypeMask(type))
+            if (TypeMask(VREC(g_VarIndex)->type) != TypeMask(type))
                 error("$ type conflict", bufp);
-            if (g_vartbl[g_VarIndex].type & T_CONST)
+            if (VREC(g_VarIndex)->type & T_CONST)
                 error("$ is a constant", bufp);
             bufp += strlen((char *)bufp) + 1; // step over the name and the terminating zero byte
             if (array) {                      // an array has the data size in the next two bytes
@@ -3988,10 +3985,10 @@ void MIPS16 cmd_var(void) {
                 nbr |= (*bufp++) << 16;
                 nbr |= (*bufp++) << 24;
                 nbr2 = 1;
-                for (j = 0; g_vartbl[g_VarIndex].dims[j] != 0 && j < MAXDIM; j++)
-                    nbr2 *= (g_vartbl[g_VarIndex].dims[j] + 1 - g_OptionBase);
+                for (j = 0; VREC(g_VarIndex)->dims[j] != 0 && j < MAXDIM; j++)
+                    nbr2 *= (VREC(g_VarIndex)->dims[j] + 1 - g_OptionBase);
                 if (type & T_STR)
-                    nbr2 *= g_vartbl[g_VarIndex].size + 1;
+                    nbr2 *= VREC(g_VarIndex)->size + 1;
                 if (type & T_NBR)
                     nbr2 *= sizeof(MMFLOAT);
                 if (type & T_INT)
@@ -4024,7 +4021,7 @@ void MIPS16 cmd_var(void) {
             checkend(skipvar(argv[i], false));
             VarDataList[i / 2] = findvar(argv[i], V_NOFIND_ERR | V_EMPTY_OK);
             VarList[i / 2] = g_VarIndex;
-            if ((g_vartbl[g_VarIndex].type & (T_CONST | T_PTR)) || g_vartbl[g_VarIndex].level != 0)
+            if ((VREC(g_VarIndex)->type & (T_CONST | T_PTR)) || VREC(g_VarIndex)->level != 0)
                 error("Invalid variable");
             p = &argv[i][strlen((char *)argv[i]) - 1]; // pointer to the last char
             if (*p == ')') {                           // strip off any empty brackets which indicate an array
@@ -4093,22 +4090,22 @@ void MIPS16 cmd_var(void) {
         }
         // now save the variables listed in this invocation of VAR SAVE
         for (i = 0; i < argc; i += 2) {
-            g_VarIndex = VarList[i / 2];                     // previously saved index to the variable
-            vdata = VarDataList[i / 2];                      // pointer to the variable's data
-            type = TypeMask(g_vartbl[g_VarIndex].type);      // get the variable's type
-            type |= (g_vartbl[g_VarIndex].type & T_IMPLIED); // set the implied flag
-            array = (g_vartbl[g_VarIndex].dims[0] != 0);
+            g_VarIndex = VarList[i / 2];                  // previously saved index to the variable
+            vdata = VarDataList[i / 2];                   // pointer to the variable's data
+            type = TypeMask(VREC(g_VarIndex)->type);      // get the variable's type
+            type |= (VREC(g_VarIndex)->type & T_IMPLIED); // set the implied flag
+            array = (VREC(g_VarIndex)->dims[0] != 0);
 
             nbr = 1;     // number of elements to save
             if (array) { // if this is an array calculate the number of elements
-                for (j = 0; g_vartbl[g_VarIndex].dims[j] != 0 && j < MAXDIM; j++)
-                    nbr *= (g_vartbl[g_VarIndex].dims[j] + 1 - g_OptionBase);
+                for (j = 0; VREC(g_VarIndex)->dims[j] != 0 && j < MAXDIM; j++)
+                    nbr *= (VREC(g_VarIndex)->dims[j] + 1 - g_OptionBase);
                 type |= 0x80; // an array has the top bit set
             }
 
             if (type & T_STR) {
                 if (array)
-                    nbr *= (g_vartbl[g_VarIndex].size + 1);
+                    nbr *= (VREC(g_VarIndex)->size + 1);
                 else
                     nbr = *vdata + 1; // for a simple string variable just save the string
             }
@@ -4121,7 +4118,7 @@ void MIPS16 cmd_var(void) {
                 error("Not enough memory");
             }
             FlashWriteByte(type); // save its type
-            for (j = 0, p = g_vartbl[g_VarIndex].name; *p && j < MAXVARLEN; p++, j++)
+            for (j = 0, p = VREC(g_VarIndex)->name; *p && j < MAXVARLEN; p++, j++)
                 FlashWriteByte(*p); // save the name
             FlashWriteByte(0);      // terminate the name
             if (array) {            // if it is an array save the number of data bytes

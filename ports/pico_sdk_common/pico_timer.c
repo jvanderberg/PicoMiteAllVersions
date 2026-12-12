@@ -148,11 +148,10 @@ bool MIPS16 __not_in_flash_func(timer_callback)(repeating_timer_t * rt) {
         if (diskchecktimer && (Option.SD_CS || Option.CombinedCS)) diskchecktimer--;
         if (++CursorTimer > CURSOR_OFF + CURSOR_ON) CursorTimer = 0; // used to control cursor blink rate
         if (CFuncmSec) CallCFuncmSec();                              // the 1mS tick for CFunctions (see CFunction.c)
-        if (InterruptUsed) {
-            int i;
-            for (i = 0; i < NBRSETTICKS; i++)
-                if (TickActive[i]) TickTimer[i]++; // used in the interrupt tick
-        }
+        /* the scan fires a tick once TickTimer > TickPeriod, so signal on the
+           millisecond it first gets there; the scan then winds it back */
+        for (int i = 0; i < NBRSETTICKS; i++)
+            if (TickActive[i] && TickTimer[i]++ == TickPeriod[i]) IntSignal();
         if (WDTimer) {
             if (--WDTimer == 0) {
                 _excep_code = WATCHDOG_TIMEOUT;

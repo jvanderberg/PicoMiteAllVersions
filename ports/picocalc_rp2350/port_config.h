@@ -53,7 +53,8 @@
 /* Stage-D per-port memory + clock + MMBasic-table values (decascade plan
  * D1). PicoCalc keeps a 4 KiB smaller heap to fit the VM alongside the
  * full interpreter. */
-#define HAL_PORT_HEAP_MEMORY_SIZE (296 * 1024)
+#define HAL_PORT_HEAP_MEMORY_SIZE (328 * 1024) // with the variables' records (see MMBasic.h)
+#define MAX_PROG_SIZE (296 * 1024)             // the flash layout, independent of the heap
 #define HAL_PORT_MAX_CPU 396000
 #define HAL_PORT_MIN_CPU 48000
 #define HAL_PORT_MAX_VARS 768

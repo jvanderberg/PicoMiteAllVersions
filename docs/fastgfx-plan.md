@@ -82,9 +82,7 @@ For each scanline `y` from 0 to `VRes-1`:
 
 ## Build Environment
 
-- **Pico SDK**: `~/pico/pico-sdk` (SDK 2.2.0). NOT `~/git/pico-sdk` (stale env var).
-- **SDK customizations**: `gpio.c` and `gpio.h` are symlinked from the SDK into `PicoMiteAllVersions/gpio.c` and `gpio.h`. Changes are RP2040 pad isolation compat, IRQ handler in RAM, `gpio_acknowledge_irq` de-inlined, added `gpio_get_out_level_all64()`. Originals backed up as `.bak` in the SDK tree.
-- **Build cache**: `build2350/CMakeCache.txt` has `PICO_SDK_PATH=/Users/joshv/pico/pico-sdk`. For RP2040 builds, create a new build directory and pass `-DPICO_SDK_PATH=~/pico/pico-sdk`.
+- **Pico SDK**: the version pinned in `tools/pico_sdk_version.txt`, selected by `cmake/pico_sdk_pin.cmake`; build directories need no `PICO_SDK_PATH`.
 - **DMA library**: `hardware_dma` already linked in CMakeLists.txt (line 254).
 
 ## Files to Modify

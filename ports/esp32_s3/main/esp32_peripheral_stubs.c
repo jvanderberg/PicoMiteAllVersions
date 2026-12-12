@@ -26,6 +26,7 @@
 #include "lfs.h"
 #include "MMBasic_Includes.h"
 #include "Hardware_Includes.h"
+#include "shared/mmbasic/mm_info.h"
 #include "shared/peripheral/i2c_config.h"
 #include "OptionCommands.h"
 #include "runtime/runtime.h"
@@ -36,6 +37,7 @@
 #include "esp32_audio_options.h"
 #include "esp32_touch_port.h"
 #include "esp32_option_ext.h"
+#include "bc_compile_option.h"
 
 extern void port_print_supported_boards(void);
 extern int port_factory_reset_board(unsigned char * p);
@@ -159,6 +161,11 @@ int FileLoadCMM2Program(char * fname, bool message) {
     return 0;
 }
 
+/* LIST PINS lists RP2350A GP pins; cmd_list refuses it on this board first. */
+void ListPins(void) {
+    error("Incompatible board, RP2350A only");
+}
+
 /* `RAM FILE LOAD <slot>, "name.bas"` reaches MemLoadProgram via the
  * shared cmd_psram. The real implementation lives in pico_sdk_common's
  * mem_writeblock.c for RP2350. ESP32 doesn't ship the legacy XIP flash
@@ -189,6 +196,7 @@ void printoptions(void) {
     esp32_touch_calibrate_print_option();
     hal_gui_controls_print_options();
     i2c_config_print_option();
+    option_print_common();
     if (Option.ColourCode == true) MMPrintString("OPTION COLOURCODE ON\r\n");
     if (Option.continuation) MMPrintString("OPTION CONTINUATION LINES ON\r\n");
     if (Option.Tab != 2) {
@@ -542,8 +550,6 @@ void cmd_pio(void) {}
 
 void cmd_PIOline(void) {}
 
-void cmd_poke(void) {}
-
 void cmd_port(void) {}
 
 void cmd_program(void) {}
@@ -670,8 +676,6 @@ void ExtCfg(int pin, int cfg, int option) {
     }
 }
 
-void cmd_settick(void) {}
-
 void cmd_sideset(void) {}
 
 void cmd_spi(void) {}
@@ -709,138 +713,38 @@ void fun_ds18b20(void) {}
 
 void fun_GPS(void) {}
 
-void fun_info(void) {
-    extern short gui_font_width, gui_font_height;
-    extern int gui_fcolour, gui_bcolour;
-    extern const uint8_t * flash_target_contents;
+/* MM.INFO(ID) is answered by mminfo_board_key from the chip and its MAC. */
+char id_out[12] = {0};
+
+/* MM.INFO() keys this board answers its own way; the shared fun_info
+ * answers the rest. */
+int mminfo_board_key(unsigned char * ep) {
     extern lfs_t lfs;
     extern struct lfs_config pico_lfs_cfg;
-    extern int ExistsFile(char * p);
-    extern int ExistsDir(char * p, char * q, int * filesystem);
-    extern int FileSize(char * p);
-    extern int esp32_wifi_mminfo(unsigned char * ep, int64_t * out_iret,
-                                 unsigned char * out_sret, int * out_targ);
     unsigned char * tp;
-    if (sret == NULL) sret = GetTempMemory(STRINGSIZE);
-    if (checkstring(ep, (unsigned char *)"DEVICE")) {
-        strcpy((char *)sret, esp32_board_profile_device_name());
-        CtoM(sret);
-        targ = T_STR;
-        return;
-    }
-    if (checkstring(ep, (unsigned char *)"PLATFORM")) {
-        strcpy((char *)sret, (char *)Option.platform);
-        CtoM(sret);
-        targ = T_STR;
-        return;
-    }
-    if (checkstring(ep, (unsigned char *)"HRES")) {
-        iret = HRes;
-        targ = T_INT;
-        return;
-    }
-    if (checkstring(ep, (unsigned char *)"VRES")) {
-        iret = VRes;
-        targ = T_INT;
-        return;
-    }
-    if (checkstring(ep, (unsigned char *)"FONTWIDTH")) {
-        iret = gui_font_width;
-        targ = T_INT;
-        return;
-    }
-    if (checkstring(ep, (unsigned char *)"FONTHEIGHT")) {
-        iret = gui_font_height;
-        targ = T_INT;
-        return;
-    }
-    if (checkstring(ep, (unsigned char *)"FONT")) {
-        iret = (gui_font >> 4) + 1;
-        targ = T_INT;
-        return;
-    }
-    if (checkstring(ep, (unsigned char *)"FCOLOUR") ||
-        checkstring(ep, (unsigned char *)"FCOLOR")) {
-        iret = gui_fcolour;
-        targ = T_INT;
-        return;
-    }
-    if (checkstring(ep, (unsigned char *)"BCOLOUR") ||
-        checkstring(ep, (unsigned char *)"BCOLOR")) {
-        iret = gui_bcolour;
-        targ = T_INT;
-        return;
-    }
-    if (checkstring(ep, (unsigned char *)"PLAYING") ||
-        checkstring(ep, (unsigned char *)"SOUND")) {
-        strcpy((char *)sret, PlayingStr[CurrentlyPlaying]);
-        CtoM(sret);
-        targ = T_STR;
-        return;
-    }
     if (checkstring(ep, (unsigned char *)"BOOT COUNT")) {
         iret = 0;
         targ = T_INT;
-        return;
+        return 1;
     }
     if (checkstring(ep, (unsigned char *)"CPUSPEED")) {
-        iret = esp_clk_cpu_freq() / 1000;
-        targ = T_INT;
-        return;
+        IntToStr((char *)sret, (int64_t)esp_clk_cpu_freq(), 10);
+        CtoM(sret);
+        targ = T_STR;
+        return 1;
     }
-    if (checkstring(ep, (unsigned char *)"HEAP")) {
-        iret = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-        targ = T_INT;
-        return;
-    }
-    if (checkstring(ep, (unsigned char *)"PSRAM SIZE")) {
-        iret = PSRAMsize;
-        targ = T_INT;
-        return;
-    }
-    if (esp32_audio_mminfo(ep, sret, &targ)) return;
-    if (checkstring(ep, (unsigned char *)"STACK")) {
-        iret = (int64_t)uxTaskGetStackHighWaterMark(NULL) * sizeof(StackType_t);
-        targ = T_INT;
-        return;
-    }
-    if (checkstring(ep, (unsigned char *)"FLASHTOP")) {
-        iret = TOP_OF_SYSTEM_FLASH;
-        targ = T_INT;
-        return;
-    }
-    if (checkstring(ep, (unsigned char *)"FREE SPACE")) {
+    if (FatFSFileSystem == 0 && checkstring(ep, (unsigned char *)"FREE SPACE")) {
         lfs_ssize_t used = lfs_fs_size(&lfs);
         if (used < 0) used = 0;
         iret = ((int64_t)pico_lfs_cfg.block_count - used) * pico_lfs_cfg.block_size;
         if (iret < 0) iret = 0;
         targ = T_INT;
-        return;
+        return 1;
     }
-    if ((tp = checkstring(ep, (unsigned char *)"EXISTS FILE"))) {
-        char * p = (char *)getFstring(tp);
-        iret = ExistsFile(p);
+    if (FatFSFileSystem == 0 && checkstring(ep, (unsigned char *)"DISK SIZE")) {
+        iret = (int64_t)pico_lfs_cfg.block_count * pico_lfs_cfg.block_size;
         targ = T_INT;
-        return;
-    }
-    if ((tp = checkstring(ep, (unsigned char *)"EXISTS DIR"))) {
-        char dir[FF_MAX_LFN] = {0};
-        char * p = (char *)getFstring(tp);
-        int filesystem = 0;
-        iret = ExistsDir(p, dir, &filesystem);
-        targ = T_INT;
-        return;
-    }
-    if ((tp = checkstring(ep, (unsigned char *)"FILESIZE"))) {
-        char * p = (char *)getFstring(tp);
-        iret = FileSize(p);
-        targ = T_INT;
-        return;
-    }
-    if (checkstring(ep, (unsigned char *)"UPTIME")) {
-        fret = (MMFLOAT)hal_time_us_64() / 1000000.0;
-        targ = T_NBR;
-        return;
+        return 1;
     }
     if (checkstring(ep, (unsigned char *)"ID")) {
         const char * chip = esp32_chip_name();
@@ -853,7 +757,7 @@ void fun_info(void) {
         }
         CtoM(sret);
         targ = T_STR;
-        return;
+        return 1;
     }
     if ((tp = checkstring(ep, (unsigned char *)"PIN"))) {
         int pin = esp32_parse_gpio_info_pin_arg(tp);
@@ -862,68 +766,37 @@ void fun_info(void) {
             strcpy((char *)sret, "Invalid");
         else if (reserved)
             strcpy((char *)sret, reserved);
-        else if (pin < 1 || pin > NBRPINS || (PinDef[pin].mode & UNUSED))
+        else if (PinDef[pin].mode & UNUSED)
             strcpy((char *)sret, "Invalid");
         else
             strcpy((char *)sret, esp32_pin_state_label(ExtCurrentConfig[pin] & 0xFF));
         CtoM(sret);
         targ = T_STR;
-        return;
+        return 1;
     }
-    if ((tp = checkstring(ep, (unsigned char *)"FLASH ADDRESS"))) {
-        /* uintptr_t round-trip — `(unsigned int)` would truncate the
-         * pointer on 64-bit hosts and silently zero the upper bits. */
-        iret = (int64_t)(uintptr_t)(flash_target_contents +
-                                    (getint(tp, 1, MAXFLASHSLOTS) - 1) * MAX_PROG_SIZE);
-        targ = T_INT;
-        return;
-    }
-    if (esp32_wifi_mminfo(ep, &iret, sret, &targ)) return;
-    iret = 0;
-    targ = T_INT;
+    if (esp32_audio_mminfo(ep, sret, &targ)) return 1;
+    return 0;
 }
 
-void fun_peek(void) {
-    unsigned char * p;
-    getargs(&ep, 3, (unsigned char *)",");
-    if ((p = checkstring(argv[0], (unsigned char *)"INT8")) ||
-        (p = checkstring(argv[0], (unsigned char *)"BYTE"))) {
-        if (argc != 1) error("Syntax");
-        iret = *(unsigned char *)(uintptr_t)getinteger(p);
-        targ = T_INT;
-        return;
-    }
-    if ((p = checkstring(argv[0], (unsigned char *)"WORD"))) {
-        if (argc != 1) error("Syntax");
-        iret = *(uint32_t *)((uintptr_t)getinteger(p) & ~(uintptr_t)3);
-        targ = T_INT;
-        return;
-    }
-    if ((p = checkstring(argv[0], (unsigned char *)"SHORT"))) {
-        if (argc != 1) error("Syntax");
-        iret = *(uint16_t *)((uintptr_t)getinteger(p) & ~(uintptr_t)1);
-        targ = T_INT;
-        return;
-    }
-    if ((p = checkstring(argv[0], (unsigned char *)"INTEGER"))) {
-        if (argc != 1) error("Syntax");
-        iret = *(uint64_t *)((uintptr_t)getinteger(p) & ~(uintptr_t)7);
-        targ = T_INT;
-        return;
-    }
-    if ((p = checkstring(argv[0], (unsigned char *)"FLOAT"))) {
-        if (argc != 1) error("Syntax");
-        fret = *(MMFLOAT *)((uintptr_t)getinteger(p) & ~(uintptr_t)7);
-        targ = T_NBR;
-        return;
-    }
-    /* PEEK(addr) shorthand → byte read */
-    if (argc == 1) {
-        iret = *(unsigned char *)(uintptr_t)getinteger(argv[0]);
-        targ = T_INT;
-        return;
-    }
-    error("Syntax");
+uintptr_t mminfo_stack_pointer(void) {
+    return (uintptr_t)__builtin_frame_address(0);
+}
+
+/* PEEK() / POKE: no board keys beyond the shared ones, and no display
+ * panel settings for POKE DISPLAY. */
+int peek_board_key(int argc, unsigned char ** argv) {
+    (void)argc;
+    (void)argv;
+    return 0;
+}
+int poke_board_key(int argc, unsigned char ** argv) {
+    (void)argc;
+    (void)argv;
+    return 0;
+}
+int port_poke_display_panel(unsigned char * p) {
+    (void)p;
+    return 0;
 }
 
 void fun_pin(void) {

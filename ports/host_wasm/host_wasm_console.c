@@ -142,6 +142,27 @@ int host_poll_break_key(int break_key) {
     return 0;
 }
 
+/* ON KEY k: takes every byte k waiting in the key ring and reports whether
+ * there was one, as the device's console drivers divert k when it arrives. */
+int host_poll_select_key(int key) {
+    int seen = 0;
+    if (wasm_pending_byte == key) {
+        wasm_pending_byte = -1;
+        seen = 1;
+    }
+    unsigned out = wasm_key_ring_tail;
+    for (unsigned i = wasm_key_ring_tail; i != wasm_key_ring_head; i = (i + 1) & (WASM_KEY_RING_SIZE - 1)) {
+        if (wasm_key_ring[i] == key) {
+            seen = 1;
+            continue;
+        }
+        wasm_key_ring[out] = wasm_key_ring[i];
+        out = (out + 1) & (WASM_KEY_RING_SIZE - 1);
+    }
+    wasm_key_ring_head = out;
+    return seen;
+}
+
 /* Framebuffer size in glyphs — used by LIST / cmd_files pagination and
  * by Option.Width/Height. The native --sim comment in host_main.c notes
  * the framebuffer IS the console at 40x20 (8x12 glyphs on 320x240); we

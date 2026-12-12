@@ -5,6 +5,7 @@
  * RP-only extension hooks, playlist handling, ARRAY playback, and MOD sample
  * buffer maintenance around the RP2 PWM/SPI DAC/I2S transport backend.
  */
+#include "variable_range.h"
 #include <stdio.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -38,6 +39,11 @@ extern void ErrorCheck(int fnbr);
 static int arraypos = 0;
 static int arraysize = 0;
 short *leftarray = NULL, *rightarray = NULL;
+
+bool audio_array_uses_variable(VariableRange range) {
+    return (CurrentlyPlaying == P_ARRAY || CurrentlyPlaying == P_PAUSE_ARRAY) &&
+           (variable_contains(range, leftarray) || variable_contains(range, rightarray));
+}
 
 // define the PWM output frequency for making a tone
 volatile unsigned char PWM_count = 0;
@@ -240,6 +246,7 @@ static void rp2_play_load_sound(unsigned char * args) {
     int64_t * aint;
     skipspace(args);
     int size = parseintegerarray(args, &aint, 1, 1, NULL, false);
+    RequireGlobal(aint); // read by PLAY SOUND while it plays
     if (size != 1024) error("Array size");
     usertable = (unsigned short *)aint;
 }
@@ -294,19 +301,33 @@ static void rp2_play_array(unsigned char * args) {
     float freq;
     getargs(&args, 11, (unsigned char *)",");
     if (!(argc == 11 || argc == 9 || argc == 7 || argc == 5)) error("Argument count");
-    arraysize = parseintegerarray(argv[0], (int64_t **)&leftarray, 1, 1, NULL, false);
-    if (parseintegerarray(argv[2], (int64_t **)&rightarray, 2, 1, NULL, false) != arraysize) error("Array size mismatch");
-    arraysize *= 4;
-    freq = getnumber(argv[4]);
-    if (freq < 10.0 || freq > 48000.0) error("Invalid frequency 10.0 - 48000.0");
-    arraypos = 0;
-    if (argc >= 7 && *argv[6]) arraypos = getint(argv[6], 0, arraysize - 1);
-    if (argc >= 9 && *argv[8]) arraysize = getint(argv[8], arraypos, arraysize);
+    if (!(CurrentlyPlaying == P_NOTHING || CurrentlyPlaying == P_STOP || CurrentlyPlaying == P_WAVOPEN ||
+          CurrentlyPlaying == P_ARRAY || CurrentlyPlaying == P_PAUSE_ARRAY))
+        error("Sound output in use for $", PlayingStr[CurrentlyPlaying]); // the buffers below belong to whatever is playing
+    {
+        // what may be playing keeps its arrays and positions until all of these pass
+        int64_t *l, *r;
+        int lsize = parseintegerarray(argv[0], &l, 1, 1, NULL, false);
+        RequireGlobal(l); // read while it plays
+        int rsize = parseintegerarray(argv[2], &r, 2, 1, NULL, false);
+        RequireGlobal(r);
+        if (rsize != lsize) error("Array size mismatch");
+        int size = lsize * 4, pos = 0;
+        freq = getnumber(argv[4]);
+        if (freq < 10.0 || freq > 48000.0) error("Invalid frequency 10.0 - 48000.0");
+        if (argc >= 7 && *argv[6]) pos = getint(argv[6], 0, size - 1);
+        if (argc >= 9 && *argv[8]) size = getint(argv[8], pos, size);
+        leftarray = (short *)l;
+        rightarray = (short *)r;
+        arraysize = size;
+        arraypos = pos;
+    }
+    WAVInterrupt = NULL; // a finished earlier sound's handler must not fire again when this ends
     if (argc == 11) {
         if (!CurrentLinePtr) error("No program running");
         WAVInterrupt = (char *)GetIntAddress(argv[10]);
         WAVcomplete = false;
-        InterruptUsed = true;
+        IntPollArm();
     }
     audiorepeat = 1;
     float actualrate = freq;
@@ -342,7 +363,7 @@ static void rp2_start_file_interrupt(int local_argc, unsigned char ** local_argv
     if (local_argc == 3) {
         if (!CurrentLinePtr) error("No program running");
         WAVInterrupt = (char *)GetIntAddress(local_argv[arg_index]);
-        InterruptUsed = true;
+        IntPollArm();
     }
 }
 
@@ -478,7 +499,7 @@ static void rp2_play_modfile(unsigned char * args) {
     if (argc == 3) {
         if (!CurrentLinePtr) error("No program running");
         WAVInterrupt = (char *)GetIntAddress(argv[2]);
-        InterruptUsed = true;
+        IntPollArm();
     }
     if (!Option.AUDIO_MISO_PIN) {
         if (strchr((char *)p, '.') == NULL) strcat((char *)p, ".MOD");
@@ -586,8 +607,8 @@ static void rp2_play_modsample(unsigned char * args) {
     seffectnum = getint(argv[2], 1, NUMMAXSEFFECTS) - 1;
     volume = 63;
     if (argc >= 5 && *argv[4]) {
-        volume = getint(argv[4], 0, 64) - 1;
-        if (volume < 0) volume = 0;
+        int vol = getint(argv[4], 0, 64);
+        volume = vol ? vol - 1 : 0; // 0 to 63 for hxcmod; volume is unsigned, so not 0 - 1
     }
     samprate = 16000;
     period = 3579545 / samprate;
@@ -767,7 +788,7 @@ void audio_checks(void) {
     if (playreadcomplete == 1) {
         if (!(bcount[1] || bcount[2])) {
             if (Option.AUDIO_MISO_PIN && VSbuffer > 32) return;
-            if (CurrentlyPlaying == P_MOD) FreeMemory((void *)mcontext);
+            if (CurrentlyPlaying == P_MOD) FreeMemorySafe((void **)&mcontext); // CloseAudio frees it again otherwise
             FreeMemorySafe((void **)&sbuff1);
             FreeMemorySafe((void **)&sbuff2);
             FreeMemorySafe((void **)&alist);

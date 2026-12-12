@@ -22,6 +22,7 @@ LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON A
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ************************************************************************************************************************/ \
+#include "variable_range.h"
 #include "MMBasic_Includes.h"
 /**
 * @file External.c
@@ -68,67 +69,6 @@ extern void SetBacklightSSD1963(int intensity);
 extern MMFLOAT FDiv(MMFLOAT a, MMFLOAT b);
 extern MMFLOAT FMul(MMFLOAT a, MMFLOAT b);
 extern MMFLOAT FSub(MMFLOAT a, MMFLOAT b);
-const char * PinFunction[] = {
-    "OFF",
-    "AIN",
-    "DIN",
-    "FIN",
-    "PER",
-    "CIN",
-    "INTH",
-    "INTL",
-    "DOUT",
-    "HEARTBEAT",
-    "INTB",
-    "UART0TX",
-    "UART0RX",
-    "UART1TX",
-    "UART1RX",
-    "I2C0SDA",
-    "I2C0SCL",
-    "I2C1SDA",
-    "I2C1SCL",
-    "SPI0RX",
-    "SPI0TX",
-    "SPI0SCK",
-    "SPI1RX",
-    "SPI1TX",
-    "SPI1SCK",
-    "IR",
-    "INT1",
-    "INT2",
-    "INT3",
-    "INT4",
-    "PWM0A",
-    "PWM0B",
-    "PWM1A",
-    "PWM1B",
-    "PWM2A",
-    "PWM2B",
-    "PWM3A",
-    "PWM3B",
-    "PWM4A",
-    "PWM4B",
-    "PWM5A",
-    "PWM5B",
-    "PWM6A",
-    "PWM6B",
-    "PWM7A",
-    "PWM7B",
-    "ADCRAW",
-    "PWM8A",
-    "PWM8B",
-    "PWM9A",
-    "PWM9B",
-    "PWM10A",
-    "PWM10B",
-    "PWM11A",
-    "PWM11B",
-    "PIO0",
-    "PIO1",
-    "PIO2",
-    "FFIN",
-};
 ;
 
 /* ExtCurrentConfig[] is defined in core/state/pin_state.c.
@@ -207,24 +147,8 @@ void writeIRclock(uint64_t timeset) {
 /* PINMAP[] and codemap() are per-port data + helper. Defined in
  * ports/<COMPILE>/pin_tables.c and declared in External.h via
  * `extern const uint8_t PINMAP[]` + `int codemap(int pin)`. Core
- * references them without a target-macro gate. */
-int codecheck(unsigned char * line) {
-    if ((line[0] == 'G' || line[0] == 'g') && (line[1] == 'P' || line[1] == 'p')) {
-        line += 2;
-        if (isnamestart(*line) || *line == '.') return 1;
-
-        if (isdigit(*line) && !isnamechar(line[1])) {
-            return 0;
-        }
-        line++;
-
-        if (!(isdigit(*line))) return 2;
-        line++;
-        if (isnamechar(*line)) return 3;
-    } else
-        return 4;
-    return 0;
-}
+ * references them without a target-macro gate. codecheck() is in
+ * shared/mmbasic/mm_info_shared.c. */
 /* PWM-wrap callback used by the RP2350 fast-timer path. Installed only
  * by the rp2350 fast-timer driver, which acknowledges the wrap IRQ
  * before invoking it; on other ports the function sits unused in flash
@@ -373,10 +297,7 @@ void cmd_pin(void) {
     pin = getinteger(cmdline);
     if (!code) pin = codemap(pin);
     if (IsInvalidPin(pin)) error("Invalid pin");
-    while (*cmdline && tokenfunction(*cmdline) != op_equal) cmdline++;
-    if (!*cmdline) error("Invalid syntax");
-    ++cmdline;
-    if (!*cmdline) error("Invalid syntax");
+    cmdline = GetAssignedValue(cmdline); // the '=' after the closing bracket
     value = getinteger(cmdline);
     ExtSet(pin, value);
 }
@@ -467,8 +388,10 @@ void MIPS16 ExtCfg(int pin, int cfg, int option) {
     if (ExtCurrentConfig[pin] == EXT_ANA_IN || ExtCurrentConfig[pin] == EXT_ADCRAW) PinSetBit(pin, ANSELCLR);
 
     for (i = 0; i < NBRINTERRUPTS; i++)
-        if (inttbl[i].pin == pin)
+        if (inttbl[i].pin == pin) {
             inttbl[i].pin = 0; // start off by disable a software interrupt (if set) on this pin
+            IntPinDisarm(pin);
+        }
     hal_pin_set_input_enabled(PinDef[pin].GPno, false);
     hal_pin_deinit(PinDef[pin].GPno);
     hal_pin_set_input_hysteresis(PinDef[pin].GPno, true);
@@ -1313,8 +1236,10 @@ process:
         else if (value == EXT_NOT_CONFIG) {
             ExtCurrentConfig[pin] = EXT_BOOT_RESERVED;
             for (i = 0; i < NBRINTERRUPTS; i++)
-                if (inttbl[i].pin == pin)
+                if (inttbl[i].pin == pin) {
                     inttbl[i].pin = 0; // disable the software interrupt on this pin
+                    IntPinDisarm(pin);
+                }
         } else
             error("Pin %/| is reserved on startup", pin, pin);
     }
@@ -1340,6 +1265,7 @@ process:
         if (i >= NBRINTERRUPTS) error("Too many interrupts");
         inttbl[i].pin = pin;
         inttbl[i].intp = (char *)GetIntAddress(argv[4]); // get the interrupt routine's location
+        IntPinArm(pin);                                  // latch its edges from here on
         inttbl[i].last = ExtInp(pin);                    // save the current pin value for the first test
         switch (value) {                                 // and set trigger polarity
         case EXT_INT_HI:
@@ -1352,7 +1278,6 @@ process:
             inttbl[i].lohi = T_BOTH;
             break;
         }
-        InterruptUsed = true;
     }
 }
 void fun_pin(void) {
@@ -1509,10 +1434,7 @@ void cmd_port(void) {
     if ((argc & 0b11) != 0b11) error("Invalid syntax");
     if (!strchr((char *)cmdline, ')')) error("Syntax");
     // step over the equals sign and get the value for the assignment
-    while (*cmdline && tokenfunction(*cmdline) != op_equal) cmdline++;
-    if (!*cmdline) error("Invalid syntax");
-    ++cmdline;
-    if (!*cmdline) error("Invalid syntax");
+    cmdline = GetAssignedValue(cmdline); // the '=' after the closing bracket
     value = getinteger(cmdline);
     uint64_t mask = 0, setmask = 0, readmask;
 
@@ -1758,15 +1680,23 @@ void cmd_ir(void) {
         if (IrState != IR_CLOSED) error("Already open");
         if (argc % 2 == 0 || argc == 0) error("Invalid syntax");
         IrVarType = 0;
-        IrDev = findvar(argv[0], V_FIND);
-        if (g_vartbl[g_VarIndex].type & T_CONST) error("Cannot change a constant");
-        if (g_vartbl[g_VarIndex].type & T_STR) error("Invalid variable");
-        if (g_vartbl[g_VarIndex].type & T_NBR) IrVarType |= 0b01;
-        IrCmd = findvar(argv[2], V_FIND);
-        if (g_vartbl[g_VarIndex].type & T_CONST) error("Cannot change a constant");
-        if (g_vartbl[g_VarIndex].type & T_STR) error("Invalid variable");
-        if (g_vartbl[g_VarIndex].type & T_NBR) IrVarType |= 0b10;
-        InterruptUsed = true;
+        {
+            void * v = findvar(argv[0], V_FIND);
+            RequireGlobal(v); // the timer interrupt writes through IrDev
+            IrDev = v;
+        }
+        if (VREC(g_VarIndex)->type & T_CONST) error("Cannot change a constant");
+        if (VREC(g_VarIndex)->type & T_STR) error("Invalid variable");
+        if (VREC(g_VarIndex)->type & T_NBR) IrVarType |= 0b01;
+        {
+            void * v = findvar(argv[2], V_FIND);
+            RequireGlobal(v); // the timer interrupt writes through IrCmd
+            IrCmd = v;
+        }
+        if (VREC(g_VarIndex)->type & T_CONST) error("Cannot change a constant");
+        if (VREC(g_VarIndex)->type & T_STR) error("Invalid variable");
+        if (VREC(g_VarIndex)->type & T_NBR) IrVarType |= 0b10;
+        IntPollArm();
         IrInterrupt = GetIntAddress(argv[4]); // get the interrupt location
         IrInit();
     }
@@ -1962,6 +1892,13 @@ unsigned char * KeypadInterrupt = NULL;
 void KeypadClose(void);
 /*  @endcond */
 
+bool external_uses_variable(VariableRange range) {
+    return (IrInterrupt && (variable_contains(range, IrDev) || variable_contains(range, IrCmd))) ||
+           (KeypadInterrupt && (variable_contains(range, KeypadVar) || variable_contains(range, PadLookup))) ||
+           (dmarunning && (variable_contains(range, a1float) || variable_contains(range, a2float) ||
+                           variable_contains(range, a3float) || variable_contains(range, a4float)));
+}
+
 void cmd_keypad(void) {
     int i, j, code;
 
@@ -1976,6 +1913,10 @@ void cmd_keypad(void) {
             keypadrows = getint(argv[8], 1, 31);
             keypadcols = getint(argv[12], 1, 31);
             parsefloatrarray(argv[0], &a1float, 1, 2, dims, false);
+            if (!IsGlobalData(a1float)) { // read on every scan
+                keypadcols = keypadrows = 0;
+                RequireGlobal(a1float);
+            }
             if (dims[0] - g_OptionBase + 1 != keypadrows) {
                 keypadcols = keypadrows = 0;
                 error("Array row count mismatch");
@@ -1985,11 +1926,15 @@ void cmd_keypad(void) {
                 error("Array column count mismatch");
             }
             KeypadVar = findvar(argv[2], V_FIND);
-            if (g_vartbl[g_VarIndex].type & T_CONST) {
+            if (!IsGlobalData(KeypadVar)) { // written on every key
+                keypadcols = keypadrows = 0;
+                RequireGlobal(KeypadVar);
+            }
+            if (VREC(g_VarIndex)->type & T_CONST) {
                 keypadcols = keypadrows = 0;
                 error("Cannot change a constant");
             }
-            if (!(g_vartbl[g_VarIndex].type & T_NBR)) {
+            if (!(VREC(g_VarIndex)->type & T_NBR)) {
                 keypadcols = keypadrows = 0;
                 error("Integer variable required");
             }
@@ -2018,7 +1963,7 @@ void cmd_keypad(void) {
                 keypad_pins[i + keypadrows] = j;
             }
             PadLookup = a1float;
-            InterruptUsed = true;
+            IntPollArm();
         } else {
             PadLookup = (MMFLOAT *)PadLookupDefault;
             keypadcols = 4;
@@ -2026,9 +1971,10 @@ void cmd_keypad(void) {
             if (argc % 2 == 0 || argc < 17) error("Invalid syntax");
             if (KeypadInterrupt != NULL) error("Already open");
             KeypadVar = findvar(argv[0], V_FIND);
-            if (g_vartbl[g_VarIndex].type & T_CONST) error("Cannot change a constant");
-            if (!(g_vartbl[g_VarIndex].type & T_NBR)) error("Floating point variable required");
-            InterruptUsed = true;
+            RequireGlobal(KeypadVar); // written on every key
+            if (VREC(g_VarIndex)->type & T_CONST) error("Cannot change a constant");
+            if (!(VREC(g_VarIndex)->type & T_NBR)) error("Floating point variable required");
+            IntPollArm();
             KeypadInterrupt = GetIntAddress(argv[2]); // get the interrupt location
             for (i = 0; i < 8; i++) {
                 if (i == 7 && argc < 19) {
@@ -2269,9 +2215,9 @@ void cmd_DHT22(void) {
 
     // get the two variables
     temp = findvar(argv[2], V_FIND);
-    if (!(g_vartbl[g_VarIndex].type & T_NBR)) error("Invalid variable");
+    if (!(VREC(g_VarIndex)->type & T_NBR)) error("Invalid variable");
     humid = findvar(argv[4], V_FIND);
-    if (!(g_vartbl[g_VarIndex].type & T_NBR)) error("Invalid variable");
+    if (!(VREC(g_VarIndex)->type & T_NBR)) error("Invalid variable");
 
     // get the pin number and set it up
     // get the pin number and set it up
@@ -2669,10 +2615,10 @@ void cmd_device(void) {
         int baudrate = getint(argv[2], 110, 230400);
         unsigned char * string = NULL;
         string = findvar(argv[4], V_FIND);
-        if (!(g_vartbl[g_VarIndex].type & T_STR)) error("Invalid variable");
+        if (!(VREC(g_VarIndex)->type & T_STR)) error("Invalid variable");
         int timeout = getint(argv[6], 1, 100000) * 1000;
         void * status = findvar(argv[8], V_FIND);
-        int type = g_vartbl[g_VarIndex].type;
+        int type = VREC(g_VarIndex)->type;
         if (!(type & (T_NBR | T_INT))) error("Invalid variable");
         if (argc > 9 && *argv[10]) maxchars = getint(argv[10], 1, 255);
         if (argc == 13) termchars = (char *)getstring(argv[12]);
@@ -2765,6 +2711,15 @@ static void PORT_RAM_FUNC(ADCBufferSwapped)(void) {
 }
 /*  @endcond */
 
+/* The pin slot of ADC channel ch (0..3): GP26..29 on RP2040 and RP2350A
+ * (rp2350a is true on both), GP40..43 on RP2350B. */
+static int adc_channel_slot(int ch) {
+    static const uint8_t slots[2][4] = {{31, 32, 34, 44}, {55, 56, 57, 58}};
+    int slot = slots[rp2350a ? 0 : 1][ch];
+    if (slot > NBRPINS) error("Invalid configuration");
+    return slot;
+}
+
 void cmd_adc(void) {
     unsigned char * tp;
     tp = checkstring(cmdline, (unsigned char *)"OPEN");
@@ -2775,52 +2730,15 @@ void cmd_adc(void) {
         int nbr = getint(argv[2], 1, HAL_PORT_ADC_CHANNEL_MAX);
         frequency = (float)getnumber(argv[0]) * nbr;
         if (!hal_adc_clock_valid(frequency)) error("Invalid frequency");
-        /* ADC pin reserve. rp2350a==true on RP2040 / RP2040-WEB /
-         * RP2350A: channels live on pin slots 31/32/34(/44). RP2350B
-         * (rp2350a==false): channels on slots 55/56/57/58. nbr is
-         * already clamped to HAL_PORT_ADC_CHANNEL_MAX above, so WEB
-         * never reaches the 4th channel. */
-        if (rp2350a) {
-            if (!(ExtCurrentConfig[31] == EXT_ANA_IN || ExtCurrentConfig[31] == EXT_NOT_CONFIG)) error("Pin GP26 is not off or an ADC input");
-            if (ExtCurrentConfig[31] == EXT_NOT_CONFIG) ExtCfg(31, EXT_ANA_IN, 0);
-            ExtCfg(31, EXT_COM_RESERVED, 0);
-            if (nbr >= 2) {
-                if (!(ExtCurrentConfig[32] == EXT_ANA_IN || ExtCurrentConfig[32] == EXT_NOT_CONFIG)) error("Pin GP27 is not off or an ADC input");
-                if (ExtCurrentConfig[32] == EXT_NOT_CONFIG) ExtCfg(32, EXT_ANA_IN, 0);
-                ExtCfg(32, EXT_COM_RESERVED, 0);
-            }
-            if (nbr >= 3) {
-                if (!(ExtCurrentConfig[34] == EXT_ANA_IN || ExtCurrentConfig[34] == EXT_NOT_CONFIG)) error("Pin GP28 is not off or an ADC input");
-                if (ExtCurrentConfig[34] == EXT_NOT_CONFIG) ExtCfg(34, EXT_ANA_IN, 0);
-                ExtCfg(34, EXT_COM_RESERVED, 0);
-            }
-            if (nbr >= 4) {
-                if (!(ExtCurrentConfig[44] == EXT_ANA_IN || ExtCurrentConfig[44] == EXT_NOT_CONFIG)) error("Pin GP29 is not off or an ADC input");
-                if (ExtCurrentConfig[44] == EXT_NOT_CONFIG) ExtCfg(44, EXT_ANA_IN, 0);
-                ExtCfg(44, EXT_COM_RESERVED, 0);
-            }
-        } else {
-            if (!(ExtCurrentConfig[55] == EXT_ANA_IN || ExtCurrentConfig[55] == EXT_NOT_CONFIG)) error("Pin GP40 is not off or an ADC input");
-            if (ExtCurrentConfig[55] == EXT_NOT_CONFIG) ExtCfg(55, EXT_ANA_IN, 0);
-            ExtCfg(55, EXT_COM_RESERVED, 0);
-            if (nbr >= 2) {
-                if (!(ExtCurrentConfig[56] == EXT_ANA_IN || ExtCurrentConfig[56] == EXT_NOT_CONFIG)) error("Pin GP41 is not off or an ADC input");
-                if (ExtCurrentConfig[56] == EXT_NOT_CONFIG) ExtCfg(56, EXT_ANA_IN, 0);
-                ExtCfg(56, EXT_COM_RESERVED, 0);
-            }
-            if (nbr >= 3) {
-                if (!(ExtCurrentConfig[57] == EXT_ANA_IN || ExtCurrentConfig[57] == EXT_NOT_CONFIG)) error("Pin GP42 is not off or an ADC input");
-                if (ExtCurrentConfig[57] == EXT_NOT_CONFIG) ExtCfg(57, EXT_ANA_IN, 0);
-                ExtCfg(57, EXT_COM_RESERVED, 0);
-            }
-            if (nbr >= 4) {
-                if (!(ExtCurrentConfig[58] == EXT_ANA_IN || ExtCurrentConfig[58] == EXT_NOT_CONFIG)) error("Pin GP43 is not off or an ADC input");
-                if (ExtCurrentConfig[58] == EXT_NOT_CONFIG) ExtCfg(58, EXT_ANA_IN, 0);
-                ExtCfg(58, EXT_COM_RESERVED, 0);
-            }
+        for (int ch = 0; ch < nbr; ch++) {
+            int slot = adc_channel_slot(ch);
+            if (!(ExtCurrentConfig[slot] == EXT_ANA_IN || ExtCurrentConfig[slot] == EXT_NOT_CONFIG))
+                error("Pin GP% is not off or an ADC input", (rp2350a ? 26 : 40) + ch);
+            if (ExtCurrentConfig[slot] == EXT_NOT_CONFIG) ExtCfg(slot, EXT_ANA_IN, 0);
+            ExtCfg(slot, EXT_COM_RESERVED, 0);
         }
         if (argc == 5) {
-            InterruptUsed = true;
+            IntPollArm();
             ADCInterrupt = (char *)GetIntAddress(argv[4]); // get the interrupt location
         } else
             ADCInterrupt = NULL;
@@ -2843,9 +2761,11 @@ void cmd_adc(void) {
          * is unified. */
         int dims[MAXDIM] = {0};
         int card1 = parseintegerarray(argv[0], &adcval, 1, 1, dims, true);
+        RequireGlobal(adcval); // filled by DMA in the background
         adcint1 = (uint8_t *)adcval;
         adcval = NULL;
         ADCmax = parseintegerarray(argv[2], &adcval, 2, 1, dims, true);
+        RequireGlobal(adcval);
         adcint2 = (uint8_t *)adcval;
         if (card1 != ADCmax) error("Array size mismatch %,%", card1, ADCmax);
         ADCmax *= 8;
@@ -2881,19 +2801,23 @@ void cmd_adc(void) {
             ADCbottom[i] = 0;
         }
         ADCmax = parsefloatrarray(argv[0], (MMFLOAT **)&a1float, 1, 1, NULL, true);
+        if (ADCInterrupt) RequireGlobal((void *)a1float); // filled after the command returns
         if (argc >= 3 && *argv[2]) {
             if (ADCopen < 2) error("Second channel not open");
             card = parsefloatrarray(argv[2], (MMFLOAT **)&a2float, 2, 1, NULL, true);
+            if (ADCInterrupt) RequireGlobal((void *)a2float);
             if (card != ADCmax) error("Array size mismatch");
         }
         if (argc >= 5 && *argv[4]) {
             if (ADCopen < 3) error("Third channel not open");
             card = parsefloatrarray(argv[4], (MMFLOAT **)&a3float, 3, 1, NULL, true);
+            if (ADCInterrupt) RequireGlobal((void *)a3float);
             if (card != ADCmax) error("Array size mismatch");
         }
         if (argc >= 7 && *argv[6]) {
             if (ADCopen < 4) error("Fourth channel not open");
             card = parsefloatrarray(argv[6], (MMFLOAT **)&a4float, 4, 1, NULL, true);
+            if (ADCInterrupt) RequireGlobal((void *)a4float);
             if (card != ADCmax) error("Array size mismatch");
         }
         if (argc >= 11) {
@@ -2946,21 +2870,7 @@ void cmd_adc(void) {
     if (tp) {
         if (!ADCopen) error("Not open");
         hal_adc_capture_end();
-        /* rp2350a==true matches both RP2040 (always true) and RP2350A
-         * (30-pin variant): ADC channels live on GP26..29 == pin slots
-         * 31/32/34/44. RP2350B exposes the same channels via GP40..43
-         * == slots 55/56/57/58. */
-        if (rp2350a) {
-            ExtCfg(31, EXT_NOT_CONFIG, 0);
-            if (ADCopen >= 2) ExtCfg(32, EXT_NOT_CONFIG, 0);
-            if (ADCopen >= 3) ExtCfg(34, EXT_NOT_CONFIG, 0);
-            if (ADCopen >= 4) ExtCfg(44, EXT_NOT_CONFIG, 0);
-        } else {
-            ExtCfg(55, EXT_NOT_CONFIG, 0);
-            if (ADCopen >= 2) ExtCfg(56, EXT_NOT_CONFIG, 0);
-            if (ADCopen >= 3) ExtCfg(57, EXT_NOT_CONFIG, 0);
-            if (ADCopen >= 4) ExtCfg(58, EXT_NOT_CONFIG, 0);
-        }
+        for (int ch = 0; ch < ADCopen; ch++) ExtCfg(adc_channel_slot(ch), EXT_NOT_CONFIG, 0);
         ADCopen = 0;
         ADCDualBuffering = false;
         dmarunning = false;
@@ -2983,7 +2893,7 @@ void MIPS16 ClearExternalIO(void) {
      * BASIC command (VGA variants). Calling unconditionally keeps core
      * port-neutral. */
     cameraclose();
-    InterruptUsed = false;
+    IntReady.any = 0;
     InterruptReturn = NULL;
     hal_adc_capture_end();
     hal_fast_timer_disable();
@@ -3078,6 +2988,7 @@ void MIPS16 ClearExternalIO(void) {
     for (i = 0; i < NBRINTERRUPTS; i++) {
         inttbl[i].pin = 0; // disable all interrupts
     }
+    IntPinsClear();
     hal_heartbeat_init_pins();
     FreeMemorySafe((void **)&ds18b20Timers);
     KeypadInterrupt = NULL;
@@ -3186,6 +3097,9 @@ void MIPS16 ClearExternalIO(void) {
     ADCInterrupt = NULL;
     CSubInterrupt = NULL;
     CSubComplete = 0;
+    /* A CSUB's tick and interrupt vectors point into the program that set
+       them: the next program must not inherit a call into wherever that code was. */
+    CFuncmSec = CFuncInt1 = CFuncInt2 = CFuncInt3 = CFuncInt4 = (unsigned int)NULL;
     keyselect = 0;
     g_myrand = NULL;
     CMM1 = 0;

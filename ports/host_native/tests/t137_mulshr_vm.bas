@@ -1,4 +1,3 @@
-' RUN_ARGS: --vm
 OPTION EXPLICIT
 
 IF MULSHR(3, 5, 0) <> 15 THEN ERROR "mulshr bits0"

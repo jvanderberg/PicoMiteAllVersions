@@ -1,7 +1,13 @@
-# ports/hdmi_rp2350/port_sources.cmake — source-list contributions for
-# COMPILE=HDMI and COMPILE=HDMIUSB (rp2350-only DVI scanout).
+# Single HDMI image with boot-selected USB role and CYW43 support.
+# CYW43 and lwIP are polled on the main thread when the radio is enabled.
 
-target_include_directories(PicoMite PRIVATE ${CMAKE_CURRENT_LIST_DIR})
+set_target_properties(PicoMite PROPERTIES OUTPUT_NAME rp2350HDMI)
+pico_set_program_name(PicoMite "rp2350HDMI")
+
+target_include_directories(PicoMite PRIVATE
+    ${CMAKE_CURRENT_LIST_DIR}
+    ${CMAKE_SOURCE_DIR}/ports/pico_sdk_common
+)
 
 picomite_enable_bytecode_vm(PicoMite)
 picomite_enable_bytecode_vm_pico_hooks(PicoMite)
@@ -10,12 +16,11 @@ target_sources(PicoMite PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}/pin_tables.c
     ${CMAKE_CURRENT_LIST_DIR}/port_defaults.c
     # HDMI provides its own MMBasic port-hook body (prompt-font selection
-    # has extra cases for FullColour / SCREENMODE3). Shared between
-    # hdmi_rp2350 and dvi_wifi_rp2350.
+    # has extra cases for FullColour / SCREENMODE3).
     ${CMAKE_SOURCE_DIR}/drivers/hdmi/hdmi_prompt_font.c
 
-    # VGA-PIO scanout scaffolding (HDMI is a sibling of VGA-PIO inside the
-    # VGA family) + HDMI-specific sink + DVI mode tables.
+    # VGA-PIO scanout scaffolding (HDMI rides on the VGA-PIO family) +
+    # HDMI sink + DVI mode tables.
     ${CMAKE_SOURCE_DIR}/drivers/vga_pio/vga_ops.c
     ${CMAKE_SOURCE_DIR}/drivers/vga_pio/vga_mode_ops.c
     ${CMAKE_SOURCE_DIR}/drivers/vga_pio/vga_blit_ops.c
@@ -25,11 +30,46 @@ target_sources(PicoMite PRIVATE
     ${CMAKE_SOURCE_DIR}/drivers/audio_i2s_pio/audio_i2s_pio_load.c
     ${CMAKE_SOURCE_DIR}/drivers/hdmi/hdmi_scanout.c
 
-    # rp2350 features.
+    # WiFi stack (CYW43 + lwIP + MQTT/UDP/TFTP/Telnet/NTP). NOTE:
+    # drivers/ssd1963/SSD1963.c and drivers/gui_touch/Touch.c are intentionally omitted — they live in
+    # the SPI-LCD path and drivers/gui_touch/Touch.c references PICOMITEVGA-incompatible
+    # Option fields. AllCommands.h only dispatches fun_touch on
+    # non-VGA ports so the linker is happy without drivers/gui_touch/Touch.c here.
+    ${CMAKE_SOURCE_DIR}/third_party/cjson/cJSON.c
+    ${CMAKE_SOURCE_DIR}/shared/net/mqtt.c
+    ${CMAKE_SOURCE_DIR}/shared/net/mm_net_http_file.c
+    ${CMAKE_SOURCE_DIR}/shared/net/mm_net_http_page.c
+    ${CMAKE_SOURCE_DIR}/shared/net/mm_net_mqtt_cmd.c
+    ${CMAKE_SOURCE_DIR}/shared/net/mm_net_mqtt_hal_cmd.c
+    ${CMAKE_SOURCE_DIR}/shared/net/mm_net_ntp_hal.c
+    ${CMAKE_SOURCE_DIR}/shared/net/mm_net_lifecycle.c
+    ${CMAKE_SOURCE_DIR}/shared/net/mm_net_options.c
+    ${CMAKE_SOURCE_DIR}/shared/net/mm_net_service.c
+    ${CMAKE_SOURCE_DIR}/shared/net/mm_net_state.c
+    ${CMAKE_SOURCE_DIR}/shared/net/mm_net_tcp_client_cmd.c
+    ${CMAKE_SOURCE_DIR}/shared/net/mm_net_tcp_server_cmd.c
+    ${CMAKE_SOURCE_DIR}/shared/net/mm_net_tftp.c
+    ${CMAKE_SOURCE_DIR}/shared/net/mm_net_transmit_cmd.c
+    ${CMAKE_SOURCE_DIR}/shared/net/mm_net_udp_cmd.c
+    ${CMAKE_SOURCE_DIR}/shared/net/mm_net_web_cmd.c
+    ${CMAKE_SOURCE_DIR}/shared/net/mm_net_wifi_cmd.c
+    ${CMAKE_SOURCE_DIR}/drivers/net_lwip_raw/hal_net_lwip.c
+    ${CMAKE_SOURCE_DIR}/shared/net/MMMqtt.c
+    ${CMAKE_SOURCE_DIR}/shared/net/MMTCPclient.c
+    ${CMAKE_SOURCE_DIR}/shared/net/MMtelnet.c
+    ${CMAKE_SOURCE_DIR}/shared/net/MMntp.c
+    ${CMAKE_SOURCE_DIR}/shared/net/MMtcpserver.c
+    ${CMAKE_SOURCE_DIR}/shared/net/MMtftp.c
+    ${CMAKE_SOURCE_DIR}/shared/net/MMudp.c
+    ${CMAKE_SOURCE_DIR}/shared/net/MMsetwifi.c
+    ${CMAKE_SOURCE_DIR}/shared/net/mm_net_json_fun.c
+
+    # rp2350 features. The pico_stretch RP2350B board has PSRAM on
+    # board, so link the real psram_heap impl.
     ${CMAKE_SOURCE_DIR}/drivers/psram_heap/psram.c
     ${CMAKE_SOURCE_DIR}/third_party/upng/upng.c
     ${CMAKE_SOURCE_DIR}/drivers/audio_mp3/audio_mp3_real.c
-    ${CMAKE_SOURCE_DIR}/drivers/heartbeat/heartbeat_real.c
+    ${CMAKE_SOURCE_DIR}/drivers/heartbeat/heartbeat_cyw43.c
     ${CMAKE_SOURCE_DIR}/drivers/psram_heap/psram_heap_real.c
     ${CMAKE_SOURCE_DIR}/drivers/upng_sprite/upng_sprite.c
 
@@ -45,16 +85,37 @@ target_sources(PicoMite PRIVATE
     ${CMAKE_SOURCE_DIR}/drivers/gui_touch/gui_touch_stub.c
     ${CMAKE_SOURCE_DIR}/drivers/gui_controls/gui_controls_stub.c
 
-    # Non-WEB feature backends.
+    # PICOMITEVGA needs fun_3D / fun_map / fun_getscanline (gated on
+    # #ifdef PICOMITEVGA in AllCommands.h). shared/net/MMtcpserver.c's closeall3d
+    # stub is gated out on PICOMITEVGA so the real closeall3d from
+    # gfx_3d.c provides it.
     ${CMAKE_SOURCE_DIR}/drivers/gfx_3d/gfx_3d.c
-    ${CMAKE_SOURCE_DIR}/ports/pico_sdk_common/MMweb_stubs.c
+
 )
 
-if (COMPILE STREQUAL "HDMIUSB")
-    usb_role(KEYBOARD)
-else()
-    usb_role(CDC)
-endif()
+# Both TinyUSB stacks share one controller. Only the saved role is
+# initialised. Use the SDK CDC descriptors without its automatic stdio init.
+usb_role(KEYBOARD)
+target_link_libraries(PicoMite tinyusb_device pico_unique_id pico_usb_reset_interface_headers)
+target_compile_definitions(PicoMite PRIVATE HDMI_RUNTIME_OPTIONS=1
+    PICO_STDIO_USB_USE_DEFAULT_DESCRIPTORS=1 PICO_ENABLE_USB_RESET_VIA_VENDOR_INTERFACE=0)
+target_include_directories(PicoMite PRIVATE ${PICO_SDK_PATH}/src/rp2_common/pico_stdio_usb/include ${PICO_SDK_PATH}/src/rp2_common/pico_usb_reset/include)
+target_sources(PicoMite PRIVATE
+    ${PICO_SDK_PATH}/src/rp2_common/pico_stdio_usb/stdio_usb_descriptors.c
+    ${CMAKE_SOURCE_DIR}/drivers/ps2_matrix/Keyboard.c
+    ${CMAKE_SOURCE_DIR}/drivers/ps2_mouse/mouse.c
+    ${CMAKE_SOURCE_DIR}/drivers/usb_host_kbd/hid_pad.c
+    ${CMAKE_CURRENT_LIST_DIR}/hdmi_options.c)
+include(${CMAKE_CURRENT_LIST_DIR}/heap_layout.cmake)
+
+# Keep the flash margin by optimizing setup and HID decoding for size.
+set_source_files_properties(
+    ${CMAKE_SOURCE_DIR}/third_party/cjson/cJSON.c
+    ${CMAKE_CURRENT_LIST_DIR}/hdmi_options.c
+    ${CMAKE_CURRENT_LIST_DIR}/port_defaults.c
+    ${CMAKE_SOURCE_DIR}/drivers/usb_host_kbd/hid_pad.c
+    PROPERTIES COMPILE_FLAGS -Os
+)
 
 # Non-PicoCalc board hooks.
 target_sources(PicoMite PRIVATE
@@ -63,20 +124,33 @@ target_sources(PicoMite PRIVATE
     ${CMAKE_SOURCE_DIR}/ports/pico_sdk_common/port_load_overrides_stub.c
 )
 
-# --- Per-port build config (Stage E2) -------------------------------------
-# HDMI is a sibling of VGA inside the PICOMITEVGA family, with extra heap.
-target_compile_options(PicoMite PRIVATE                                         -DPICO_HEAP_SIZE=0x2000
-                                        -DPICO_CORE0_STACK_SIZE=0x2000
+# --- Per-port build config -------------------------------------------------
+# PICOMITEVGA — VGA-family core branches.
+target_compile_options(PicoMite PRIVATE -DPICO_HEAP_SIZE=0x2000 -DPICO_CORE0_STACK_SIZE=0x4000)
+# WiFi stack settings. Device name is what shows in the boot banner
+# and MM.DEVICE$.
+# CYW43 gSPI tops out around 50 MHz. The pico-sdk default of
+# CYW43_PIO_CLOCK_DIV_INT=2 is calibrated for clk_sys ≈ 150 MHz; it
+# overdrives the gSPI on rp2350 at any clock above that and the WiFi
+# link lands at CYW43_LINK_JOIN (1) instead of CYW43_LINK_UP (3) —
+# packets flow during association, then drop once the link is steady.
+# Use the SDK's runtime-tunable divider mode (CYW43_PIO_CLOCK_DIV_DYNAMIC)
+# and pick the smallest int divider that keeps gSPI ≤ 45 MHz at boot
+# based on the actual clock_get_hz(clk_sys) value (see
+# drivers/net_lwip_raw/hal_net_lwip.c::cyw43_pio_divider_for_clk_sys).
+# This adapts to whatever
+# OPTION CPUSPEED the user has set without leaving headroom on the
+# table at low CPU speeds — at 252 MHz we now run gSPI at 42 MHz
+# instead of the previous fixed 31 MHz.
+target_compile_options(PicoMite PRIVATE -DCYW43_HOST_NAME="rp2350HDMI"
+                                        -DHAL_PORT_DEVICE_NAME="rp2350HDMI"
+                                        -DCYW43_PIO_CLOCK_DIV_DYNAMIC=1
+                                        -DCYW43_SPI_PROGRAM_NAME=spi_gap0_sample1
                                         )
+# rp2350 chip flags.
 target_compile_options(PicoMite PRIVATE -Drp2350
                                         -DPICO_FLASH_SPI_CLKDIV=4
                                         -DPICO_PIO_USE_GPIO_BASE
                                         )
-target_link_libraries(PicoMite pico_multicore)
+target_link_libraries(PicoMite pico_multicore pico_cyw43_arch_lwip_poll)
 pico_set_float_implementation(PicoMite pico_dcp)
-
-if (COMPILE STREQUAL "HDMIUSB")
-    target_compile_definitions(PicoMite PRIVATE HAL_PORT_DEVICE_NAME="PicoMiteHDMIUSB")
-else()
-    target_compile_definitions(PicoMite PRIVATE HAL_PORT_DEVICE_NAME="PicoMiteHDMI")
-endif()

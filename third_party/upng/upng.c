@@ -925,6 +925,13 @@ upng_error upng_header(upng_t* upng)
 	upng->color_depth = upng->source.buffer[24];
 	upng->color_type = (upng_color)upng->source.buffer[25];
 
+	/* the image is decoded whole: refuse sizes whose buffers can't be sized
+	   in 32 bits (and 0, which the spec forbids) */
+	if (upng->width == 0 || upng->height == 0 || upng->width > 16384 || upng->height > 16384) {
+		SET_ERROR(upng, UPNG_EUNSUPPORTED);
+		return upng->error;
+	}
+
 	/* determine our color format */
 	upng->format = determine_format(upng);
 	if (upng->format == UPNG_BADFORMAT) {
@@ -1062,8 +1069,18 @@ upng_error upng_decode(upng_t* upng)
 
 	routinechecks();
 
-	/* allocate space to store inflated (but still filtered) data */
-	inflated_size = ((upng->width * (upng->height * upng_get_bpp(upng) + 7)) / 8) + upng->height;
+	/* allocate space to store inflated (but still filtered) data: each
+	   scanline's bytes and its filter-type byte */
+	{
+		unsigned long long line_bytes = ((unsigned long long)upng->width * upng_get_bpp(upng) + 7) / 8;
+		unsigned long long need = (line_bytes + 1) * upng->height;
+		if (need > 0x7FFFFFFFULL) {
+			FreeMemorySafe((void *)&compressed);
+			SET_ERROR(upng, UPNG_ENOMEM);
+			return upng->error;
+		}
+		inflated_size = (unsigned long)need;
+	}
 	inflated = (unsigned char*)GetMemory(inflated_size);
 	if (inflated == NULL) {
 		FreeMemorySafe((void *)&compressed);
@@ -1083,7 +1100,16 @@ upng_error upng_decode(upng_t* upng)
 	FreeMemorySafe((void *)&compressed);
 
 	/* allocate final image buffer */
-	upng->size = (upng->height * upng->width * upng_get_bpp(upng) + 7) / 8;
+	{
+		unsigned long long need = ((unsigned long long)upng->height * upng->width * upng_get_bpp(upng) + 7) / 8;
+		if (need > 0x7FFFFFFFULL) {
+			FreeMemorySafe((void *)&inflated);
+			upng->size = 0;
+			SET_ERROR(upng, UPNG_ENOMEM);
+			return upng->error;
+		}
+		upng->size = (unsigned long)need;
+	}
 	upng->buffer = (unsigned char*)GetMemory(upng->size);
 	if (upng->buffer == NULL) {
 		FreeMemorySafe((void *)&inflated);

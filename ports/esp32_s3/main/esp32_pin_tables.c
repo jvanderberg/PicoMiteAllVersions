@@ -127,21 +127,3 @@ int IsInvalidPin(int pin) {
     if (PinDef[pin].mode & UNUSED) return true;
     return false;
 }
-
-int codecheck(unsigned char * line) {
-    if ((line[0] == 'G' || line[0] == 'g') && (line[1] == 'P' || line[1] == 'p')) {
-        line += 2;
-        if (isnamestart(*line) || *line == '.') return 1;
-
-        if (isdigit(*line) && !isnamechar(line[1])) {
-            return 0;
-        }
-        line++;
-
-        if (!(isdigit(*line))) return 2;
-        line++;
-        if (isnamechar(*line)) return 3;
-    } else
-        return 4;
-    return 0;
-}

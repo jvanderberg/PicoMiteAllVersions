@@ -88,9 +88,10 @@ try_compile_yes "compile_empty"          ''
 
 # Invalid / non-BASIC input (should fail to compile)
 try_compile_no  "nocompile_for_missing_to_expr" 'FOR i = 1 TO'
-try_compile_no  "nocompile_open_missing_file"   'OPEN FOR OUTPUT'
 try_compile_no  "nocompile_if_missing_condition" 'IF THEN'
-try_compile_no  "nocompile_bad_syntax"   'PRINT +'
+
+# A statement whose error the interpreter finds when it runs is bridged
+try_compile_yes "compile_bad_syntax_bridged" 'PRINT +'
 
 echo ""
 
@@ -180,6 +181,13 @@ immediate_expect "exec_var_str"          'a$ = "hi" : PRINT a$' 'hi'
 immediate_expect "exec_var_float"        'a! = 3.14 : PRINT a!' ' 3.14'
 immediate_expect "exec_multi_var"        'a = 1 : b = 2 : PRINT a + b' ' 3'
 
+# An error in a bridged statement names the command, and only a command
+immediate_expect "exec_bridged_cmd_error" 'Option Base 0 : Option Base 7' \
+    'Error (FRUN line 1 in `Option Base 7`) : 7 is invalid (valid is 0 to 1)'
+immediate_expect "exec_bridged_fun_error" 'Option Angle Radians : Print Bin2Str$(99,1)' \
+    'Error (FRUN line 1) : Syntax'
+immediate_expect "exec_bridged_syntax_error" 'PRINT +' 'Error (FRUN line 1 in `Print +`) : Syntax'
+
 # Control flow (single-line)
 immediate_expect "exec_if_true"          'IF 1 > 0 THEN PRINT "yes"'     'yes'
 immediate_expect "exec_if_false"         'IF 0 > 1 THEN PRINT "yes"'     ''
@@ -209,6 +217,8 @@ immediate_expect_error "exec_div_zero"   'PRINT 1/0'
 # RUN as syscall (create file on virtual FAT, then RUN it)
 try_compile_yes "compile_run"            'RUN "/t.bas"'
 immediate_expect "exec_run_file"         'OPEN "/t.bas" FOR OUTPUT AS #1 : PRINT #1, "PRINT 99" : CLOSE #1 : RUN "/t.bas"' ' 99'
+# OPEN runs in the interpreter, which raises its syntax error at run time
+immediate_expect_error "exec_open_missing_file" 'OPEN FOR OUTPUT'
 
 echo ""
 printf "Results: %d passed, %d failed\n" "$PASS" "$FAIL"

@@ -157,6 +157,28 @@ typedef enum {
 void hal_pin_irq_set_edge(uint32_t gpio, uint32_t edge_mask, bool enabled);
 
 /* -----------------------------------------------------------------------
+ * Edge latches for interrupt pins (SETPIN n, INTH/INTL/INTB).
+ *
+ * The GPIO block latches both edges of a watched pin without taking an
+ * interrupt, so check_interrupt() scans the pins only when one has moved.
+ *   hal_pin_edge_watch(gpio, true)   start latching, forgetting older edges
+ *   hal_pin_edge_watch(gpio, false)  stop
+ *   hal_pin_edge_unwatch_all()       stop for every pin
+ *   hal_pin_edges_watched()          nonzero while any pin is watched
+ *   hal_pin_edges_seen()             a watched pin has latched an edge
+ *                                    (hot: called after every statement)
+ *   hal_pin_edges_take()             clear the watched pins' latched edges
+ * Implemented by the ports that compile the interrupt-pin scan (the Pico
+ * family).
+ * ---------------------------------------------------------------------- */
+
+void hal_pin_edge_watch(uint32_t gpio, bool watch);
+void hal_pin_edge_unwatch_all(void);
+int hal_pin_edges_watched(void);
+bool hal_pin_edges_seen(void);
+void hal_pin_edges_take(void);
+
+/* -----------------------------------------------------------------------
  * Pin init/deinit + function MUX.
  *
  * hal_pin_init_digital defaults the pad to SIO with output disabled; it

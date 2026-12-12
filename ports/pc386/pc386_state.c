@@ -42,7 +42,6 @@ uint8_t I2C0locked = 0;
 uint8_t I2C1locked = 0;
 unsigned char IgnorePIN = 0;
 unsigned char * InterruptReturn = NULL;
-int InterruptUsed = 0;
 int last_adc = 0;
 lfs_t lfs;
 int MMCharPos = 0;
@@ -62,6 +61,10 @@ volatile int PS2code = 0;
 volatile bool PS2int = false;
 volatile bool TCPreceived = false;
 char * TCPreceiveInterrupt = NULL;
+volatile bool UDPreceive = false; /* no networking: never set */
+char * UDPinterrupt = NULL;
+volatile bool MQTTComplete = false;
+char * MQTTInterrupt = NULL;
 /* realflashpointer lives in FileIO.c. */
 
 /* Erased-flash buffers so Memory.c's scan loops terminate immediately. */
@@ -292,9 +295,6 @@ const uint8_t PINMAP[30] = {
     [16] = 16,
     [17] = 17,
 };
-
-/* PinFunction */
-const char * PinFunction[64] = {NULL};
 
 /* Tile color arrays */
 uint8_t map16[16] = {0};

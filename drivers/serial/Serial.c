@@ -279,7 +279,7 @@ void MIPS16 SerialOpen(unsigned char * spec) {
         bufsize = COM_DEFAULT_BUF_SIZE;
 
     if (argc >= 7) {
-        InterruptUsed = true;
+        IntPollArm();
         argv[6] = (unsigned char *)strupr((char *)argv[6]);
         interrupt = (char *)GetIntAddress(argv[6]); // get the interrupt location
     } else
@@ -292,7 +292,7 @@ void MIPS16 SerialOpen(unsigned char * spec) {
         ilevel = 1;
 
     /* if(argc >= 11) {
-        InterruptUsed = true;
+        IntPollArm();
         argv[6]=strupr(argv[10]);
         TXinterrupt = GetIntAddress(argv[10]); // get the interrupt location
     } else

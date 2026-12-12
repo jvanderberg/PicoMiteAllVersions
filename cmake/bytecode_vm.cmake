@@ -15,7 +15,6 @@ endfunction()
 function(picomite_enable_bytecode_vm_pico_hooks target)
     target_sources(${target} PRIVATE
         ${CMAKE_SOURCE_DIR}/ports/pico_sdk_common/bc_crash_pico.c
-        ${CMAKE_SOURCE_DIR}/ports/pico_sdk_common/bc_bridge_pico.c
         ${CMAKE_SOURCE_DIR}/ports/pico_sdk_common/bc_runtime_pico.c
     )
 endfunction()

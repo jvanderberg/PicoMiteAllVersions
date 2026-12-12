@@ -83,9 +83,9 @@ void cmd_ntp(unsigned char * tp) {
     }
 
     if (!optionsuppressstatus) {
-        char buff[STRINGSIZE] = {0};
-        snprintf(buff, sizeof buff, "ntp address %s\r\n", hostbuf);
-        MMPrintString(buff);
+        MMPrintString("ntp address ");
+        MMPrintString(hostbuf);
+        MMPrintString("\r\n");
     }
 
     uint32_t unix_seconds = 0;

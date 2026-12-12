@@ -62,7 +62,8 @@ static const uint8_t telnet_init_options[] =
  * (USB-CDC + UART) console path. Stub returns 1 on non-WiFi ports
  * so stdio always runs there. */
 int wifi_serial_telnet_configured(void) {
-    return Option.Telnet != -1;
+    extern bool port_radio_enabled(void);
+    return !port_radio_enabled() || Option.Telnet != -1;
 }
 
 static void pico_telnet_close_conn(void) {
@@ -166,6 +167,7 @@ void pico_telnet_poll(int mode) {
 }
 
 void __not_in_flash_func(ProcessWeb)(int mode) {
+    if (!startupcomplete) return;
     static const mm_net_lifecycle_poll_hooks_t hooks = {
         .poll_udp = pico_udp_poll,
         .poll_tftp = pico_tftp_poll,

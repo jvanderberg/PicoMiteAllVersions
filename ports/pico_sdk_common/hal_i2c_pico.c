@@ -23,6 +23,7 @@
 #include "hardware/gpio.h"
 #include "hardware/i2c.h"
 #include "hardware/irq.h"
+#include "hardware/sync.h"
 
 #include "hal/hal_i2c.h"
 #include "I2C.h"
@@ -87,6 +88,14 @@ int hal_i2c_master_read(int bus, uint8_t addr, uint8_t * buf, size_t len,
 /* ---------------------------------------------------------------------- */
 /* Slave role                                                             */
 /* ---------------------------------------------------------------------- */
+
+void hal_i2c_slave_status_clear(volatile unsigned int * status, unsigned int bit) {
+    /* The I2C interrupt sets bits in the same word: a plain &= could
+     * overwrite one it sets between the read and the write. */
+    uint32_t save = save_and_disable_interrupts();
+    *status &= ~bit;
+    restore_interrupts(save);
+}
 
 void __not_in_flash_func(i2c0_irq_handler)(void) {
     // Get interrupt status

@@ -40,30 +40,6 @@ void SoftReset(void) {
     esp_restart();
 }
 
-/* Interrupt-source address resolver. This is used by WEB TCP INTERRUPT
- * and the generic MMBasic interrupt machinery to resolve a line number,
- * label, or SUB name into tokenized program memory. */
-unsigned char * GetIntAddress(unsigned char * p) {
-    if (isnamestart((uint8_t)*p)) {
-        int i = FindSubFun(p, 0);
-        if (i == -1) return findlabel(p);
-        return subfun[i];
-    }
-    return findline(getinteger(p), true);
-}
-
-/* Stdio scope doesn't expose hardware register peek/poke. Return zero
- * so BASIC PEEK("...") / POKE paths error out cleanly via their
- * address-zero checks. */
-unsigned int GetPeekAddr(unsigned char * p) {
-    (void)p;
-    return 0;
-}
-unsigned int GetPokeAddr(unsigned char * p) {
-    (void)p;
-    return 0;
-}
-
 /* xchg_byte — SPI bit-bang exchange function pointer used by SPI
  * comms over GP pins. Stdio scope has no software SPI exposed; the
  * no-op accepts but discards data, returning 0. */
@@ -73,27 +49,6 @@ static BYTE esp32_xchg_byte_noop(BYTE data_out) {
     return 0;
 }
 BYTE (*xchg_byte)(BYTE data_out) = esp32_xchg_byte_noop;
-
-/* Regex stubs — MMBasic's REGEX function. Real impl lives in
- * drivers/regex on Pico, not yet wired on ESP32. Return -1 (failure)
- * so REGEX("...") returns the convention "no match" without crashing. */
-int xregcomp(void * preg, const char * pattern, int cflags) {
-    (void)preg;
-    (void)pattern;
-    (void)cflags;
-    return -1;
-}
-int xregexec(void * preg, const char * string, int nmatch, void * pmatch, int eflags) {
-    (void)preg;
-    (void)string;
-    (void)nmatch;
-    (void)pmatch;
-    (void)eflags;
-    return -1;
-}
-void xregfree(void * preg) {
-    (void)preg;
-}
 
 /* rp2350a chip-detect bool. True only on rp2350a hardware (a Pico-SDK
  * runtime detect); false everywhere else, including ESP32. */

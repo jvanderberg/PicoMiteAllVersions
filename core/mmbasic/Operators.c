@@ -63,7 +63,6 @@ void MMB_HOT_FUNC(op_invalid)(void) {
 /*  @endcond */
 
 void MMB_HOT_FUNC(op_exp)(void) {
-    int64_t i;
     if (targ & T_NBR) {
         fret = (MMFLOAT)pow(farg1, farg2);
         if (fret == INFINITY) error("Overflow");
@@ -71,8 +70,16 @@ void MMB_HOT_FUNC(op_exp)(void) {
         if (iarg2 < 0) {
             targ = T_NBR;
             fret = (MMFLOAT)pow((MMFLOAT)iarg1, (MMFLOAT)iarg2);
-        } else
-            for (iret = i = 1; i <= iarg2; i++) iret *= iarg1;
+        } else { // by squaring: at most 64 steps (one per unit ran for minutes on a big exponent,
+                 // with no CTRL-C), and unsigned so the wrap-around is the same, but defined
+            uint64_t r = 1, b = (uint64_t)iarg1, e = (uint64_t)iarg2;
+            while (e) {
+                if (e & 1) r *= b;
+                b *= b;
+                e >>= 1;
+            }
+            iret = (int64_t)r;
+        }
     }
 }
 
@@ -140,7 +147,7 @@ static inline int64_t(compare)(void) {
         else
             r = 0;
     } else if (targ & T_INT)
-        r = iarg1 - iarg2;
+        r = (iarg1 > iarg2) - (iarg1 < iarg2); // (a difference overflows when they are far apart)
     else
         r = Mstrcmp(sarg1, sarg2);
     targ = T_INT; // always return an float, even if the args are string

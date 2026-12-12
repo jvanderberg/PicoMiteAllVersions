@@ -44,6 +44,7 @@ extern "C" {
 #include "hardware/structs/sio.h"
 #include "hardware/structs/timer.h"
 #include "hardware/dma.h"
+#include "hardware/resets.h"
 #include "hardware/irq.h"
 #include "hardware/regs/addressmap.h"
 #include "hardware/regs/sysinfo.h"
@@ -1349,6 +1350,10 @@ void HDMICore(void) {
     vactive_line[6] = HSTX_CMD_RAW_REPEAT | MODE_H_BACK_PORCH;
     vactive_line[7] = SYNC_V1_H1;
     vactive_line[8] = HSTX_CMD_TMDS | MODE_H_ACTIVE_PIXELS;
+    // The HSTX from reset, stopped while its lanes and encoder are set up;
+    // it is enabled once they are, and the pins handed over after that.
+    reset_unreset_block_num_wait_blocking(RESET_HSTX);
+    hstx_ctrl_hw->csr = 0;
     // Configure HSTX's TMDS encoder for RGB332
     hstx_ctrl_hw->expand_tmds =
         ((FullColour) ? (29 << HSTX_CTRL_EXPAND_TMDS_L0_ROT_LSB |
@@ -1375,16 +1380,6 @@ void HDMICore(void) {
                          8 << HSTX_CTRL_EXPAND_SHIFT_ENC_SHIFT_LSB |
                          1 << HSTX_CTRL_EXPAND_SHIFT_RAW_N_SHIFTS_LSB |
                          0 << HSTX_CTRL_EXPAND_SHIFT_RAW_SHIFT_LSB));
-
-    // Serial output config: clock period of 5 cycles, pop from command
-    // expander every 5 cycles, shift the output shiftreg by 2 every cycle.
-    hstx_ctrl_hw->csr = 0;
-    hstx_ctrl_hw->csr =
-        HSTX_CTRL_CSR_EXPAND_EN_BITS |
-        5u << HSTX_CTRL_CSR_CLKDIV_LSB |
-        5u << HSTX_CTRL_CSR_N_SHIFTS_LSB |
-        2u << HSTX_CTRL_CSR_SHIFT_LSB |
-        HSTX_CTRL_CSR_EN_BITS;
 
     // Note we are leaving the HSTX clock at the SDK default of 125 MHz; since
     // we shift out two bits per HSTX clock cycle, this gives us an output of
@@ -1432,10 +1427,21 @@ void HDMICore(void) {
         }
     }
 
+    // Serial output config: clock period of 5 cycles, pop from command
+    // expander every 5 cycles, shift the output shiftreg by 2 every cycle.
+    hstx_ctrl_hw->csr =
+        HSTX_CTRL_CSR_EXPAND_EN_BITS |
+        5u << HSTX_CTRL_CSR_CLKDIV_LSB |
+        5u << HSTX_CTRL_CSR_N_SHIFTS_LSB |
+        2u << HSTX_CTRL_CSR_SHIFT_LSB |
+        HSTX_CTRL_CSR_EN_BITS;
+
+    // 4 mA with slow slew, the pads' reset state: 8 mA with fast slew
+    // radiates enough to keep an on-board radio off its network.
     for (int i = 12; i <= 19; ++i) {
         gpio_set_function(i, 0); // HSTX
-        gpio_set_drive_strength(i, GPIO_DRIVE_STRENGTH_8MA);
-        gpio_set_slew_rate(i, GPIO_SLEW_RATE_FAST);
+        gpio_set_drive_strength(i, GPIO_DRIVE_STRENGTH_4MA);
+        gpio_set_slew_rate(i, GPIO_SLEW_RATE_SLOW);
         gpio_set_input_enabled(i, false);
         gpio_set_pulls(i, false, false);
         gpio_set_input_hysteresis_enabled(i, false);
@@ -1472,7 +1478,8 @@ void HDMICore(void) {
     irq_set_exclusive_handler(DMA_IRQ_0, dma_irq_handler0);
     irq_set_enabled(DMA_IRQ_0, true);
 
-    //    bus_ctrl_hw->priority = 1;
+    // The DMA first on the bus: a late word is a broken line.
+    bus_ctrl_hw->priority = BUSCTRL_BUS_PRIORITY_DMA_R_BITS | BUSCTRL_BUS_PRIORITY_DMA_W_BITS;
     dma_channel_start(DMACH_PING);
     if (Option.CPU_Speed == Freq480P || Option.CPU_Speed == Freq378P || Option.CPU_Speed == Freq252P || Option.CPU_Speed == Freq400)
         HDMIloop0();
@@ -1617,6 +1624,36 @@ extern void HDMICore(void);
 extern void ResetDisplay(void);
 extern void ClearScreen(int colour);
 
+/* The 16 VGA text colours. */
+static const uint32_t hdmi_vga16[16] = {
+    0x000000, 0x0000AA, 0x00AA00, 0x00AAAA, 0xAA0000, 0xAA00AA, 0xAA5500, 0xAAAAAA,
+    0x555555, 0x5555FF, 0x55FF55, 0x55FFFF, 0xFF5555, 0xFF55FF, 0xFFFF55, 0xFFFFFF};
+
+/* A test pattern while the sink locks on: the 16 VGA colours as bars in a
+ * one-pixel white frame. Some sinks (USB capture cards) are slow to lock,
+ * or never do, to a picture that starts out black. */
+static void hdmi_lock_pattern(void) {
+    if (DISPLAY_TYPE == SCREENMODE1) {
+        DrawRectangle(0, 0, HRes - 1, VRes - 1, 0);
+        for (int x = 0; x < X_TILE; x++) {
+            uint32_t bar = hdmi_vga16[x * 8 * 16 / HRes];
+            for (int y = 0; y < Y_TILE; y++) {
+                if (FullColour) {
+                    tilefcols[y * X_TILE + x] = RGB555(WHITE);
+                    tilebcols[y * X_TILE + x] = RGB555(bar);
+                } else {
+                    tilefcols_w[y * X_TILE + x] = RGB332(WHITE);
+                    tilebcols_w[y * X_TILE + x] = RGB332(bar);
+                }
+            }
+        }
+    } else {
+        for (int i = 0; i < 16; i++)
+            DrawRectangle(i * HRes / 16, 0, (i + 1) * HRes / 16 - 1, VRes - 1, hdmi_vga16[i]);
+    }
+    DrawBox(0, 0, HRes - 1, VRes - 1, 1, WHITE, -1);
+}
+
 void port_main_launch_core1(void) {
     /* HDMI scanout drives the HSTX FIFO from a chained ping-pong DMA
      * on channels DMACH_PING / DMACH_PONG (0 / 1). Claim them in the
@@ -1633,6 +1670,9 @@ void port_main_launch_core1(void) {
     core1stack[0] = 0x12345678;
     uSec(1000);
     ResetDisplay();
+    hdmi_lock_pattern();
+    sleep_ms(3000);
+    settiles();
     ClearScreen(Option.DefaultBC);
 }
 
@@ -1653,12 +1693,13 @@ unsigned port_video_sys_clock_khz(unsigned cpu_khz) {
 
 void port_video_post_clock_init(void) {
     if ((FullColour || MediumRes) && !(Option.CPU_Speed == FreqX)) {
+        uint32_t sys_hz = clock_get_hz(clk_sys);
         clock_configure(
             clk_hstx,
             0,
             CLOCKS_CLK_PERI_CTRL_AUXSRC_VALUE_CLKSRC_PLL_SYS,
-            Option.CPU_Speed * 1000,
-            Option.CPU_Speed * (Option.CPU_Speed == Freq378P ? 332 : 500));
+            sys_hz,
+            Option.CPU_Speed == Freq378P ? Option.CPU_Speed * 332 : sys_hz / 2);
     }
     if (Option.CPU_Speed == FreqSVGA) {
         framebuffersize = 400 * 300 * 2;

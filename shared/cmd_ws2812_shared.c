@@ -83,7 +83,8 @@ void cmd_WS2812(void) {
 
     nbr = getint(argv[4], 1, 256);
     if (nbr > 1) {
-        parseintegerarray(argv[6], &src, 4, 1, NULL, false);
+        if (parseintegerarray(argv[6], &src, 4, 1, NULL, false) < nbr)
+            error("Array too small"); // the loop below reads nbr colours from it
     } else {
         single_colour = getinteger(argv[6]);
         src = &single_colour;

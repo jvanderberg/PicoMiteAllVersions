@@ -28,12 +28,10 @@ if(NOT DEFINED PORT)
             set(PORT vga_rp2350)
         elseif (COMPILE STREQUAL "WEBRP2350")
             set(PORT web_rp2350)
-        elseif (COMPILE STREQUAL "HDMI" OR COMPILE STREQUAL "HDMIUSB")
+        elseif (COMPILE STREQUAL "rp2350HDMI")
             set(PORT hdmi_rp2350)
         elseif (COMPILE STREQUAL "VGAWIFIRP2350")
             set(PORT vga_wifi_rp2350)
-        elseif (COMPILE STREQUAL "DVIWIFIRP2350")
-            set(PORT dvi_wifi_rp2350)
         else()
             message(FATAL_ERROR
                 "Unknown legacy COMPILE=${COMPILE}; pass -DPORT=<dir> instead.")
@@ -50,12 +48,12 @@ endif()
 # per-port port_sources.cmake (which runs after sdk init).
 set(_RP2350_PORTS pico_rp2350 picocalc_rp2350 vga_rp2350
                   web_rp2350 picocalc_wifi_rp2350 hdmi_rp2350
-                  vga_wifi_rp2350 dvi_wifi_rp2350)
+                  vga_wifi_rp2350)
 if (PORT IN_LIST _RP2350_PORTS)
     set(PICO_PLATFORM rp2350)
     if (PORT STREQUAL "web_rp2350" OR PORT STREQUAL "picocalc_wifi_rp2350" OR PORT STREQUAL "vga_wifi_rp2350")
         set(PICO_BOARD pico2_w)
-    elseif (PORT STREQUAL "dvi_wifi_rp2350")
+    elseif (PORT STREQUAL "hdmi_rp2350")
         # Custom board file lives in the repo at boards/include/boards/.
         # pico-sdk picks it up via PICO_BOARD_HEADER_DIRS (set below).
         list(APPEND PICO_BOARD_HEADER_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/boards/include/boards)
@@ -71,6 +69,7 @@ else()
         set(PICO_BOARD pico)
     endif()
 endif()
+include(cmake/pico_sdk_pin.cmake)
 include(cmake/pico_sdk_import.cmake)
 project(PicoMite C CXX ASM)
 set(CMAKE_C_STANDARD 11)
@@ -90,6 +89,7 @@ add_compile_definitions(MMBA_RELEASE_VERSION="${MMBA_RELEASE_VERSION}")
 message(STATUS "MMBasic Anywhere release version: ${MMBA_RELEASE_VERSION}")
 #set(PICO_NO_COPRO_DIS 1)
 pico_sdk_init()
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/pico_linker_layout.cmake)
 set(PICOMITE_BASE_COMMON_SOURCES
 	third_party/regex/regex.c
 	third_party/regex/re.c
@@ -135,6 +135,8 @@ set(PICOMITE_LEGACY_CORE_SOURCES
 	core/mmbasic/XModem.c
 	core/mmbasic/MM_Misc.c
 	shared/mmbasic/mm_misc_shared.c
+	shared/mmbasic/mm_info_shared.c
+	shared/mmbasic/mm_peek_shared.c
 	drivers/fs_lfs_fatfs/fs_lfs_fatfs_helpers.c
 	core/mmbasic/OptionCommands.c
 	shared/cmd_ws2812_shared.c
@@ -260,7 +262,6 @@ set(PICOMITE_PICO_SDK_HAL_SOURCES
 	ports/pico_sdk_common/clear_runtime_port.c
 	# port_terminal_handle_cls / port_terminal_emit_colour live in
 	# runtime/runtime_terminal_hooks_noop.c — added via target_sources below.
-	ports/pico_sdk_common/funtbl_port.c
 	ports/pico_sdk_common/core1_runtime.c
 	drivers/pico_flash/pico_flash_lfs.c
 )
@@ -340,6 +341,7 @@ target_include_directories(PicoMite PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/drivers/
 # real-feature backends). PORT names the directory directly.
 include(${CMAKE_SOURCE_DIR}/ports/${PORT}/port_sources.cmake)
 picomite_finalize_bytecode_vm(PicoMite)
+picomite_linker_layout(PicoMite)
 
 set_source_files_properties(drivers/sd_spi/mmc_stm32.c PROPERTIES COMPILE_FLAGS -O2)
 set_source_files_properties(third_party/fatfs/ff.c PROPERTIES COMPILE_FLAGS -Os)
@@ -354,6 +356,9 @@ set_source_files_properties(third_party/hxcmod/hxcmod.c PROPERTIES COMPILE_FLAGS
 set_source_files_properties(core/mmbasic/MATHS.c PROPERTIES COMPILE_FLAGS -Os)
 set_source_files_properties(core/mmbasic/Editor.c PROPERTIES COMPILE_FLAGS -Os)
 set_source_files_properties(third_party/aes/aes.c PROPERTIES COMPILE_FLAGS -Os)
+# The VM's compiler runs once per program, so it is built for size.
+set_source_files_properties(runtime/vm/bc_source.c PROPERTIES COMPILE_FLAGS -Os)
+set_source_files_properties(runtime/vm/bc_compiler_core.c PROPERTIES COMPILE_FLAGS -Os)
 pico_generate_pio_header(PicoMite ${CMAKE_CURRENT_LIST_DIR}/drivers/pio/PicoMiteI2S.pio)
 
 pico_enable_stdio_uart(PicoMite 0)

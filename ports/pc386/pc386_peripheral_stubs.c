@@ -19,6 +19,7 @@
 
 #include "MMBasic_Includes.h"
 #include "Hardware_Includes.h"
+#include "shared/mmbasic/mm_info.h"
 #include "hal/hal_pin.h"
 #include "hal/hal_filesystem.h"
 #include "OptionCommands.h"
@@ -258,7 +259,9 @@ void fun_classic(void) {
     targ = T_INT;
 }
 void fun_device(void) {
-    sret[0] = 0;
+    sret = GetTempMemory(STRINGSIZE);
+    strcpy((char *)sret, HAL_PORT_DEVICE_NAME);
+    CtoM(sret);
     targ = T_STR;
 }
 void fun_DHT22(void) {
@@ -535,18 +538,6 @@ lfs_ssize_t lfs_fs_size(lfs_t * l) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Memory pokes — PC has no useful peek/poke target until LPT1.       */
-/* ------------------------------------------------------------------ */
-unsigned int GetPeekAddr(unsigned char * p) {
-    (void)p;
-    pc386_panic("GetPeekAddr not supported");
-}
-unsigned int GetPokeAddr(unsigned char * p) {
-    (void)p;
-    pc386_panic("GetPokeAddr not supported");
-}
-
-/* ------------------------------------------------------------------ */
 /* Web / TCP / MQTT — pc386 has no networking yet (Stage 9+).         */
 /* ------------------------------------------------------------------ */
 void ProcessWeb(int mode) {
@@ -565,14 +556,6 @@ uint32_t PSRAMsize = 0;
 uintptr_t PSRAMbase = 0;
 bool rp2350a = false; /* board flag — we are not RP2350 */
 
-void copyframetoscreen(uint8_t * s, int xstart, int xend, int ystart, int yend, int odd) {
-    (void)s;
-    (void)xstart;
-    (void)xend;
-    (void)ystart;
-    (void)yend;
-    (void)odd;
-}
 void disable_audio(void) {}
 void disable_sd(void) {}
 void disable_systemspi(void) {}
@@ -591,51 +574,33 @@ void port_set_default_options(void) {
     Option.pc386_sb_dma16 = 5;
 }
 
-extern int FatFSFileSystem;
-extern int drivecheck(char * p, int * waste);
-extern void getfullfilename(char * fname, char * q);
-extern int InitSDCard(void);
-extern const char * port_filesystem_prefix(int filesystem);
-
-static int pc386_stat_path(char * path, struct hal_stat * st, char * stripped, int * filesystem) {
-    if (!path || !*path) return -1;
-    int save_fs = FatFSFileSystem;
-    int waste = 0;
-    int t = drivecheck(path, &waste);
-    FatFSFileSystem = t - 1;
-    if (filesystem) *filesystem = FatFSFileSystem;
-
-    char q[FF_MAX_LFN] = {0};
-    getfullfilename(path + waste, q);
-    if (stripped) strcpy(stripped, q);
-
-    char prefixed[FF_MAX_LFN + 4];
-    snprintf(prefixed, sizeof(prefixed), "%s%s",
-             port_filesystem_prefix(FatFSFileSystem), q);
-
-    int rc = -1;
-    if (InitSDCard()) rc = hal_fs_stat(prefixed, st);
-    FatFSFileSystem = save_fs;
-    return rc;
-}
-
-int ExistsFile(char * path) {
-    struct hal_stat st;
-    if (pc386_stat_path(path, &st, NULL, NULL) < 0) return 0;
-    return (st.mode & HAL_FS_S_IFREG) ? 1 : 0;
-}
-
-int ExistsDir(char * path, char * q, int * fs) {
-    struct hal_stat st;
-    char stripped[FF_MAX_LFN] = {0};
-    if (pc386_stat_path(path, &st, stripped, fs) < 0) return 0;
-    if (q) strcpy(q, stripped);
-    return (st.mode & HAL_FS_S_IFDIR) ? 1 : 0;
-}
 int FileLoadCMM2Program(char * fname, bool message) {
     (void)fname;
     (void)message;
     return 0;
+}
+
+/* MM.INFO(): every key is answered by the shared fun_info. */
+int mminfo_board_key(unsigned char * ep) {
+    (void)ep;
+    return 0;
+}
+uintptr_t mminfo_stack_pointer(void) {
+    return (uintptr_t)__builtin_frame_address(0);
+}
+
+/* LIST PINS lists RP2350A GP pins; cmd_list refuses it on this board first. */
+void ListPins(void) {
+    error("Incompatible board, RP2350A only");
+}
+/* No I2C bus, so no I2C slave interrupt is ever pending. */
+int i2c_slave_interrupt_pending(unsigned char ** intaddr) {
+    (void)intaddr;
+    return 0;
+}
+/* LIST SYSTEM I2C: this board has no I2C bus, so there is never a system one. */
+void ListSystemI2C(void) {
+    error("System I2c not defined");
 }
 void SaveProgramToFlash(unsigned char * pm, int msg) {
     (void)msg;
@@ -656,27 +621,6 @@ static unsigned char pc386_xchg_byte_noop(unsigned char d) {
     return d;
 }
 unsigned char (*xchg_byte)(unsigned char) = pc386_xchg_byte_noop;
-
-/* xregex — vendored regex engine. MMBasic uses it for OPTION REGEX
- * but BASIC programs rarely touch it. Stubbed; vendor xregex sources
- * in a future stage if needed. */
-int xregcomp(void * p, const char * re, int opts) {
-    (void)p;
-    (void)re;
-    (void)opts;
-    return -1;
-}
-int xregexec(const void * p, const char * s, size_t n, void * m, int flags) {
-    (void)p;
-    (void)s;
-    (void)n;
-    (void)m;
-    (void)flags;
-    return -1;
-}
-void xregfree(void * p) {
-    (void)p;
-}
 
 /* bc_fastgfx — bytecode VM hooks for FASTGFX. */
 void bc_fastgfx_create(void) {

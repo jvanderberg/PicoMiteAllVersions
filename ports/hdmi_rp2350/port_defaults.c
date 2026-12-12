@@ -1,58 +1,49 @@
-/*
- * ports/hdmi_rp2350/port_defaults.c — COMPILE=HDMI / HDMIUSB defaults.
- * PICOMITEVGA + HDMI. Both variants set HDMI output pins regardless
- * of keyboard; HDMIUSB additionally routes USB-keyboard serial config.
- */
-
+/* Runtime options and board profiles for the RP2350 HDMI image. */
 #include "MMBasic_Includes.h"
 #include "Hardware_Includes.h"
+#include "MMBasic.h"
+#include "hdmi_options.h"
 
 extern int checkslice(int pin1, int pin2, int ignore);
-extern void port_picocalc_factory_reset_options(void);
+
 void port_set_default_options(void) {
     Option.DISPLAY_CONSOLE = 1;
     Option.DISPLAY_TYPE = SCREENMODE1;
     Option.X_TILE = 80;
     Option.Y_TILE = 40;
-    Option.CPU_Speed = Freq252P;
+    Option.CPU_Speed = Freq252P; /* 252 MHz — HDMI 640x480 default */
+    /* HSTX lane → physical-pin mapping. Without these the HSTX peripheral
+     * sends every lane to bit 0, producing no valid DVI signal. Same
+     * defaults as hdmi_rp2350 / pimoroni_pga2350 boards. */
     Option.HDMIclock = 2;
     Option.HDMId0 = 0;
     Option.HDMId1 = 6;
     Option.HDMId2 = 4;
-#if HAL_PORT_KEYBOARD_USB_HOST
+    /* A fresh board is reachable from a computer without a keyboard,
+     * radio or PSRAM. */
     Option.USBKeyboard = CONFIG_US;
-    Option.SerialConsole = 2;
-    Option.SerialTX = 11;
-    Option.SerialRX = 12;
-    Option.capslock = 0;
+    HDMI_USB_HOST = 0;     /* CDC */
+    HDMI_WIFI_ENABLED = 0; /* radio disabled */
     Option.numlock = 1;
     Option.ColourCode = 1;
-#else
-    Option.KEYBOARD_CLOCK = KEYBOARDCLOCK;
-    Option.KEYBOARD_DATA = KEYBOARDDATA;
-    Option.KeyboardConfig = CONFIG_US;
-#endif
+    Option.SSD_RESET = -1;
+    Option.ServerResponceTime = 5000;
 }
 
-/* Boards advertised by `CONFIGURE LIST`. */
-#include "MMBasic.h"
 void port_print_supported_boards(void) {
-#if HAL_PORT_KEYBOARD_USB_HOST
     MMPrintString("HDMIUSB\r\n");
     MMPrintString("OLIMEX USB\r\n");
     MMPrintString("PICO COMPUTER\r\n");
     MMPrintString("HDMIUSBI2S\r\n");
-#else
     MMPrintString("OLIMEX\r\n");
     MMPrintString("HDMIBasic\r\n");
-#endif
 }
 
 /* OPTION RESET <BOARD> factory profiles for HDMI / HDMIUSB. */
 int port_factory_reset_board(unsigned char * p) {
-#if HAL_PORT_KEYBOARD_USB_HOST
     if (checkstring(p, (unsigned char *)"HDMIUSB") || checkstring(p, (unsigned char *)"PICO COMPUTER")) {
         ResetOptions(false);
+        HDMI_USB_HOST = 1;
         if (checkstring(p, (unsigned char *)"HDMIUSB"))
             strcpy((char *)Option.platform, "HDMIUSB");
         else
@@ -84,6 +75,7 @@ int port_factory_reset_board(unsigned char * p) {
     if (checkstring(p, (unsigned char *)"HDMIUSBI2S")) {
         if (rp2350a) error("RP350B chips only");
         ResetOptions(false);
+        HDMI_USB_HOST = 1;
         strcpy((char *)Option.platform, "HDMIUSBI2S");
         Option.heartbeatpin = PINMAP[25];
         Option.NoHeartbeat = false;
@@ -118,8 +110,9 @@ int port_factory_reset_board(unsigned char * p) {
         SoftReset();
         return 1;
     }
-    if (checkstring(p, (unsigned char *)"OLIMEXUSB")) {
+    if (checkstring(p, (unsigned char *)"OLIMEXUSB") || checkstring(p, (unsigned char *)"OLIMEX USB")) {
         ResetOptions(false);
+        HDMI_USB_HOST = 1;
         strcpy((char *)Option.platform, "OLIMEX USB");
         Option.ColourCode = 1;
         Option.AUDIO_L = PINMAP[26];
@@ -145,9 +138,11 @@ int port_factory_reset_board(unsigned char * p) {
         SoftReset();
         return 1;
     }
-#else
     if (checkstring(p, (unsigned char *)"HDMIBASIC")) {
         ResetOptions(false);
+        Option.KeyboardConfig = CONFIG_US;
+        Option.KEYBOARD_CLOCK = KEYBOARDCLOCK;
+        Option.KEYBOARD_DATA = KEYBOARDDATA;
         strcpy((char *)Option.platform, "HDMIbasic");
         Option.ColourCode = 1;
         Option.SD_CS = 7;
@@ -163,6 +158,9 @@ int port_factory_reset_board(unsigned char * p) {
     }
     if (checkstring(p, (unsigned char *)"OLIMEX")) {
         ResetOptions(false);
+        Option.KeyboardConfig = CONFIG_US;
+        Option.KEYBOARD_CLOCK = KEYBOARDCLOCK;
+        Option.KEYBOARD_DATA = KEYBOARDDATA;
         strcpy((char *)Option.platform, "OLIMEX");
         Option.ColourCode = 1;
         Option.AUDIO_L = PINMAP[26];
@@ -185,7 +183,6 @@ int port_factory_reset_board(unsigned char * p) {
         SoftReset();
         return 1;
     }
-#endif
     return 0;
 }
 
@@ -303,6 +300,10 @@ static int starts_with_gp(const char * s, char d1, char d2) {
     return (s[0] == 'G' || s[0] == 'g') && (s[1] == 'P' || s[1] == 'p') && s[2] == d1 && s[3] == d2;
 }
 int port_pinno_alias_for_name(const char * name) {
+    if (starts_with_gp(name, '2', '3')) return 41;
+    if (starts_with_gp(name, '2', '4')) return 42;
+    if (starts_with_gp(name, '2', '5')) return 43;
+    if (starts_with_gp(name, '2', '9')) return 44;
     if (starts_with_gp(name, '1', '2')) return 16;
     if (starts_with_gp(name, '1', '3')) return 17;
     if (starts_with_gp(name, '1', '4')) return 19;
@@ -314,10 +315,10 @@ int port_pinno_alias_for_name(const char * name) {
     return 0;
 }
 int port_pin_is_reserved_alias(int pin) {
-    (void)pin;
-    return 0;
+    return port_radio_enabled() && pin >= 41 && pin <= 44;
 }
 const char * port_pin_reserved_label(int pin) {
+    if (port_pin_is_reserved_alias(pin)) return "Boot Reserved : CYW43";
     if (pin >= 16 && pin <= 25) return "Boot Reserved : HDMI";
     return NULL;
 }

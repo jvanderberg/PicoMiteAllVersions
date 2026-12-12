@@ -1,17 +1,14 @@
 # Local build notes
 
-## Firmware gate — `./build_firmware.sh`
+## Firmware gate — `./buildall.sh`
 
-Canonical device build for local validation. Mirrors `.github/workflows/firmware.yml`: same Pico SDK 2.1.1, same `CMakeLists.txt` COMPILE switching, same artifacts. **Never mutates the SDK tree** — the historical `gpio.c`/`gpio.h` patches were eliminated on the `sdk-patch-removal` branch (the RAM-resident GPIO IRQ dispatcher now lives in `picomite_gpio_irq.c`).
+Builds every device variant from clean directories, then runs the flash-layout and RAM gates. CI (`.github/workflows/firmware.yml`) runs the same script.
 
-- `./build_firmware.sh`              — build both (rp2040 + rp2350)
-- `./build_firmware.sh rp2040`       — rp2040 only → `build/PicoMite.uf2`
-- `./build_firmware.sh rp2350`       — rp2350 only → `build2350/PicoMite.uf2`
-- `PICO_SDK_PATH=... ./build_firmware.sh` to override the SDK location (default `$HOME/pico/pico-sdk`)
+- **One Pico SDK.** The version is pinned in `tools/pico_sdk_version.txt`. `cmake/pico_sdk_pin.cmake` selects it for every configure (buildall, `build_picocalc_firmware.sh`, `tools/flash.sh`, a bare `cmake -DPORT=…`). It uses `~/.cache/picomite/pico-sdk-<version>`, fetched with `tools/setup_pico_sdk.sh` on first use, and ignores a `PICO_SDK_PATH` environment variable. `-DPICO_SDK_PATH=` or `$PICOMITE_PICO_SDK_DIR` overrides the location, and `tools/setup_pico_sdk.sh --check` rejects other versions, modified files and moved submodules (`-DPICOMITE_ALLOW_OTHER_PICO_SDK=ON` to experiment). picotool is pinned the same way: the matching release is built once into `~/.cache/picomite/picotool-<version>`. CI calls the same script.
+- **The SDK is never modified.** `cmake/pico_linker_layout.cmake` adjusts the memory layout by generating replacements for the SDK's own linker-script fragments: complex maths links from flash, and `SDBOOT=true` moves the image 256 KB in for the SD-card bootloader.
+- `./build_picocalc_firmware.sh [rp2040|rp2040-wifi|rp2350|rp2350-wifi]` builds just the PicoCalc variants into `build_picocalc_<port>/PicoMite.uf2`.
 
-The script rewrites `CMakeLists.txt`'s active `set(COMPILE …)` line in-place per target and restores the git-tracked version on any exit path (including Ctrl-C). Requires `arm-none-eabi-gcc`, `cmake`, and a stock Pico SDK 2.1.1.
-
-Flashing: with the device in BOOTSEL mode, `cp build/PicoMite.uf2 /Volumes/RPI-RP2/` (macOS). The board auto-reboots once the copy completes.
+Flashing: with the device in BOOTSEL mode, copy the `.uf2` to `/Volumes/RPI-RP2/` (macOS). The board auto-reboots once the copy completes.
 
 ## Local helper scripts
 - `./tools/validate_all.sh` — full local pre-commit gate.
@@ -34,7 +31,6 @@ Host binary: `ports/host_native/build/mmbasic_test`. If the host build links aga
 - `./ports/host_wasm/build.sh` → `ports/host_wasm/web/picomite.{mjs,wasm}`.
 - `./ports/host_wasm/web/serve.sh` and open `http://localhost:8000/` to smoke test.
 
-## rp2040 RAM overflow fix (historical note)
-- Symptom: linking failed with `.heap` not fitting in `RAM` (`region 'RAM' overflowed by 20 bytes`) on rp2040 variants.
-- Cause: rp2040 builds used `-DPICO_HEAP_SIZE=0x1000`, and the final layout exceeded the 256 KB RAM window by 20 bytes.
-- Fix: `CMakeLists.txt` sets `PICOMITE_HEAP_SIZE` to `0x0fe0` for rp2040 (keeps `0x1000` elsewhere) and passes it via `-DPICO_HEAP_SIZE=${PICOMITE_HEAP_SIZE}`.
+## RAM budget
+- Each port's `port_sources.cmake` sets `PICO_HEAP_SIZE`, the C heap that newlib `malloc` serves (`DIR$`, regex `INSTR`, printf). The SDK places it after `.bss`, and it must fit below the end of main RAM.
+- `tools/check_ram_baseline.sh` (run by `buildall.sh`) fails when it doesn't, and when `.bss` grows more than 64 bytes past `tools/ram_baseline_<target>.txt`. Refresh those baselines with `--capture` only for deliberate changes.

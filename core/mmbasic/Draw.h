@@ -133,6 +133,21 @@ extern void DrawLine(int x1, int y1, int x2, int y2, int w, int c);
 extern void DrawBox(int x1, int y1, int x2, int y2, int w, int c, int fill);
 extern void DrawRBox(int x1, int y1, int x2, int y2, int radius, int c, int fill);
 extern void DrawCircle(int x, int y, int radius, int w, int c, int fill, MMFLOAT aspect);
+/* The clipping every display's DrawRectangle does, in one place: the corners
+ * put in order, nothing drawn for a rectangle wholly off the screen, the rest
+ * clamped to the screen. 0: nothing to draw. */
+static inline int ClipRectangle(int * x1, int * y1, int * x2, int * y2) {
+    int t;
+    if (*x2 < *x1) t = *x1, *x1 = *x2, *x2 = t;
+    if (*y2 < *y1) t = *y1, *y1 = *y2, *y2 = t;
+    if (*x2 < 0 || *x1 >= HRes || *y2 < 0 || *y1 >= VRes) return 0;
+    if (*x1 < 0) *x1 = 0;
+    if (*x2 >= HRes) *x2 = HRes - 1;
+    if (*y1 < 0) *y1 = 0;
+    if (*y2 >= VRes) *y2 = VRes - 1;
+    return 1;
+}
+extern void DrawCircleOutline(int x, int y, int radius, int w, int c, int fill, MMFLOAT aspect);
 extern void ClearScreen(int c);
 extern void setframebuffer(void);
 extern void SetFont(int fnt);

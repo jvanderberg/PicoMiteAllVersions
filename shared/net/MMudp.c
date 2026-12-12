@@ -41,7 +41,7 @@ void cmd_udp(unsigned char * p) {
     tp = checkstring(p, (unsigned char *)"INTERRUPT");
     if (tp) {
         UDPinterrupt = mm_net_udp_parse_interrupt(tp);
-        InterruptUsed = true;
+        IntPollArm();
         UDPreceive = 0;
         return;
     }

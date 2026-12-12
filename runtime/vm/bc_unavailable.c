@@ -6,14 +6,74 @@
  * clear runtime error.
  */
 #include <stddef.h>
+#include <stdio.h>
+#include <string.h>
 #include "MMBasic.h"
+#include "FileIO.h"
+#include "Memory.h"
 #include "bc_run_diag.h"
+#include "bc_compile_option.h"
 
 int bc_bridge_last_vm_line = 0;
-char bc_bridge_last_stmt[80] = {0};
+const char * bc_bridge_last_stmt(void) {
+    return "";
+}
 
 void cmd_frun(void) {
     error("FRUN not available in this build");
+}
+
+int bc_run_compiled_program(void) {
+    return 0;
+}
+
+int bc_variable_in_use(const void * data, size_t bytes) {
+    (void)data;
+    (void)bytes;
+    return 0;
+}
+
+int bc_vm_running(void) {
+    return 0;
+}
+
+void bc_run_request(int kind, const char * file, const char * args) {
+    (void)kind;
+    (void)file;
+    (void)args;
+}
+
+int bc_run_take_request(char * buf, int * args_at) {
+    (void)buf;
+    (void)args_at;
+    return 0;
+}
+
+void bc_frun_file(const char * file) {
+    (void)file;
+}
+
+int bc_run_continue(void) {
+    return 0;
+}
+
+void bc_run_forget_stopped(void) {}
+
+void bc_compile_status(char * out, size_t len) {
+    snprintf(out, len, "%s", Option.Compile != OPTION_COMPILE_OFF ? "TEXT: no compiler in this build" : "OFF");
+}
+
+int bc_compile_mminfo(unsigned char * ep) {
+    if (!checkstring(ep, (unsigned char *)"COMPILE")) return 0;
+    sret = GetTempMemory(STRINGSIZE);
+    bc_compile_status((char *)sret, MAXSTRLEN);
+    CtoM(sret);
+    targ = T_STR;
+    return 1;
+}
+
+unsigned char * bc_vm_error_line_ptr(void) {
+    return NULL;
 }
 
 int bc_run_source_string(const char * source, const char * source_name) {

@@ -6,15 +6,16 @@
 #   ./tools/flash.sh --build-only Just build, don't flash
 #   ./tools/flash.sh --flash-only Flash existing build, don't rebuild
 #
-# Requires: picotool (brew install picotool), arm-none-eabi-gcc
+# Requires: arm-none-eabi-gcc. The build uses the pinned Pico SDK and builds
+# the matching picotool (cmake/pico_sdk_pin.cmake); flashing uses that picotool.
 
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-# Always use the correct SDK — ignore any stale PICO_SDK_PATH in the environment
-PICO_SDK_PATH="$HOME/pico/pico-sdk"
 BUILD_DIR="build2350"
+SDK_DIR="$(tools/setup_pico_sdk.sh --default-path)"
+PICOTOOL="$(dirname "$SDK_DIR")/picotool-$(tr -d '[:space:]' < tools/pico_sdk_version.txt)/picotool/picotool"
 
 BUILD=1
 FLASH=1
@@ -32,7 +33,7 @@ if [ "$BUILD" -eq 1 ]; then
     rm -rf "$BUILD_DIR"
     mkdir "$BUILD_DIR"
     cd "$BUILD_DIR"
-    cmake -DPICO_SDK_PATH="$PICO_SDK_PATH" -DCOMPILE=PICORP2350 ..
+    cmake -DCOMPILE=PICORP2350 ..
     make -j$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)
     cd ..
     echo ""
@@ -47,9 +48,13 @@ if [ "$FLASH" -eq 1 ]; then
         exit 1
     fi
 
+    if [ ! -x "$PICOTOOL" ]; then
+        echo "Error: $PICOTOOL not found. Build once without --flash-only to fetch it."
+        exit 1
+    fi
     echo "=== Flashing ==="
-    picotool load "$UF2" -f
-    picotool reboot
+    "$PICOTOOL" load "$UF2" -f
+    "$PICOTOOL" reboot
     echo ""
     echo "Done. Device rebooted into new firmware."
 fi

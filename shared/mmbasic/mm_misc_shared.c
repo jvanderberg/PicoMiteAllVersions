@@ -36,6 +36,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
 #include "hal/hal_calendar.h"
 #include <time.h>
 #include <string.h>
+#include <limits.h>
 #include "xregex.h"
 #include "aes.h"
 
@@ -289,9 +290,13 @@ void cmd_timer(void) {
     if (!*cmdline) error("Syntax");
     timeroffset = mytime - (uint64_t)getint(++cmdline, 0, mytime / 1000) * 1000;
 }
+// TIMER's value in milliseconds, for the interpreter and the VM
+MMFLOAT MMB_HOT_FUNC(TimerVal)(void) {
+    return (MMFLOAT)(hal_time_us_64() - timeroffset) / 1000.0;
+}
 // this is invoked as a function
 void MMB_HOT_FUNC(fun_timer)(void) {
-    fret = (MMFLOAT)(hal_time_us_64() - timeroffset) / 1000.0;
+    fret = TimerVal();
     targ = T_NBR;
 }
 uint64_t gettimefromepoch(int * year, int * month, int * day, int * hour, int * minute, int * second) {
@@ -425,6 +430,53 @@ static unsigned char * mm_misc_current_command_start(void) {
     return cmdline - sizeof(CommandToken);
 }
 
+// get the address for a MMBasic interrupt
+// this will handle a line number, a label or a subroutine
+// all areas of MMBasic that can generate an interrupt use this function
+unsigned char * GetIntAddress(unsigned char * p) {
+    int i;
+    if (isnamestart((uint8_t)*p)) { // if it starts with a valid name char
+        i = FindSubFun(p, 0);       // try to find a matching subroutine
+        if (i == -1)
+            return findlabel(p); // if a subroutine was NOT found it must be a label
+        else
+            return subfun[i]; // if a subroutine was found, return the address of the sub
+    }
+
+    return findline(getinteger(p), true); // otherwise try for a line number
+}
+
+// set up the tick interrupt
+void cmd_settick(void) {
+    int period;
+    int irq = 0;
+    ;
+    //    int pause=0;
+    char * s = GetTempMemory(STRINGSIZE);
+    getargs(&cmdline, 5, (unsigned char *)",");
+    strcpy(s, (char *)argv[0]);
+    if (!(argc == 3 || argc == 5)) error("Argument count");
+    if (argc == 5) irq = getint(argv[4], 1, NBRSETTICKS) - 1;
+    if (strcasecmp((char *)argv[0], "PAUSE") == 0) {
+        TickActive[irq] = 0;
+        return;
+    } else if (strcasecmp((char *)argv[0], "RESUME") == 0) {
+        TickActive[irq] = 1;
+        return;
+    } else
+        period = getint(argv[0], 0, INT_MAX);
+    if (period == 0) {
+        TickInt[irq] = NULL; // turn off the interrupt
+        TickPeriod[irq] = 0;
+        TickTimer[irq] = 0; // set the timer running
+        TickActive[irq] = 0;
+    } else {
+        TickPeriod[irq] = period;
+        TickInt[irq] = GetIntAddress(argv[2]); // get a pointer to the interrupt routine
+        TickTimer[irq] = 0;                    // set the timer running (its clock signals when it is due)
+        TickActive[irq] = 1;
+    }
+}
 void cmd_pause(void) {
     static int interrupted = false;
     MMFLOAT f;
@@ -547,13 +599,13 @@ void cmd_longString(void) {
         int i, j;
         getargs(&tp, 5, (unsigned char *)",");
         if (argc != 5) error("Argument count");
-        int64_t nbr = getinteger(argv[2]);
-        i = nbr;
+        int64_t nbr = getint(argv[2], 0, 0x7FFFFFFF);
         j = parseintegerarray(argv[0], &dest, 1, 1, NULL, true) - 1;
         q = (char *)&dest[1];
         dest[0] = 0;
         p = (char *)getstring(argv[4]);
         if (nbr > *p) nbr = *p;
+        i = nbr; // the count cut to the string's length
         p++;
         if (j * 8 < dest[0] + nbr) error("Integer array too small");
         while (i--) *q++ = *p++;
@@ -572,7 +624,7 @@ void cmd_longString(void) {
         q = (char *)&dest[1];
         parseintegerarray(argv[2], &src, 2, 1, NULL, false);
         p = (char *)&src[1];
-        nbr = i = getinteger(argv[4]);
+        nbr = i = getint(argv[4], 0, 0x7FFFFFFF);
         if (nbr > src[0]) nbr = i = src[0];
         if (j * 8 < i) error("Destination array too small");
         while (i--) *q++ = *p++;
@@ -591,7 +643,7 @@ void cmd_longString(void) {
         q = (char *)&dest[1];
         parseintegerarray(argv[2], &src, 2, 1, NULL, false);
         p = (char *)&src[1];
-        nbr = i = getinteger(argv[4]);
+        nbr = i = getint(argv[4], 0, 0x7FFFFFFF);
         if (nbr > src[0]) {
             nbr = i = src[0];
         } else
@@ -615,11 +667,11 @@ void cmd_longString(void) {
         p = (char *)&src[1];
         start = getint(argv[4], 1, src[0]);
         if (argc == 7)
-            nbr = getinteger(argv[6]);
+            nbr = getint(argv[6], 0, 0x7FFFFFFF);
         else
             nbr = src[0];
         p += start - 1;
-        if (nbr + start > src[0]) {
+        if (nbr > src[0] - start + 1) { // (nbr + start could overflow)
             nbr = src[0] - start + 1;
         }
         i = nbr;
@@ -944,8 +996,8 @@ void fun_LGetStr(void) {
     s += (start - 1);
     p = (char *)sret + 1;
     *sret = nbr;
-    while (nbr--) *p++ = *s++;
-    *p = 0;
+    while (nbr--) *p++ = *s++; // (no terminating zero: the string is length-prefixed, and at 255 characters it
+                               // would land one byte past the 256-byte temporary string)
     targ = T_STR;
 }
 
@@ -1003,13 +1055,25 @@ void fun_LInstr(void) {
         MMFLOAT * temp = NULL;
         MtoC((unsigned char *)srch);
         temp = findvar(argv[6], V_FIND);
-        if (!(g_vartbl[g_VarIndex].type & T_NBR)) error("Invalid variable");
+        if (!(VREC(g_VarIndex)->type & T_NBR)) error("Invalid variable");
+        if (start < 0 || start > src[0]) { // a start outside the string finds nothing, as in the plain form
+            iret = 0;
+            if (temp) *temp = 0.0;
+            targ = T_INT;
+            return;
+        }
+        // &str[start + 8] is src[0] - start bytes with no terminator: search a
+        // terminated copy so the matcher can't run off the end of the array.
+        int hay_len = (int)(src[0] - start);
+        char * hay = (char *)GetTempMemory(hay_len + 1);
+        memcpy(hay, &str[start + 8], hay_len);
+        hay[hay_len] = 0;
         reti = regcomp(&regex, srch, 0);
         if (reti) {
             regfree(&regex);
             error("Could not compile regex");
         }
-        reti = regexec(&regex, &str[start + 8], 1, &pmatch, 0);
+        reti = regexec(&regex, hay, 1, &pmatch, 0);
         if (!reti) {
             iret = pmatch.rm_so + 1 + start;
             if (temp) *temp = (MMFLOAT)(pmatch.rm_eo - pmatch.rm_so);
@@ -1316,7 +1380,8 @@ void fun_format(void) {
             error("Illegal character in format specification");
     }
     if (inspec != 2) error("Format specification not found");
-    sret = GetTempMemory(STRINGSIZE); // this will last for the life of the command
+    // literal text (up to 253) + the field (up to 250): CtoM then refuses over 255
+    sret = GetTempMemory(2 * STRINGSIZE);
     sprintf((char *)sret, (char *)fmt, getnumber(argv[0]));
     CtoM(sret);
     targ = T_STR;

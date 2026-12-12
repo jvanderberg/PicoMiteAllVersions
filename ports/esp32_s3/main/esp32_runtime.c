@@ -52,7 +52,7 @@ extern volatile int esp32_console_display_rendering;
 static int s_save_option_error_skip;
 static char s_save_error_message[MAXERRMSG];
 static int s_save_errno;
-static char s_interrupt_return_token[3];
+static char s_interrupt_return_token[4]; /* the IRETURN token, then zeros: the statement ends in this array */
 static int s_network_service_active;
 static int64_t s_next_gui_tick_us;
 static int s_gui_service_active;
@@ -132,6 +132,9 @@ static void esp32_runtime_service(void) {
     static int64_t next_console_us;
     static int64_t next_net_us;
     int64_t now = esp_timer_get_time();
+    /* No 1 kHz timer IRQ on this port: advance the SETTICK counters from
+     * the monotonic clock on every call. */
+    mmbasic_runtime_advance_tick_timers((uint64_t)now / 1000ULL);
     if (now >= next_console_us) {
         next_console_us = now + 1000;
         esp32_runtime_pump_input();
@@ -195,6 +198,10 @@ int check_interrupt(void) {
     return mmbasic_runtime_check_interrupt(&esp32_interrupt_dispatch);
 }
 
+unsigned char * IntDue(void) {
+    return mmbasic_runtime_interrupt_due(&esp32_interrupt_dispatch);
+}
+
 /* Long-running-routine yield. Called from PAUSE, FOR-loop iterations,
  * etc. */
 void routinechecks(void) {
@@ -241,7 +248,6 @@ uint32_t core1stack[256] = {[0] = 0x12345678};
  * handler is mid-flight. Initialized to NULL/0 — no interrupts
  * currently registered on this port. */
 unsigned char * InterruptReturn = NULL;
-int InterruptUsed = 0;
 
 /* Diagnostic timer — bumped from a 1 ms tick on Pico, observed by
  * various long-running-loop watchdog paths. ESP32 doesn't drive a

@@ -183,7 +183,7 @@ void fun_bound(void) {
     if (which == 0)
         iret = g_OptionBase;
     else
-        iret = g_vartbl[g_VarIndex].dims[which - 1];
+        iret = VREC(g_VarIndex)->dims[which - 1];
     if (iret == -1) iret = 0;
     targ = T_INT;
 }
@@ -284,6 +284,7 @@ void fun_str2bin(void) {
     char * p;
     p = (char *)getstring(argv[2]);
     int len = p[0];
+    if (len > 8) error("String length"); // map holds 8 bytes: no type takes more, so check before copying
     map.l = 0;
     for (j = 0; j < len; j++) map.c[j] = p[j + 1];
     if (argc == 5) { // big endian so swap byte order
@@ -430,8 +431,9 @@ void fun_abs(void) {
     MMFLOAT f;
     int64_t i64;
 
-    targ = T_INT;
+    targ = T_NOTYPE;                          // not T_INT: that converts a float to an integer, "Number too large" from 2^63
     evaluate(ep, &f, &i64, &s, &targ, false); // get the value and type of the argument
+    if (targ & T_STR) error("Expected a number");
     if (targ & T_NBR)
         fret = fabs(f);
     else {
@@ -457,7 +459,7 @@ void fun_bit(void) {
     uint64_t spos;
     getargs(&ep, 3, (unsigned char *)",");
     s = (uint64_t *)findvar(argv[0], V_NOFIND_ERR);
-    if (!(g_vartbl[g_VarIndex].type & T_INT)) error("Not an integer");
+    if (!(VREC(g_VarIndex)->type & T_INT)) error("Not an integer");
     spos = getint(argv[2], 0, 63); // the mid position
     iret = ((int64_t)(*s & (1ll << spos)) >> spos) & 1ll;
     targ = T_INT;
@@ -476,9 +478,9 @@ void fun_byte(void) {
     int spos;
     getargs(&ep, 3, (unsigned char *)",");
     s = (unsigned char *)findvar(argv[0], V_NOFIND_ERR);
-    if (!(g_vartbl[g_VarIndex].type & T_STR)) error("Not a string");
-    spos = getint(argv[2], 1, g_vartbl[g_VarIndex].size); // the mid position
-    iret = s[spos];                                       // this will last for the life of the command
+    if (!(VREC(g_VarIndex)->type & T_STR)) error("Not a string");
+    spos = getint(argv[2], 1, VREC(g_VarIndex)->size); // the mid position
+    iret = s[spos];                                    // this will last for the life of the command
     targ = T_INT;
 }
 void fun_tilde(void) {
@@ -600,20 +602,99 @@ void fun_tilde(void) {
     }
 }
 
+MMFLOAT arcsinus(MMFLOAT x);
+
+/* Trig cores shared by the interpreter's functions and the VM's opcodes.
+ * Angles are in radians, or degrees under OPTION ANGLE DEGREES, where a
+ * whole number of degrees reads the exact sine table. */
+MMFLOAT mm_atn(MMFLOAT x) {
+    return useoptionangle ? atan(x) * optionangle : atan(x);
+}
+
+MMFLOAT mm_atan2(MMFLOAT y, MMFLOAT x) {
+    MMFLOAT z = atan2((float)y, (float)x);
+    return useoptionangle ? z * optionangle : z;
+}
+
+MMFLOAT mm_sin(MMFLOAT t) {
+    if (useoptionangle) {
+        if (t == (int)t) {
+            int integerPart = (int)t;
+            // Modulus 360 and ensure it's in the range [0, 359]
+            return sinetab[(integerPart % 360 + 360) % 360];
+        }
+        return sin(t / optionangle);
+    }
+    return sin(t);
+}
+
+MMFLOAT mm_cos(MMFLOAT t) {
+    if (useoptionangle) {
+        if (t == (int)t) {
+            int integerPart = (int)t;
+            // Modulus 360 and ensure it's in the range [0, 359]
+            return sinetab[(integerPart % 360 + 450) % 360];
+        }
+        return cos(t / optionangle);
+    }
+    return cos(t);
+}
+
+MMFLOAT mm_tan(MMFLOAT t) {
+    if (useoptionangle) {
+        if (t == (int)t) {
+            int integerPart = (int)t;
+            // Modulus 360 and ensure it's in the range [0, 359]
+            MMFLOAT cosval = sinetab[(integerPart % 360 + 450) % 360];
+            if (cosval == 0.0) error("Overflow");
+            return sinetab[(integerPart % 360 + 360) % 360] / cosval;
+        }
+        return tan(t / optionangle);
+    }
+    return tan(t);
+}
+
+MMFLOAT mm_asin(MMFLOAT f) {
+    MMFLOAT r;
+    if (f < -1.0 || f > 1.0) error("Number out of bounds");
+    if (f == 1.0) {
+        r = M_PI_2;
+    } else if (f == -1.0) {
+        r = -M_PI_2;
+    } else {
+        r = arcsinus(f);
+    }
+    if (useoptionangle) r *= optionangle;
+    return r;
+}
+
+MMFLOAT mm_acos(MMFLOAT f) {
+    MMFLOAT r;
+    if (f < -1.0L || f > 1.0L) error("Number out of bounds");
+    if (f == 1.0L) {
+        r = 0.0L;
+    } else if (f == -1.0L) {
+        r = M_PI;
+    } else {
+        r = M_PI_2 - arcsinus(f);
+    }
+    if (useoptionangle) r *= optionangle;
+    return r;
+}
+
 // return the arctangent of a number in radians
 void fun_atn(void) {
-    fret = useoptionangle ? atan(getnumber(ep)) * optionangle : atan(getnumber(ep));
+    fret = mm_atn(getnumber(ep));
     targ = T_NBR;
 }
 
 void fun_atan2(void) {
-    MMFLOAT y, x, z;
+    MMFLOAT y, x;
     getargs(&ep, 3, (unsigned char *)",");
     if (argc != 3) error("Syntax");
     y = getnumber(argv[0]);
     x = getnumber(argv[2]);
-    z = atan2((float)y, (float)x);
-    fret = useoptionangle ? z * optionangle : z;
+    fret = mm_atan2(y, x);
     targ = T_NBR;
 }
 
@@ -679,15 +760,173 @@ void fun_trim(void) {
     sret = CtoM((unsigned char *)trim_string(instring, mask, where));
 }
 
+/* ====================================================================
+ *  String cores
+ *
+ *  The operation, with the parsing left in the fun_ wrapper that calls
+ *  it. A core takes plain C arguments, writes into a buffer the caller
+ *  owns (at least STRINGSIZE bytes), returns it, and touches none of
+ *  sret/targ/iret. It never calls error(): a core clamps, and the caller
+ *  validates. The interpreter's fun_ wrappers and the VM's string
+ *  opcodes both call these, so the two engines give the same answers.
+ * ==================================================================== */
+
+unsigned char * StrLeft(unsigned char * dst, const unsigned char * s, int n) {
+    if (n < 0) n = 0;
+    if (n > *s) n = *s; // no more than the string holds
+    memmove(dst + 1, s + 1, n);
+    *dst = n;
+    return dst;
+}
+
+unsigned char * StrRight(unsigned char * dst, const unsigned char * s, int n) {
+    unsigned char * p1 = dst;
+    const unsigned char * p2;
+    if (n < 0) n = 0;
+    if (n > *s) n = *s; // get the number of chars to copy
+    p2 = s + (*s - n) + 1;
+    memmove(p1 + 1, p2, n); // copy the characters
+    *p1 = n;                // and set the length of the returned string
+    return dst;
+}
+
+unsigned char * StrCase(unsigned char * dst, const unsigned char * s, int upper) {
+    unsigned char * p = dst;
+    int i = *p++ = *s++; // the length, copied across first
+    if (upper)
+        while (i--) *p++ = toupper(*s++);
+    else
+        while (i--) *p++ = tolower(*s++);
+    return dst;
+}
+
+unsigned char * StrMid(unsigned char * dst, const unsigned char * s, int spos, int nbr) {
+    int i;
+    if (spos < 1) spos = 1;
+    if (spos > *s || nbr <= 0) { // the numeric args are not in the string
+        *dst = 0;                // so the answer is a null string
+        return dst;
+    }
+    i = *s - spos + 1;             // find how many chars remaining in the string
+    if (i > nbr) i = nbr;          // reduce it if we don't need that many
+    memmove(dst + 1, s + spos, i); // copy the nbr chars required
+    *dst = i;                      // and set the length of the MMBasic string
+    return dst;
+}
+
+unsigned char * StrChar(unsigned char * dst, int c) {
+    dst[0] = 1;
+    dst[1] = (unsigned char)c;
+    return dst;
+}
+
+unsigned char * StrFill(unsigned char * dst, int ch, int n) {
+    if (n < 0) n = 0;
+    if (n > MAXSTRLEN) n = MAXSTRLEN;
+    memset(dst + 1, ch, n);
+    *dst = n;
+    return dst;
+}
+
+// the 1-based position of s2 in s1, searching from the 0-based start; 0 if absent
+int StrInstr(const unsigned char * s1, const unsigned char * s2, int start) {
+    const unsigned char *p, *last;
+    if (start < 0) start = 0;
+    if (start > *s1 - *s2 + 1 || *s2 == 0) return 0;
+    // find s2 in s1 using MMBasic strings: each place its first character matches
+    last = s1 + 1 + *s1 - *s2; // the last place s2 can start
+    for (p = s1 + 1 + start; p <= last; p++) {
+        p = memchr(p, s2[1], last - p + 1);
+        if (p == NULL) return 0;
+        if (memcmp(p + 1, s2 + 2, *s2 - 1) == 0) return (int)(p - s1);
+    }
+    return 0;
+}
+
+// STR$ once the argument has been evaluated: isint selects the integer path,
+// m is the digits before the point, n after it (STR_AUTO_PRECISION for the
+// default) and ch is the padding character. The text is formatted in place
+// after the length byte; STR$'s widest answer is well inside STRINGSIZE.
+unsigned char * StrFormat(unsigned char * dst, MMFLOAT f, long long int i64, int isint, int m, int n, int ch) {
+    char * p = (char *)dst + 1;
+    size_t len;
+    if (!isint)
+        FloatToStr(p, f, m, n, ch); // convert the float
+    else if (n < 0)
+        FloatToStr(p, i64, m, n, ch); // convert as a float
+    else if (m == 0)
+        IntToStr(p, i64, 10); // no padding: what IntToStrPad would give
+    else
+        IntToStrPad(p, i64, ch, m, 10); // convert the integer
+    len = strlen(p);
+    if (isint && n > 0 && n != STR_AUTO_PRECISION) {
+        p[len++] = '.';
+        while (n--) p[len++] = '0'; // and add on any zeros after the point
+    }
+    if (len > MAXSTRLEN) len = MAXSTRLEN;
+    *dst = (unsigned char)len;
+    return dst;
+}
+
+// HEX$, OCT$ and BIN$: at least width digits (1 when width is 0), padded with zeros
+unsigned char * StrHexOctBin(unsigned char * dst, unsigned long long int i, int width, int base) {
+    if (width <= 1) { // no padding: what IntToStrPad would give, formatted after the length byte
+        IntToStr((char *)dst + 1, (int64_t)i, base);
+        *dst = (unsigned char)strlen((char *)dst + 1);
+        return dst;
+    }
+    if (width > MAXSTRLEN) width = MAXSTRLEN;
+    IntToStrPad((char *)dst, (int64_t)i, '0', width, base);
+    return CtoM(dst);
+}
+
+// VAL() on a C string. Returns non-zero when the answer is a float (left in
+// *f) and zero when it is an integer (in *i).
+int StrVal(const unsigned char * p, MMFLOAT * f, int64_t * i) {
+    unsigned char *t1, *t2;
+    *f = 0;
+    *i = 0;
+    if (*p == '&') {
+        p++;
+        switch (toupper(*p++)) {
+        case 'H':
+            while (isxdigit(*p)) {
+                *i = (*i << 4) | ((toupper(*p) >= 'A') ? toupper(*p) - 'A' + 10 : *p - '0');
+                p++;
+            }
+            break;
+        case 'O':
+            while (*p >= '0' && *p <= '7') {
+                *i = (*i << 3) | (*p++ - '0');
+            }
+            break;
+        case 'B':
+            while (*p == '0' || *p == '1') {
+                *i = (*i << 1) | (*p++ - '0');
+            }
+            break;
+        default:
+            *i = 0;
+        }
+        return 0;
+    }
+    *f = (MMFLOAT)strtod((char *)p, (char **)&t1);
+    *i = strtoll((char *)p, (char **)&t2, 10);
+    return t1 > t2;
+}
+
+// a random number that is greater than or equal to 0 but less than 1
+MMFLOAT RndVal(void) {
+    return (MMFLOAT)hal_random_u32() / (MMFLOAT)0x100000000;
+}
+
 // convert a number into a one character string
 // s$ = CHR$(nbr)
 void fun_chr(void) {
     int i;
 
     i = getint(ep, 0, 0xff);
-    sret = GetTempMemory(STRINGSIZE); // this will last for the life of the command
-    sret[0] = 1;
-    sret[1] = i;
+    sret = StrChar(GetTempMemory(STRINGSIZE), i); // this will last for the life of the command
     targ = T_STR;
 }
 
@@ -698,17 +937,7 @@ void fun_cint(void) {
 }
 
 void fun_cos(void) {
-    if (useoptionangle) {
-        MMFLOAT t = getnumber(ep);
-        if (t == (int)t) {
-            int integerPart = (int)t;
-            // Modulus 360 and ensure it's in the range [0, 359]
-            fret = sinetab[(integerPart % 360 + 450) % 360];
-        } else
-            fret = cos(getnumber(ep) / optionangle);
-    } else {
-        fret = cos(getnumber(ep));
-    }
+    fret = mm_cos(getnumber(ep));
     targ = T_NBR;
 }
 
@@ -733,12 +962,9 @@ void DoHexOctBin(int base) {
     unsigned long long int i;
     int j = 1;
     getargs(&ep, 3, (unsigned char *)",");
-    i = (unsigned long long int)getinteger(argv[0]);  // get the number
-    if (argc == 3) j = getint(argv[2], 0, MAXSTRLEN); // get the optional number of chars to return
-    if (j == 0) j = 1;
-    sret = GetTempMemory(STRINGSIZE); // this will last for the life of the command
-    IntToStrPad((char *)sret, (int64_t)i, '0', j, base);
-    CtoM(sret);
+    i = (unsigned long long int)getinteger(argv[0]);            // get the number
+    if (argc == 3) j = getint(argv[2], 0, MAXSTRLEN);           // get the optional number of chars to return
+    sret = StrHexOctBin(GetTempMemory(STRINGSIZE), i, j, base); // this will last for the life of the command
     targ = T_STR;
 }
 
@@ -788,20 +1014,7 @@ void fun_instr(void) {
     if (argc < (n == 2 ? 7 : 5)) {
         s1 = getstring(argv[0 + n]);
         s2 = getstring(argv[2 + n]);
-        targ = T_INT;
-        if (start > *s1 - *s2 + 1 || *s2 == 0)
-            iret = 0;
-        else {
-            // find s2 in s1 using MMBasic strings
-            int i;
-            for (i = start; i < *s1 - *s2 + 1; i++) {
-                if (memcmp(s1 + i + 1, s2 + 1, *s2) == 0) {
-                    iret = i + 1;
-                    return;
-                }
-            }
-        }
-        iret = 0;
+        iret = StrInstr(s1, s2, start);
     } else {
         regex_t regex;
         int reti;
@@ -812,7 +1025,7 @@ void fun_instr(void) {
         strcpy(p, (char *)getCstring(argv[2 + n]));
         if (argc == 5 + n) {
             temp = findvar(argv[4 + n], V_FIND);
-            if (!(g_vartbl[g_VarIndex].type & T_NBR)) error("Invalid variable");
+            if (!(VREC(g_VarIndex)->type & T_NBR)) error("Invalid variable");
         }
         reti = regcomp(&regex, p, 0);
         if (reti) {
@@ -838,30 +1051,26 @@ void fun_instr(void) {
 
 // Truncate an expression to the next whole number less than or equal to the argument.
 void fun_int(void) {
-    iret = floor(getnumber(ep));
+    iret = FloatToInt64(floor(getnumber(ep))); // range-checked: a plain cast turned NaN, INF and 1e30 into 9223372036854775807
     targ = T_INT;
 }
 
 // Truncate a number to a whole number by eliminating the decimal point and all characters
 // to the right of the decimal point.
 void fun_fix(void) {
-    iret = getnumber(ep);
+    iret = FloatToInt64(trunc(getnumber(ep))); // range-checked, as INT
     targ = T_INT;
 }
 
 // Return a substring offset by a number of characters from the left (beginning) of the string.
 // s$ = LEFT$( string$, nbr )
 void fun_left(void) {
-    int i;
     unsigned char * s;
     getargs(&ep, 3, (unsigned char *)",");
 
     if (argc != 3) error("Argument count");
-    s = GetTempMemory(STRINGSIZE); // this will last for the life of the command
-    Mstrcpy(s, getstring(argv[0]));
-    i = getint(argv[2], 0, MAXSTRLEN);
-    if (i < *s) *s = i; // truncate if it is less than the current string length
-    sret = s;
+    s = getstring(argv[0]);
+    sret = StrLeft(GetTempMemory(STRINGSIZE), s, getint(argv[2], 0, MAXSTRLEN)); // this will last for the life of the command
     targ = T_STR;
 }
 
@@ -869,18 +1078,13 @@ void fun_left(void) {
 // s$ = RIGHT$( string$, number-of-chars )
 void fun_right(void) {
     int nbr;
-    unsigned char *s, *p1, *p2;
+    unsigned char * s;
     getargs(&ep, 3, (unsigned char *)",");
 
     if (argc != 3) error("Argument count");
     s = getstring(argv[0]);
     nbr = getint(argv[2], 0, MAXSTRLEN);
-    if (nbr > *s) nbr = *s;           // get the number of chars to copy
-    sret = GetTempMemory(STRINGSIZE); // this will last for the life of the command
-    p1 = sret;
-    p2 = s + (*s - nbr) + 1;
-    *p1++ = nbr;                 // inset the length of the returned string
-    while (nbr--) *p1++ = *p2++; // and copy the characters
+    sret = StrRight(GetTempMemory(STRINGSIZE), s, nbr); // this will last for the life of the command
     targ = T_STR;
 }
 
@@ -905,8 +1109,8 @@ void fun_log(void) {
 // Returns a substring of ?string$? beginning at ?start? and continuing for ?nbr? characters.
 // S$ = MID$(s, spos [, nbr])
 void fun_mid(void) {
-    unsigned char *s, *p1, *p2;
-    int spos, nbr = 0, i;
+    unsigned char * s;
+    int spos, nbr = 0;
     getargs(&ep, 5, (unsigned char *)",");
 
     if (argc == 5) {                         // we have MID$(s, n, m)
@@ -919,18 +1123,8 @@ void fun_mid(void) {
     s = getstring(argv[0]);               // the string
     spos = getint(argv[2], 1, MAXSTRLEN); // the mid position
 
-    sret = GetTempMemory(STRINGSIZE); // this will last for the life of the command
+    sret = StrMid(GetTempMemory(STRINGSIZE), s, spos, nbr); // this will last for the life of the command
     targ = T_STR;
-    if (spos > *s || nbr == 0) // if the numeric args are not in the string
-        return;                // return a null string
-    else {
-        i = *s - spos + 1;    // find how many chars remaining in the string
-        if (i > nbr) i = nbr; // reduce it if we don't need that many
-        p1 = sret;
-        p2 = s + spos;
-        *p1++ = i;                 // set the length of the MMBasic string
-        while (i--) *p1++ = *p2++; // copy the nbr chars required
-    }
 }
 
 // Return the value of Pi.  Thanks to Alan Williams for the contribution
@@ -950,38 +1144,30 @@ void fun_rad(void) {
 // generate a random number that is greater than or equal to 0 but less than 1
 // n = RND()
 void fun_rnd(void) {
-    fret = (MMFLOAT)hal_random_u32() / (MMFLOAT)0x100000000;
+    fret = RndVal();
     targ = T_NBR;
 }
 
 // Return the sign of the argument
 // n = SGN( number )
 void fun_sgn(void) {
+    unsigned char * s;
     MMFLOAT f;
-    f = getnumber(ep);
-    if (f > 0)
-        iret = +1;
-    else if (f < 0)
-        iret = -1;
+    int64_t i64;
+    int t = T_NOTYPE; // not T_INT: that converts a float to an integer, "Number too large" from 2^63
+    evaluate(ep, &f, &i64, &s, &t, false);
+    if (t & T_STR) error("Expected a number");
+    if (t & T_INT)
+        iret = (i64 > 0) - (i64 < 0);
     else
-        iret = 0;
+        iret = (f > 0) - (f < 0); // 0 for a NaN
     targ = T_INT;
 }
 
 // Return the sine of the argument 'number' in radians.
 // n = SIN( number )
 void fun_sin(void) {
-    if (useoptionangle) {
-        MMFLOAT t = getnumber(ep);
-        if (t == (int)t) {
-            int integerPart = (int)t;
-            // Modulus 360 and ensure it's in the range [0, 359]
-            fret = sinetab[(integerPart % 360 + 360) % 360];
-        } else
-            fret = sin(getnumber(ep) / optionangle);
-    } else {
-        fret = sin(getnumber(ep));
-    }
+    fret = mm_sin(getnumber(ep));
     targ = T_NBR;
 }
 
@@ -996,56 +1182,14 @@ void fun_sqr(void) {
 }
 
 void fun_tan(void) {
-    if (useoptionangle) {
-        MMFLOAT t = getnumber(ep);
-        if (t == (int)t) {
-            int integerPart = (int)t;
-            // Modulus 360 and ensure it's in the range [0, 359]
-            MMFLOAT cosval = sinetab[(integerPart % 360 + 450) % 360];
-            if (cosval == 0.0) error("Overflow");
-            fret = sinetab[(integerPart % 360 + 360) % 360] / cosval;
-        } else
-            fret = tan(getnumber(ep) / optionangle);
-    } else {
-        fret = tan(getnumber(ep));
-    }
+    fret = mm_tan(getnumber(ep));
     targ = T_NBR;
 }
 
 // Returns the numerical value of the ?string$?.
 // n = VAL( string$ )
 void fun_val(void) {
-    unsigned char *p, *t1, *t2;
-    p = getCstring(ep);
-    targ = T_INT;
-    if (*p == '&') {
-        p++;
-        iret = 0;
-        switch (toupper(*p++)) {
-        case 'H':
-            while (isxdigit(*p)) {
-                iret = (iret << 4) | ((toupper(*p) >= 'A') ? toupper(*p) - 'A' + 10 : *p - '0');
-                p++;
-            }
-            break;
-        case 'O':
-            while (*p >= '0' && *p <= '7') {
-                iret = (iret << 3) | (*p++ - '0');
-            }
-            break;
-        case 'B':
-            while (*p == '0' || *p == '1') {
-                iret = (iret << 1) | (*p++ - '0');
-            }
-            break;
-        default:
-            iret = 0;
-        }
-    } else {
-        fret = (MMFLOAT)strtod((char *)p, (char **)&t1);
-        iret = strtoll((char *)p, (char **)&t2, 10);
-        if (t1 > t2) targ = T_NBR;
-    }
+    targ = StrVal(getCstring(ep), &fret, &iret) ? T_NBR : T_INT;
 }
 
 void fun_eval(void) {
@@ -1091,9 +1235,7 @@ void fun_space(void) {
     int i;
 
     i = getint(ep, 0, MAXSTRLEN);
-    sret = GetTempMemory(STRINGSIZE); // this will last for the life of the command
-    memset(sret + 1, ' ', i);
-    *sret = i;
+    sret = StrFill(GetTempMemory(STRINGSIZE), ' ', i); // this will last for the life of the command
     targ = T_STR;
 }
 
@@ -1123,21 +1265,7 @@ void fun_str(void) {
         ch = ((unsigned char)p[1] & 0x7f);
     }
 
-    sret = GetTempMemory(STRINGSIZE); // this will last for the life of the command
-    if (t & T_NBR)
-        FloatToStr((char *)sret, f, m, n, ch); // convert the float
-    else {
-        if (n < 0)
-            FloatToStr((char *)sret, i64, m, n, ch); // convert as a float
-        else {
-            IntToStrPad((char *)sret, i64, ch, m, 10); // convert the integer
-            if (n != STR_AUTO_PRECISION && n > 0) {
-                strcat((char *)sret, ".");
-                while (n--) strcat((char *)sret, "0"); // and add on any zeros after the point
-            }
-        }
-    }
-    CtoM(sret);
+    sret = StrFormat(GetTempMemory(STRINGSIZE), f, i64, !(t & T_NBR), m, n, ch); // this will last for the life of the command
     targ = T_STR;
 }
 
@@ -1161,43 +1289,21 @@ void fun_string(void) {
         j = FloatToInt32(*((MMFLOAT *)p));
     if (j < 0 || j > 255) error("Argument value: $", argv[2]);
 
-    sret = GetTempMemory(STRINGSIZE); // this will last for the life of the command
-    memset(sret + 1, j, i);
-    *sret = i;
+    sret = StrFill(GetTempMemory(STRINGSIZE), j, i); // this will last for the life of the command
     targ = T_STR;
 }
 
 // Returns string$ converted to uppercase characters.
 // s$ = UCASE$( string$ )
 void fun_ucase(void) {
-    unsigned char *s, *p;
-    int i;
-
-    s = getstring(ep);
-    p = sret = GetTempMemory(STRINGSIZE); // this will last for the life of the command
-    i = *p++ = *s++;                      // get the length of the string and save in the destination
-    while (i--) {
-        *p = toupper(*s);
-        p++;
-        s++;
-    }
+    sret = StrCase(GetTempMemory(STRINGSIZE), getstring(ep), 1); // this will last for the life of the command
     targ = T_STR;
 }
 
 // Returns string$ converted to lowercase characters.
 // s$ = LCASE$( string$ )
 void fun_lcase(void) {
-    unsigned char *s, *p;
-    int i;
-
-    s = getstring(ep);
-    p = sret = GetTempMemory(STRINGSIZE); // this will last for the life of the command
-    i = *p++ = *s++;                      // get the length of the string and save in the destination
-    while (i--) {
-        *p = tolower(*s);
-        p++;
-        s++;
-    }
+    sret = StrCase(GetTempMemory(STRINGSIZE), getstring(ep), 0); // this will last for the life of the command
     targ = T_STR;
 }
 
@@ -1269,32 +1375,14 @@ MMFLOAT arcsinus(MMFLOAT x) {
 // Return the arcsine (in radians) of the argument 'number'.
 // n = ASIN(number)
 void fun_asin(void) {
-    MMFLOAT f = getnumber(ep);
-    if (f < -1.0 || f > 1.0) error("Number out of bounds");
-    if (f == 1.0) {
-        fret = M_PI_2;
-    } else if (f == -1.0) {
-        fret = -M_PI_2;
-    } else {
-        fret = arcsinus(f);
-    }
-    if (useoptionangle) fret *= optionangle;
+    fret = mm_asin(getnumber(ep));
     targ = T_NBR;
 }
 
 // Return the arccosine (in radians) of the argument 'number'.
 // n = ACOS(number)
 void fun_acos(void) {
-    MMFLOAT f = getnumber(ep);
-    if (f < -1.0L || f > 1.0L) error("Number out of bounds");
-    if (f == 1.0L) {
-        fret = 0.0L;
-    } else if (f == -1.0L) {
-        fret = M_PI;
-    } else {
-        fret = M_PI_2 - arcsinus(f);
-    }
-    if (useoptionangle) fret *= optionangle;
+    fret = mm_acos(getnumber(ep));
     targ = T_NBR;
 }
 
@@ -1309,11 +1397,8 @@ void do_max_min(int cmp) {
     MMFLOAT nbr, f;
     getargs(&ep, (MAX_ARG_COUNT * 2) - 1, (unsigned char *)",");
     if ((argc & 1) != 1) error("Syntax");
-    if (cmp)
-        nbr = -FLT_MAX;
-    else
-        nbr = FLT_MAX;
-    for (i = 0; i < argc; i += 2) {
+    nbr = getnumber(argv[0]); // the first value, not +-FLT_MAX: that clamped at 3.4e38
+    for (i = 2; i < argc; i += 2) {
         f = getnumber(argv[i]);
         if (cmp && f > nbr) nbr = f;
         if (!cmp && f < nbr) nbr = f;
@@ -1337,7 +1422,7 @@ void MMB_DISPATCH_FUNC(fun_ternary)(void) {
     int t = T_NOTYPE;
     getargs(&ep, 5, (unsigned char *)",");
     if (argc != 5) error("Syntax");
-    int which = getnumber(argv[0]);
+    int which = (getnumber(argv[0]) != 0); // any non-zero value is true, 0.5 too
     if (which) {
         evaluate(argv[2], &f, &i64, &s, &t, false);
     } else {
@@ -1401,14 +1486,14 @@ void fun_struct(void) {
 
         member_base = findvar(argv[0], V_FIND | V_NOFIND_ERR | V_EMPTY_OK);
         var_idx = g_VarIndex;
-        if (!(g_vartbl[var_idx].type & T_STRUCT))
+        if (!(VREC(var_idx)->type & T_STRUCT))
             error("Expected a structure array");
-        if (g_vartbl[var_idx].dims[0] == 0)
+        if (VREC(var_idx)->dims[0] == 0)
             error("Expected an array of structures");
         if (g_StructMemberType == 0)
             error("Must specify a member (e.g., array().membername)");
 
-        struct_type = (int)g_vartbl[var_idx].size;
+        struct_type = (int)VREC(var_idx)->size;
         struct_size = g_structtbl[struct_type]->total_size;
         member_offset = g_StructMemberOffset;
         member_size = g_StructMemberSize;
@@ -1417,8 +1502,8 @@ void fun_struct(void) {
         unsigned char * array_base = member_base - member_offset;
 
         num_elements = 1;
-        for (int d = 0; d < MAXDIM && g_vartbl[var_idx].dims[d] != 0; d++)
-            num_elements *= (g_vartbl[var_idx].dims[d] + 1 - g_OptionBase);
+        for (int d = 0; d < MAXDIM && VREC(var_idx)->dims[d] != 0; d++)
+            num_elements *= (VREC(var_idx)->dims[d] + 1 - g_OptionBase);
 
         // Upstream classifies by looking at member_size: > 8 means string.
         // That heuristic doesn't cover 64-bit int vs float, so we walk the
@@ -1455,7 +1540,7 @@ void fun_struct(void) {
                 error("Regex pattern must be a string");
 
             size_var = findvar(argv[6], V_FIND);
-            int size_vtype = g_vartbl[g_VarIndex].type;
+            int size_vtype = VREC(g_VarIndex)->type;
             if (g_StructMemberType != 0) size_vtype = g_StructMemberType;
             if (!(size_vtype & (T_NBR | T_INT)))
                 error("Size variable must be numeric");

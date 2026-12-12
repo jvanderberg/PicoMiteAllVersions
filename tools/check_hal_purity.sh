@@ -118,8 +118,8 @@ STRICT_FILES=(
               # to port_bc_frun_*, port_bc_run_file_*,
               # port_bc_runtime_free_source hooks.
   runtime/vm/bc_bridge.c # Phase 11 step 13 close: zero target-macro, zero
-              # port-config ifdefs. rp2350 funtbl[] subfun-hash rebuild
-              # moved to port_bc_bridge_{clear,rehash}_subfun hooks.
+              # port-config ifdefs. The SUB/FUNCTION/label lookups
+              # go through the core name index (MMBasic.c).
   runtime/vm/vm_sys_pin.c # GPIO unification close: one shared body for RP +
               # ESP32 calling only hal_pin_*. Zero target-macro, zero
               # port-config ifdefs; the RP gpio_*/ADC package specifics
@@ -164,10 +164,9 @@ STRICT_FILES=(
               # on host too (uses only shared DrawPixel/DrawRectangle
               # plus the VM's own scratch allocator, both unconditional).
   core/mmbasic/MMBasic.c   # Phase 11 step 20 close: zero target-macro, zero
-              # port-config ifdefs. funtbl[] + hashlabels + hash-based
-              # FindSubFun / findlabel / findvar collision check moved
-              # to ports/pico_sdk_common/funtbl_port.c behind
-              # port_try_* hooks.  error()'s console-surface + LCD
+              # port-config ifdefs. FindSubFun / findlabel / findline /
+              # findvar's collision check share one name index on every
+              # target.  error()'s console-surface + LCD
               # banner helpers extracted to clear_runtime_port.c.
               # Remaining 3 #ifdef gates are feature flags (MMFAMILY,
               # GUICONTROLS, __PIC32MX__), permitted by the strict
@@ -310,6 +309,7 @@ INFO_FILES=(
   runtime/vm/bc_bridge.c
   runtime/vm/bc_compiler_core.c
   runtime/vm/bc_debug.c
+  runtime/vm/bc_disasm.c
   runtime/vm/vm_sys_graphics.c
   runtime/vm/vm_sys_file.c
   runtime/vm/vm_sys_pin.c

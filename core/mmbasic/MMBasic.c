@@ -43,6 +43,8 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
 #include "hal/hal_vm_framebuffer.h"
 #include "Draw.h"
 #include "port_config.h"
+#include "bc_compile_option.h" /* bc_vm_error_line_ptr */
+#include "mm_mulshr.h"
 
 // this is the command table that defines the various tokens for commands in the source code
 // most of them are listed in the .h files so you should not add your own here but instead add
@@ -75,10 +77,6 @@ static inline CommandToken commandtbl_decode(const unsigned char * p) {
 }
 // these are initialised at startup
 int CommandTableSize, TokenTableSize;
-/* struct s_funtbl funtbl[MAXSUBFUN] is defined on rp2350 in
- * ports/pico_sdk_common/funtbl_port.c (the only target that uses it).
- * Rp2040 + host don't maintain the hash; MMBasic.c never touches
- * funtbl directly any more — all access flows through port hooks. */
 
 /* Port hook: after an error, pick the prompt font. Simple
  * (`gui_font_width > 8 → narrow`) on non-HDMI; HDMI overrides with
@@ -97,13 +95,17 @@ extern void port_clear_runtime_display_reset(void);
  * targets with a real panel; VGA + host no-op. */
 extern void port_error_restore_console_surface(void);
 extern void port_error_show_lcd_banner(int line_num, const char * source_line, const char * err_msg);
-struct s_vartbl __attribute__((aligned(64))) g_vartbl[MAXVARS] = {0}; // this table stores all variables
-int g_varcnt = 0;                                                     // number of variables
-int g_VarIndex;                                                       // Global set by findvar after a variable has been created or found
-int g_Localvarcnt;                                                    // number of LOCAL variables
-int g_Globalvarcnt;                                                   // number of GLOBAL variables
-int g_LocalIndex;                                                     // used to track the level of local variables
-unsigned char OptionExplicit, OptionEscape, OptionConsole;            // used to force the declaration of variables before their use
+struct s_vartbl * g_slotrec[MAXVARS];                                   // the record of each variable number (VREC)
+struct s_varmem g_varmem;                                               // the records' chunks (MMBasic.h)
+unsigned g_VarGen;                                                      // changes when a global's record comes or goes (MMBasic.h)
+static struct s_vartbl g_emptyrec;                                      // every free slot's record
+static struct s_vartbl g_blockedrec = {.name = "~", .type = T_BLOCKED}; // every blocked one's (see erase)
+int g_varcnt = 0;                                                       // number of variables
+int g_VarIndex;                                                         // Global set by findvar after a variable has been created or found
+int g_Localvarcnt;                                                      // number of LOCAL variables
+int g_Globalvarcnt;                                                     // number of GLOBAL variables
+int g_LocalIndex;                                                       // used to track the level of local variables
+unsigned char OptionExplicit, OptionEscape, OptionConsole;              // used to force the declaration of variables before their use
 bool OptionNoCheck = false;
 unsigned char DefaultType; // the default type if a variable is not specifically typed
 int emptyarray = 0;
@@ -121,8 +123,45 @@ unsigned char tknbuf[STRINGSIZE];   // used to store the tokenised representatio
 //unsigned char lastcmd[STRINGSIZE];                                           // used to store the last command in case it is needed by the EDIT command
 unsigned char PromptString[MAXPROMPTLEN]; // the prompt for input, an empty string means use the default
 int ProgramChanged;                       // true if the program in memory has been changed and not saved
-struct s_hash g_hashlist[MAXVARS / 2] = {0};
+struct s_hash g_hashlist[MAXLOCALVARS] = {0};
 int g_hashlistpointer = 0;
+/* The locals' variable numbers is a stack. Each local is made in the next
+   slot up, and g_hashlist lists the live ones in the order they were made,
+   each with its level: a level's locals are the topmost entries of that
+   level. g_localtop is the next slot to use. */
+static int g_localtop = 0;
+
+// the local named name (in capitals, namelen characters, its hash key) at the
+// current level: the list walked down from the newest local while the levels
+// are not below the current one, passing over a deeper level's (left by an
+// error). Its slot, or -1.
+static inline int LocalFind(const unsigned char * name, int namelen, unsigned key) {
+    for (int k = g_hashlistpointer - 1; k >= 0; k--) {
+        int lev = g_hashlist[k].level;
+        if (lev < g_LocalIndex) break; // the frames below this one
+        if (lev != g_LocalIndex || g_hashlist[k].key != key) continue;
+        const unsigned char * ip = name;
+        const unsigned char * tp = VREC(g_hashlist[k].hash)->name;
+        if (*ip++ == *tp++) { // preliminary quick check
+            int j = namelen - 1;
+            while (j > 0 && *ip == *tp) { // compare each letter
+                j--;
+                ip++;
+                tp++;
+            }
+            if (j == 0 && (*tp == 0 || namelen == MAXVARLEN)) return g_hashlist[k].hash;
+        }
+    }
+    return -1;
+}
+
+// the local stack's next slot, after a context's table and list were copied
+// back (above every listed local, whatever order they were made in)
+void LocalTopRestore(void) {
+    g_localtop = 0;
+    for (int k = 0; k < g_hashlistpointer; k++)
+        if (g_hashlist[k].hash + 1 > g_localtop) g_localtop = g_hashlist[k].hash + 1;
+}
 unsigned char * LibMemory; //This is where the library is stored. At the last flash slot (4)
 int multi = false;
 unsigned char * ProgMemory; // program memory, this is where the program is stored
@@ -139,7 +178,7 @@ extern uint32_t core1stack[];
 unsigned char FunKey[NBRPROGKEYS][MAXKEYLEN + 1]; // data storage for the programmable function keys
 #endif
 
-uint32_t DefinedSubFunMem;   // Records memory allocated to DefinedSubFun in case of an error
+uintptr_t DefinedSubFunMem;  // Records memory allocated to DefinedSubFun in case of an error
 int DefinedSubFunLocalIndex; // Records LocalIndex at start of DefinedSubFun in case of an error
 char digit[256] = {
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, //0
@@ -181,6 +220,7 @@ unsigned char * cmdline;                            // Command line terminated w
 unsigned char * nextstmt;                           // Pointer to the next statement to be executed.
 unsigned char *CurrentLinePtr, *SaveCurrentLinePtr; // Pointer to the current line (used in error reporting)
 unsigned char * ContinuePoint;                      // Where to continue from if using the continue statement
+int ContinueLocalIndex;                             // and the SUB/FUNCTION level it was at (a break in a SUB)
 
 extern int TraceOn;
 extern unsigned char * TraceBuff[TRACE_BUFF_SIZE];
@@ -233,7 +273,7 @@ int GetStructAlignment(struct s_structdef * sd) {
 }
 
 // Locate a declared struct variable by base name (no dots).  Returns struct_idx >= 0 on hit,
-// -1 if not found or not a struct.  *pvindex gets the g_vartbl[] index on hit.
+// -1 if not found or not a struct.  *pvindex gets the variable's index on hit.
 // Mirrors findvar's two-table search (locals first, then globals) using our MAXVARHASH scheme.
 int FindStructBase(unsigned char * basename, int baselen, int * pvindex) {
     uint32_t hash = FNV_offset_basis;
@@ -245,44 +285,40 @@ int FindStructBase(unsigned char * basename, int baselen, int * pvindex) {
 
     int vindex = -1;
 
-    // Local scan (only when inside a sub/fun).
-    if (g_LocalIndex) {
-        int h = hash, start = h;
-        do {
-            if (g_vartbl[h].type == T_NOTYPE) break;
-            if (g_vartbl[h].name[0] != 0 &&
-                memcmp(g_vartbl[h].name, basename, baselen) == 0 &&
-                (baselen == MAXVARLEN || g_vartbl[h].name[baselen] == 0) &&
-                g_vartbl[h].level == g_LocalIndex &&
-                !(g_vartbl[h].namelen & NAMELEN_STATIC)) {
-                vindex = h;
-                break;
-            }
-            h = (h + 1) % MAXVARHASH;
-        } while (h != start);
+    // this level's locals first (only inside a sub/fun), on the local stack
+    for (int k = g_LocalIndex ? g_hashlistpointer - 1 : -1; k >= 0; k--) {
+        int h = g_hashlist[k].hash;
+        if (g_hashlist[k].level < g_LocalIndex) break;
+        if (g_hashlist[k].level == g_LocalIndex && VREC(h)->name[0] != 0 &&
+            memcmp(VREC(h)->name, basename, baselen) == 0 &&
+            (baselen == MAXVARLEN || VREC(h)->name[baselen] == 0) &&
+            !(VREC(h)->namelen & NAMELEN_STATIC)) {
+            vindex = h;
+            break;
+        }
     }
 
-    // Global scan (struct vars are always global in Phase 1).
+    // then the globals
     if (vindex < 0) {
-        int h = hash + MAXVARHASH;
+        int h = hash + MAXLOCALVARS;
         int start = h;
         do {
-            if (g_vartbl[h].type == T_NOTYPE) break;
-            if (g_vartbl[h].name[0] != 0 &&
-                memcmp(g_vartbl[h].name, basename, baselen) == 0 &&
-                (baselen == MAXVARLEN || g_vartbl[h].name[baselen] == 0) &&
-                !(g_vartbl[h].namelen & NAMELEN_STATIC)) {
+            if (VREC(h)->type == T_NOTYPE) break;
+            if (VREC(h)->name[0] != 0 &&
+                memcmp(VREC(h)->name, basename, baselen) == 0 &&
+                (baselen == MAXVARLEN || VREC(h)->name[baselen] == 0) &&
+                !(VREC(h)->namelen & NAMELEN_STATIC)) {
                 vindex = h;
                 break;
             }
             h++;
-            if (h >= MAXVARS) h = MAXVARHASH;
+            if (h >= MAXVARS) h = MAXLOCALVARS;
         } while (h != start);
     }
 
-    if (vindex >= 0 && (g_vartbl[vindex].type & T_STRUCT)) {
+    if (vindex >= 0 && (VREC(vindex)->type & T_STRUCT)) {
         *pvindex = vindex;
-        return (int)g_vartbl[vindex].size; // struct-idx lives in .size when T_STRUCT
+        return (int)VREC(vindex)->size; // struct-idx lives in .size when T_STRUCT
     }
     return -1;
 }
@@ -404,7 +440,10 @@ void * ResolveStructMember(unsigned char * struct_ptr, int struct_idx,
                     char * s;
                     int targ = T_NOTYPE;
                     evaluate(argv[ai], &f, &in, (unsigned char **)&s, &targ, false);
-                    if (targ == T_NBR) in = FloatToInt32(f);
+                    if (targ == T_NBR)
+                        in = FloatToInt32(f);
+                    else if (targ == T_INT && in != (int)in)
+                        error("Index out of bounds"); // too big for any array: must not wrap to a small index
                     mem_dim[ai / 2] = (int)in;
                 }
                 int expected_dims = 0;
@@ -493,7 +532,10 @@ void * ResolveStructMember(unsigned char * struct_ptr, int struct_idx,
                 char * s;
                 int targ = T_NOTYPE;
                 evaluate(argv[ai], &f, &in, (unsigned char **)&s, &targ, false);
-                if (targ == T_NBR) in = FloatToInt32(f);
+                if (targ == T_NBR)
+                    in = FloatToInt32(f);
+                else if (targ == T_INT && in != (int)in)
+                    error("Index out of bounds"); // too big for any array: must not wrap to a small index
                 mem_dim[ai / 2] = (int)in;
             }
             int expected_dims = 0;
@@ -528,13 +570,139 @@ void * ResolveStructMember(unsigned char * struct_ptr, int struct_idx,
  Includes the routines to initialise MMBasic, start running the interpreter, and to run a program in memory
 *********************************************************************************************************************************************/
 
+// every variable number's record with no global made: a local slot's in its
+// chunk if the stack has reached it, else (and every global slot) free; at
+// boot, and whenever the globals go
+void InitVarSlots(void) {
+    for (int i = 0; i < MAXVARS; i++) {
+        struct s_vartbl * c = i < MAXLOCALVARS ? g_varmem.lchunk[i / VARCHUNK] : NULL;
+        g_slotrec[i] = c != NULL ? &c[i % VARCHUNK] : &g_emptyrec;
+    }
+}
+
+// a record of its own, not one of the placeholders shared by free and blocked slots
+static inline bool VarRecordReal(struct s_vartbl * r) {
+    return r != &g_emptyrec && r != &g_blockedrec;
+}
+
+// the local stack has reached chunk c of the local slots: its records, kept
+// for the run (they are cleared as their locals go)
+static void VarLocalChunk(int c) {
+    struct s_vartbl * r = (struct s_vartbl *)GetSRAMMemory(VARCHUNK * sizeof(struct s_vartbl));
+    g_varmem.lchunk[c] = r;
+    for (int k = 0; k < VARCHUNK && c * VARCHUNK + k < MAXLOCALVARS; k++)
+        g_slotrec[c * VARCHUNK + k] = &r[k];
+}
+
+// the heap has been wiped: the chunks went with it, and so did every variable
+void VarChunksForget(void) {
+    memset(&g_varmem, 0, sizeof(g_varmem));
+    InitVarSlots();
+    g_VarGen++;
+}
+
+// the globals have gone (CLEAR, RUN...; their data already freed): every
+// global slot free, and the chunks' records handed out again from the first.
+// The chunks stay until the heap is wiped: IR, KEYPAD, PLAY STREAM and TCP
+// STREAM can still be writing to a global's value, and CLEAR does not stop
+// them, so that memory must not become something else's.
+static void VarRecordsReset(void) {
+    g_varmem.free = NULL;
+    g_varmem.cur = 0;
+    g_varmem.next = g_varmem.chunks ? g_varmem.chunk[0] : NULL;
+    g_varmem.end = g_varmem.chunks ? g_varmem.chunk[0] + VARCHUNK : NULL;
+    InitVarSlots();
+    g_VarGen++;
+}
+
+// one chunk of globals' records and one of locals' at RUN, at the top of the
+// empty heap, so a program with up to VARCHUNK of each cannot run out of heap
+// making one
+void VarChunkSeed(void) {
+    if (g_varmem.lchunk[0] == NULL) VarLocalChunk(0);
+    if (g_varmem.chunks == 0) {
+        struct s_vartbl * r = (struct s_vartbl *)GetSRAMMemory(VARCHUNK * sizeof(struct s_vartbl));
+        g_varmem.chunk[g_varmem.chunks++] = r;
+        g_varmem.cur = 0;
+        g_varmem.next = r;
+        g_varmem.end = r + VARCHUNK;
+    }
+}
+
+// a zeroed record for the global about to be made in slot: an erased
+// global's, else the next unused one in the chunks, else one of a new chunk.
+// Called before anything else is allocated for the variable, so "not enough
+// memory" leaves nothing behind; a record already in the slot (a failed
+// DIM's) is used again.
+static void VarRecordTake(int slot) {
+    struct s_vartbl * r = g_slotrec[slot];
+    if (!VarRecordReal(r)) {
+        if ((r = g_varmem.free) != NULL)
+            memcpy(&g_varmem.free, r->name, sizeof(g_varmem.free));
+        else {
+            if (g_varmem.next == g_varmem.end) {
+                if (g_varmem.cur + 1 < g_varmem.chunks)
+                    r = g_varmem.chunk[++g_varmem.cur]; // one a CLEAR left
+                else {
+                    r = (struct s_vartbl *)GetSRAMMemory(VARCHUNK * sizeof(struct s_vartbl));
+                    g_varmem.chunk[g_varmem.chunks] = r;
+                    g_varmem.cur = g_varmem.chunks++;
+                }
+                g_varmem.next = r;
+                g_varmem.end = r + VARCHUNK;
+            }
+            r = g_varmem.next++;
+        }
+        g_slotrec[slot] = r;
+    }
+    memset(r, 0, sizeof(struct s_vartbl));
+    g_VarGen++;
+}
+
+// ERASE: the global in slot has gone, its data freed; its record goes on the
+// free list and the slot is left free, or blocked when a probe must pass it.
+// The link is kept in the name, which no background writer touches.
+void VarRecordRelease(int slot, bool blocked) {
+    struct s_vartbl * r = g_slotrec[slot];
+    memcpy(r->name, &g_varmem.free, sizeof(g_varmem.free));
+    g_varmem.free = r;
+    g_slotrec[slot] = blocked ? &g_blockedrec : &g_emptyrec;
+    g_VarGen++;
+}
+
+// For a command that keeps a pointer to the variable it was given, for an
+// interrupt, a callback, DMA or a later statement to use: call it straight
+// after the findvar or parse*array that found the variable (g_VarIndex), with
+// what that returned. A LOCAL's record is cleared and its data freed when its
+// SUB returns, while the pointer would still be used. A parameter or a STATIC
+// is a local that points at another variable's data: it is allowed when that
+// is a global's.
+int IsGlobalData(void * data) {
+    if (g_VarIndex >= MAXLOCALVARS) return true; // a global
+    if (VREC(g_VarIndex)->type & T_PTR) {
+        unsigned char * d = (unsigned char *)data;
+        for (int k = 0; k < g_varmem.chunks; k++)
+            if (d >= (unsigned char *)g_varmem.chunk[k] && d < (unsigned char *)(g_varmem.chunk[k] + VARCHUNK))
+                return true; // inside a global's record: a scalar's value, or a short string
+        for (int i = MAXLOCALVARS; i < MAXVARS; i++)
+            if (VREC(i)->name[0] != 0 && VREC(i)->type != T_BLOCKED && VREC(i)->val.s == d)
+                return true; // a global array's or string's data, passed whole
+    }
+    return false;
+}
+void RequireGlobal(void * data) {
+    if (!IsGlobalData(data)) error("Must be a global variable");
+}
+
 // Initialise MMBasic
 void MIPS16 InitBasic(void) {
     DefaultType = T_NBR;
     CommandTableSize = (sizeof(commandtbl) / sizeof(struct s_tokentbl));
     TokenTableSize = (sizeof(tokentbl) / sizeof(struct s_tokentbl));
 
+    InitVarSlots(); // before anything reaches a variable
     ClearProgram(true);
+    StackInit(); // InitBasic runs on the interpreter's own thread or task
 
     // load the commonly used tokens
     // by looking them up once here performance is improved considerably
@@ -567,6 +735,7 @@ void MIPS16 InitBasic(void) {
     cmdENDSUB = GetCommandValue((unsigned char *)"End Sub");
     cmdENDFUNCTION = GetCommandValue((unsigned char *)"End Function");
     cmdDO = GetCommandValue((unsigned char *)"Do");
+    cmdWHILE = GetCommandValue((unsigned char *)"While");
     cmdFOR = GetCommandValue((unsigned char *)"For");
     cmdNEXT = GetCommandValue((unsigned char *)"Next");
     cmdIRET = GetCommandValue((unsigned char *)"IReturn");
@@ -600,8 +769,15 @@ int CheckEmpty(char * p) {
 // run a program
 // this will continuously execute a program until the end (marked by TWO zero chars)
 // the argument p must point to the first line to be executed
+/* ON ERROR SKIP's count is used up by the statements of the ExecuteProgram
+   that ran it, not by those of a FUNCTION one of them calls (its body runs in
+   an ExecuteProgram of its own, one deeper).  A SUB's body runs in its
+   caller's loop, so its statements count.  ExecDepth is the current depth
+   (0 at the prompt), ErrorSkipDepth the depth the count is used up at. */
+int ExecDepth, ErrorSkipDepth;
 void MIPS16 MMB_HOT_FUNC(ExecuteProgram)(unsigned char * p) {
     int i, SaveLocalIndex = 0;
+    int MyDepth = ++ExecDepth;
     jmp_buf SaveErrNext;
     memcpy(SaveErrNext, ErrNext, sizeof(jmp_buf)); // we call ExecuteProgram() recursively so we need to store/restore old jump buffer between calls
     skipspace(p);                                  // just in case, skip any whitespace
@@ -631,14 +807,17 @@ void MIPS16 MMB_HOT_FUNC(ExecuteProgram)(unsigned char * p) {
         if (*p) { // if p is pointing to a command
             if (*p == '\'')
                 nextstmt = cmdline = p + 1;
+            else if (commandtbl_is_cmd(p))
+                nextstmt = cmdline = p + sizeof(CommandToken); // a command token
             else
-                nextstmt = cmdline = p + sizeof(CommandToken);
+                nextstmt = cmdline = p; // a call to a user SUB starts with its name, which can be
+                                        // one letter: skipping two bytes would pass the line's end
             skipspace(cmdline);
             skipelement(nextstmt);
             if (*p && *p != '\'') {            // ignore a comment line
                 SaveLocalIndex = g_LocalIndex; // save this if we need to cleanup after an error
                 if (setjmp(ErrNext) == 0) {    // return to the else leg of this if error and OPTION ERROR SKIP/IGNORE is in effect
-                    if (p[0] >= C_BASETOKEN && p[1] >= C_BASETOKEN) {
+                    if (commandtbl_is_cmd(p)) {
                         cmdtoken = commandtbl_decode(p);
                         targ = T_CMD;
                         commandtbl[cmdtoken].fptr(); // execute the command
@@ -655,9 +834,13 @@ void MIPS16 MMB_HOT_FUNC(ExecuteProgram)(unsigned char * p) {
                     }
                 } else {
                     g_LocalIndex = SaveLocalIndex; // restore so that we can clean up any memory leaks
+                    ExecDepth = MyDepth;           // the error may have come from a deeper call
                     ClearTempMemory();
                 }
-                if (OptionErrorSkip > 0) OptionErrorSkip--;   // if OPTION ERROR SKIP decrement the count - we do not error if it is greater than zero
+                if (OptionErrorSkip > 0 && ExecDepth <= ErrorSkipDepth) {
+                    OptionErrorSkip--;          // if OPTION ERROR SKIP decrement the count - we do not error if it is greater than zero
+                    ErrorSkipDepth = ExecDepth; // a count left when a FUNCTION returns goes on in its caller
+                }
                 if (g_TempMemoryIsChanged) ClearTempMemory(); // at the end of each command we need to clear any temporary string vars
                 if (core1stack[0] != 0x12345678) error("CPU2 Stack overflow");
                 if (!OptionNoCheck) {
@@ -670,19 +853,365 @@ void MIPS16 MMB_HOT_FUNC(ExecuteProgram)(unsigned char * p) {
         if ((p[0] == 0 && p[1] == 0) || (p[0] == 0xff && p[1] == 0xff)) break; // the end of the program is marked by TWO zero chars, empty flash by two 0xff
     }
     memcpy(ErrNext, SaveErrNext, sizeof(jmp_buf)); // restore old jump buffer
+    ExecDepth = MyDepth - 1;
 }
 
 /********************************************************************************************************************************************
  Code associated with processing user defined subroutines and functions
 ********************************************************************************************************************************************/
 
+/* ---------------------------------------------------------------------------
+   The name index: every SUB, FUNCTION, CSUB and label of the library and the
+   program by name, and the numbered lines that a GOTO, GOSUB, RESTORE, IF or
+   ON names by a literal number. FindSubFun, findlabel, findline and findvar's
+   check that a new variable is not named like a SUB look here.
+
+   PrepareProgram makes it in the heap: a power of two of slots, at most half
+   full. A slot keeps the top half of the name's FNV-1a hash (in capitals,
+   without a suffix), its length, its kind and where it is; the name itself is
+   read from the definition when the rest matches. With no index (the heap was
+   cleared, or there was no memory for one) the lookups walk the program.
+
+   The kinds of slot: a SUB or CSUB, and a FUNCTION, have their subfun[] index
+   as the target; a label has its line's T_NEWLINE. A line number used as a
+   target has the number as hash16, its module as len (0 the program, 1 the
+   library, LINE_PENDING until the line is found) and its T_LINENBR as the
+   target (0 when both modules have the number, or none has).
+   --------------------------------------------------------------------------- */
+#define NK_SUB 1
+#define NK_FUN 2
+#define NK_LABEL 3
+#define NK_LINE 4
+#define LINE_PENDING 2
+struct s_nameslot {
+    uint16_t hash16;
+    uint8_t len;
+    uint8_t kind; // 0: empty
+    uintptr_t target;
+};
+static struct s_nameslot NameNone[1];        // the index of a program with no names: one empty slot
+static struct s_nameslot * NameIndex = NULL; // in the heap, NameNone, or NULL (none: walk the program)
+static uint32_t NameMask;                    // its slots - 1
+static unsigned char * NameProg;             // the program whose labels and lines it holds
+static unsigned short LnGOTO, LnGOSUB, LnRESTORE, LnON;
+static void SubLayoutForget(void); // the SUBs' parameter lists, kept with the index
+static void SubLayoutFree(void);
+
+// the heap has been cleared: the index went with it
+void NameIndexForget(void) {
+    NameIndex = NULL;
+    NameMask = 0;
+    SubLayoutForget();
+}
+
+void NameIndexFree(void) {
+    if (NameIndex != NULL && NameIndex != NameNone) FreeMemory((unsigned char *)NameIndex);
+    SubLayoutFree();
+    NameIndexForget();
+}
+
+static inline uint32_t NameHash(const unsigned char * nm, int nl) {
+    uint32_t hash = FNV_offset_basis;
+    while (nl--) {
+        hash ^= *nm++;
+        hash *= FNV_prime;
+    }
+    return hash;
+}
+
+// the length of the name at p (its characters up to any suffix)
+static inline int NameLength(const unsigned char * p) {
+    int n = 0;
+    while (isnamechar(p[n])) n++;
+    return n;
+}
+
+// a label's name, from its line's T_NEWLINE (tokenise puts a label first on its
+// line, after any line number); *len is 0 if the line has none
+static const unsigned char * NameOfLabel(const unsigned char * line, int * len) {
+    const unsigned char * q = line + 1;
+    while (*q == ' ') q++;
+    if (*q == T_LINENBR) {
+        q += 3;
+        while (*q == ' ') q++;
+    }
+    *len = (*q == T_LABEL) ? q[1] : 0;
+    return q + 2;
+}
+
+// the spelling of slot s
+static const unsigned char * NameOfSlot(const struct s_nameslot * s, int * len) {
+    if (s->kind == NK_LABEL) return NameOfLabel((const unsigned char *)s->target, len);
+    unsigned char * p = subfun[s->target] + sizeof(CommandToken);
+    skipspace(p);
+    *len = NameLength(p);
+    return p;
+}
+
+// is slot s the name nm (nl characters, in capitals)?
+static inline int NameIs(const struct s_nameslot * s, const unsigned char * nm, int nl, uint32_t hash) {
+    int l;
+    const unsigned char * sv;
+    if (s->hash16 != (uint16_t)(hash >> 16) || s->len != nl) return 0;
+    sv = NameOfSlot(s, &l);
+    if (l != nl) return 0;
+    while (nl--)
+        if (mytoupper(*sv++) != *nm++) return 0;
+    return 1;
+}
+
+// put a name in the index: returns 1 if the same name is there already (a
+// duplicate, left as it was), else 0. SUBs, FUNCTIONs and CSUBs share one set of
+// names; labels have their own, global to the library and the program together.
+static int MIPS16 NameAdd(const unsigned char * nv, int nl, int kind, uintptr_t target) {
+    unsigned char nm[MAXVARLEN];
+    uint32_t i;
+    if (nl <= 0 || nl >= MAXVARLEN) return 0; // (PrepareProgramExt refuses such a name)
+    for (i = 0; i < (uint32_t)nl; i++) nm[i] = mytoupper(nv[i]);
+    uint32_t hash = NameHash(nm, nl);
+    for (i = hash & NameMask; NameIndex[i].kind; i = (i + 1) & NameMask) {
+        if (NameIndex[i].kind != NK_LINE && (NameIndex[i].kind == NK_LABEL) == (kind == NK_LABEL) &&
+            NameIs(&NameIndex[i], nm, nl, hash))
+            return 1; // (a SUB and a FUNCTION may not share a name either)
+    }
+    NameIndex[i].hash16 = (uint16_t)(hash >> 16);
+    NameIndex[i].len = (uint8_t)nl;
+    NameIndex[i].kind = (uint8_t)kind;
+    NameIndex[i].target = target;
+    return 0;
+}
+
+// the first slot of a name of the kinds in kinds (a bit per kind), or NULL
+static struct s_nameslot * NameFind(const unsigned char * nm, int nl, uint32_t hash, int kinds) {
+    for (uint32_t i = hash & NameMask; NameIndex[i].kind; i = (i + 1) & NameMask)
+        if (((kinds >> NameIndex[i].kind) & 1) && NameIs(&NameIndex[i], nm, nl, hash)) return &NameIndex[i];
+    return NULL;
+}
+
+// the labels of one module (from its start p), walked as findlabel walks:
+// counted (add == 0) or added. Returns how many, or -1 for a duplicate label
+// (its line at *dup) if stop; without stop the first of a name is kept.
+// *numbered (if not NULL) counts the module's numbered lines.
+static int MIPS16 NameLabels(unsigned char * p, int add, int stop, unsigned char ** dup, int * numbered) {
+    unsigned char * lastp = p;
+    int n = 0;
+    while (!(p[0] == 0 && p[1] == 0)) {
+        if (p[0] == T_NEWLINE) {
+            lastp = p;
+            p++;
+            continue;
+        }
+        if (p[0] == T_LINENBR) {
+            if (numbered != NULL) (*numbered)++;
+            p += 3;
+            continue;
+        }
+        if (p[0] == T_LABEL) {
+            n++;
+            if (add && NameAdd(p + 2, p[1], NK_LABEL, (uintptr_t)lastp) && stop) {
+                *dup = lastp;
+                return -1;
+            }
+            p += p[1] + 2;
+            continue;
+        }
+        p++;
+    }
+    return n;
+}
+
+static inline uint32_t LineHash(int nbr) {
+    uint32_t hash = (FNV_offset_basis ^ (nbr & 0xff)) * FNV_prime;
+    return (hash ^ ((nbr >> 8) & 0xff)) * FNV_prime;
+}
+
+// the line number at *pp (after spaces), or -1; *pp is left after it
+static int MIPS16 LineTargetAt(unsigned char ** pp) {
+    unsigned char * p = *pp;
+    int n = 0;
+    skipspace(p);
+    if (!isdigit(*p)) {
+        *pp = p;
+        return -1;
+    }
+    while (isdigit(*p)) {
+        if (n <= MAXLINENBR) n = n * 10 + (*p - '0');
+        p++;
+    }
+    *pp = p;
+    return n <= MAXLINENBR ? n : -1;
+}
+
+// the slot of line nbr, or the empty slot where it would go
+static struct s_nameslot * LineSlot(int nbr) {
+    uint32_t i;
+    for (i = LineHash(nbr) & NameMask; NameIndex[i].kind; i = (i + 1) & NameMask)
+        if (NameIndex[i].kind == NK_LINE && NameIndex[i].hash16 == nbr) break;
+    return &NameIndex[i];
+}
+
+// a line-number target: counted (add == 0, a target named twice counts twice)
+// or put in the index to be found
+static void MIPS16 LineTarget(int nbr, int add, int * n) {
+    struct s_nameslot * s;
+    if (!add) {
+        (*n)++;
+        return;
+    }
+    s = LineSlot(nbr);
+    if (s->kind) return;
+    s->hash16 = (uint16_t)nbr;
+    s->len = LINE_PENDING;
+    s->kind = NK_LINE;
+    s->target = 0;
+}
+
+// the line-number targets of one module's statements, as LineTarget takes them.
+// Only literal numbers are seen: findline walks for a target written as an
+// expression.
+static void MIPS16 LineTargets(unsigned char * p, int add, int * n) {
+    while (*p != 0xff) {
+        p = GetNextCommand(p, NULL, NULL);
+        if (*p == 0) break;
+        if (!commandtbl_is_cmd(p)) continue;
+        CommandToken tkn = commandtbl_decode(p);
+        unsigned char * q = p + sizeof(CommandToken);
+        int t;
+        if (tkn == LnGOTO || tkn == LnGOSUB || tkn == LnRESTORE) {
+            if ((t = LineTargetAt(&q)) >= 0) LineTarget(t, add, n);
+        } else if (tkn == cmdIF || tkn == LnON) {
+            while (*q) {
+                if (*q == '"') { // (a string: nothing in it is a target)
+                    q++;
+                    while (*q && *q != '"') q++;
+                    if (*q) q++;
+                    continue;
+                }
+                if (*q == tokenTHEN || *q == tokenELSE || *q == tokenGOTO || *q == tokenGOSUB) {
+                    int onlist = (tkn == LnON && (*q == tokenGOTO || *q == tokenGOSUB));
+                    q++;
+                    skipspace(q);
+                    if (commandtbl_is_cmd(q)) { // THEN GOTO n, ELSE GOSUB n ...
+                        CommandToken c = commandtbl_decode(q);
+                        if (c == LnGOTO || c == LnGOSUB || c == LnRESTORE) q += sizeof(CommandToken);
+                    }
+                    while (1) {
+                        if ((t = LineTargetAt(&q)) >= 0)
+                            LineTarget(t, add, n);
+                        else if (onlist)
+                            while (*q && *q != ',') q++; // (a label in the list)
+                        skipspace(q);
+                        if (!onlist || *q != ',') break;
+                        q++;
+                    }
+                    continue;
+                }
+                q++;
+            }
+        }
+    }
+}
+
+// the numbered lines of one module that are targets, into the index (walked as
+// findline walks): the first of a module's lines of a number; one in each
+// module leaves neither, as findline prefers the module that is running
+static void MIPS16 NameLines(unsigned char * p, int lib) {
+    while (!(p[0] == 0 && p[1] == 0)) {
+        if (p[0] == T_LINENBR) {
+            struct s_nameslot * s = LineSlot((p[1] << 8) | p[2]);
+            if (s->kind) {
+                if (s->len == LINE_PENDING) {
+                    s->len = (uint8_t)lib;
+                    s->target = (uintptr_t)p;
+                } else if (s->len != lib)
+                    s->target = 0;
+            }
+            p += 3;
+            continue;
+        }
+        if (p[0] == T_LABEL) {
+            p += p[1] + 2;
+            continue;
+        }
+        p++;
+    }
+}
+
+// the line numbered nbr from the index, or NULL if it is not there
+static inline unsigned char * LineFind(int nbr) {
+    return (unsigned char *)LineSlot(nbr)->target;
+}
+
+// make the index for subfun[], the labels of the library and of prog, and the
+// numbered lines that are targets. A name or label defined twice is an error if
+// ErrAbort (with no index left behind). With no memory for it there is no index.
+static void MIPS16 NameIndexBuild(unsigned char * prog, int ErrAbort) {
+    int nsubs, n, size, i, numbered = 0;
+    int lib = (Option.LIBRARY_FLASH_SIZE == MAX_PROG_SIZE);
+    unsigned char * dup = NULL;
+    NameIndexFree();
+    NameProg = prog;
+    for (nsubs = 0; nsubs < MAXSUBFUN && subfun[nsubs] != NULL; nsubs++);
+    n = nsubs + (lib ? NameLabels(LibMemory, 0, 0, NULL, &numbered) : 0) + NameLabels(prog, 0, 0, NULL, &numbered);
+    if (numbered) {
+        LnGOTO = GetCommandValue((unsigned char *)"GoTo");
+        LnGOSUB = GetCommandValue((unsigned char *)"GoSub");
+        LnRESTORE = GetCommandValue((unsigned char *)"Restore");
+        LnON = GetCommandValue((unsigned char *)"On");
+        if (lib) LineTargets(LibMemory, 0, &n);
+        LineTargets(prog, 0, &n);
+    }
+    if (n == 0) {
+        NameIndex = NameNone;
+        return;
+    }
+    for (size = 16; size < 2 * n; size <<= 1);
+    if ((NameIndex = (struct s_nameslot *)TryGetMemory(size * sizeof(struct s_nameslot))) == NULL) {
+        NameIndexForget();
+        return;
+    }
+    memset(NameIndex, 0, size * sizeof(struct s_nameslot));
+    NameMask = size - 1;
+    for (i = 0; i < nsubs; i++) {
+        unsigned char * p = subfun[i] + sizeof(CommandToken);
+        skipspace(p);
+        if (NameAdd(p, NameLength(p), commandtbl_decode(subfun[i]) == cmdFUN ? NK_FUN : NK_SUB, i) && ErrAbort) {
+            NameIndexFree();
+            CurrentLinePtr = subfun[i];
+            error("Duplicate name");
+        }
+    }
+    if ((lib && NameLabels(LibMemory, 1, ErrAbort, &dup, NULL) < 0) || NameLabels(prog, 1, ErrAbort, &dup, NULL) < 0) {
+        NameIndexFree();
+        CurrentLinePtr = dup;
+        error("Duplicate label");
+    }
+    if (numbered) {
+        if (lib) LineTargets(LibMemory, 1, NULL);
+        LineTargets(prog, 1, NULL);
+        if (lib) NameLines(LibMemory, 1);
+        NameLines(prog, 0);
+    }
+}
+
+// the index again, for the same program: after SaveContext or RestoreContext
+// has replaced the heap it was in
+void MIPS16 NameIndexRebuild(void) {
+    NameIndexForget();
+    if (NameProg != NULL) NameIndexBuild(NameProg, 0);
+}
+
+// the index for a program the VM has tokenised for its bridge (prog), whose
+// SUBs and FUNCTIONs subfun[] now points at
+void NameIndexBuildFor(unsigned char * prog) {
+    NameIndexBuild(prog, 0);
+}
+
 // Scan through the program loaded in flash and build a table pointing to the definition of all user defined subroutines and functions.
 // This pre processing speeds up the program when using defined subroutines and functions
 // this routine also looks for embedded fonts and adds them to the font table
-extern void port_prepare_program_finalize_subfun(int ErrAbort);
 void MIPS16 PrepareProgram(int ErrAbort) {
-    int i, j, NbrFuncts;
-    unsigned char *p1, *p2;
+    int i, NbrFuncts;
     for (i = FONT_BUILTIN_NBR; i < FONT_TABLE_SIZE - 1; i++)
         FontTable[i] = NULL; // clear the font table
 
@@ -703,35 +1232,9 @@ void MIPS16 PrepareProgram(int ErrAbort) {
         NbrFuncts = PrepareProgramExt(LibMemory, 0, &CFunctionLibrary, ErrAbort);
     PrepareProgramExt(ProgMemory, NbrFuncts, &CFunctionFlash, ErrAbort);
 
-    // rp2350 fills the funtbl[] hash for FindSubFun / findvar / findlabel
-    // fast paths; rp2040 + host keep the linear subfun[] scan.
-    port_prepare_program_finalize_subfun(ErrAbort);
-    if (!ErrAbort) return;
-
-    for (i = 0; i < MAXSUBFUN && subfun[i] != NULL; i++) {
-        for (j = i + 1; j < MAXSUBFUN && subfun[j] != NULL; j++) {
-            CurrentLinePtr = p1 = subfun[i];
-            p1 += sizeof(CommandToken);
-            skipspace(p1);
-            p2 = subfun[j];
-            p2 += sizeof(CommandToken);
-            skipspace(p2);
-            while (1) {
-                if (!isnamechar(*p1) && !isnamechar(*p2)) {
-                    if (ErrAbort) error("Duplicate name");
-                    return;
-                }
-                if (mytoupper(*p1) != mytoupper(*p2)) break;
-                p1++;
-                p2++;
-            }
-        }
-    }
-    //    for(i=0;i<MAXSUBFUN;i++){
-    //    	if(funtbl[i].name[0]!=0){
-    //    		MMPrintString(funtbl[i].name);PIntHC(funtbl[i].index);PIntComma(i);PRet();
-    //    	}
-    //    }
+    // the index of every SUB, FUNCTION, CSUB and label by name, which also
+    // finds a name defined twice
+    NameIndexBuild(ProgMemory, ErrAbort);
 }
 
 // This scans one area (main program or the library area) for user defined subroutines and functions.
@@ -766,6 +1269,13 @@ int MIPS16 PrepareProgramExt(unsigned char * p, int i, unsigned char ** CFunPtr,
             skipspace(p);
             if (!isnamestart(*p)) {
                 if (ErrAbort) error("Invalid identifier");
+                i--;
+                continue;
+            }
+            int nl = 0;
+            while (isnamechar(p[nl])) nl++;
+            if (nl >= MAXVARLEN) { // at most 31 characters, as for a variable
+                if (ErrAbort) error("Function name too long");
                 i--;
                 continue;
             }
@@ -901,14 +1411,20 @@ int MIPS16 PrepareProgramExt(unsigned char * p, int i, unsigned char ** CFunPtr,
 // returns with the index of the sub/function in the table or -1 if not found
 // if type = 0 then look for a sub otherwise a function
 //
-// rp2350 maintains a funtbl[] hash alongside subfun[]; FindSubFun first
-// asks the port hook to try the hash. Rp2040 and host have no hash
-// table, so the hook returns false and we fall through to the linear
-// subfun[] scan.
-extern int port_try_find_subfun_hash(unsigned char * p, int * out_index);
+// The name index answers; without one, subfun[] is searched in turn.
 int MMB_HOT_FUNC(FindSubFun)(unsigned char * p, int type) {
-    int idx;
-    if (port_try_find_subfun_hash(p, &idx)) return idx;
+    if (NameIndex != NULL) {
+        unsigned char name[MAXVARLEN];
+        struct s_nameslot * s;
+        int nl = NameLength(p), i;
+        if (nl == 0 || nl >= MAXVARLEN) return -1;
+        for (i = 0; i < nl; i++) name[i] = mytoupper(p[i]);
+        s = NameFind(name, nl, NameHash(name, nl), (1 << NK_SUB) | (1 << NK_FUN));
+        // it must also be the kind asked for: a SUB or CSUB for a statement
+        // (type 0), a FUNCTION for an expression. A name is never both.
+        if (s == NULL || s->kind != (type ? NK_FUN : NK_SUB)) return -1;
+        return (int)s->target;
+    }
 
     unsigned char *p1, *p2;
     int i;
@@ -932,6 +1448,136 @@ int MMB_HOT_FUNC(FindSubFun)(unsigned char * p, int type) {
         if ((*p1 == '$' && *p2 == '$') || (*p1 == '%' && *p2 == '%') || (*p1 == '!' && *p2 == '!') || (!isnamechar(*p1) && !isnamechar(*p2))) return i; // found it !
     }
     return -1;
+}
+
+/* A SUB's or FUNCTION's parameter list as DefinedSubFun reads it, read on its
+   first call by the code that read it on every call, and kept with the name
+   index (freed and forgotten with it). The layouts are packed one after
+   another into blocks of SL_BLOCK bytes, taken as they are needed and linked
+   through their first word; SubLay has an entry per SUB of the program. */
+#define SL_BYVAL 1
+#define SL_BYREF 2
+#define SL_BLOCK 1024
+struct s_subparam {
+    unsigned char * name; // the parameter's text as findvar is given it (to its AS, terminated)
+    int type;             // its AS type, or T_NOTYPE
+    int structarg;        // g_StructArg as reading that type left it
+    int by;               // SL_BYVAL, SL_BYREF or 0
+};
+struct s_sublayout {
+    unsigned char * def;   // subfun[] as it was read (a stale layout is read again)
+    unsigned char * body;  // the body's first statement
+    int argc2;             // makeargs' count for the parameter list
+    struct s_subparam p[]; // each parameter, (argc2 + 1) / 2 of them
+};
+static struct s_sublayout ** SubLay; // per subfun[] index (SubLayN of them), NULL = not read yet
+static int SubLayN;
+static int SubLayNone;              // no memory for the table: every call reads its definition
+static unsigned char * SubLayBlock; // the newest block, or NULL
+static unsigned char * SubLayNext;  // where in it the next layout goes
+static int SubLayRoom;              // and the bytes left after that
+
+static void SubLayoutForget(void) {
+    SubLay = NULL;
+    SubLayN = 0;
+    SubLayNone = 0;
+    SubLayBlock = NULL;
+    SubLayRoom = 0;
+}
+
+static void SubLayoutFree(void) {
+    unsigned char *b = SubLayBlock, *older;
+    while (b != NULL) {
+        older = *(unsigned char **)b;
+        FreeMemory(b);
+        b = older;
+    }
+    if (SubLay != NULL) FreeMemory((unsigned char *)SubLay);
+    SubLayoutForget();
+}
+
+// room for a layout of size bytes in the blocks (a new block if the newest has
+// too little left), or NULL if there is no memory for one
+static struct s_sublayout * SubLayoutPlace(int size) {
+    size = (size + (int)sizeof(void *) - 1) & ~((int)sizeof(void *) - 1);
+    if (size > SubLayRoom) {
+        int n = size + (int)sizeof(void *) > SL_BLOCK ? size + (int)sizeof(void *) : SL_BLOCK;
+        unsigned char * b = TryGetMemory(n);
+        if (b == NULL) return NULL;
+        *(unsigned char **)b = SubLayBlock;
+        SubLayBlock = b;
+        SubLayNext = b + sizeof(void *);
+        SubLayRoom = n - (int)sizeof(void *);
+    }
+    SubLayNext += size;
+    SubLayRoom -= size;
+    return (struct s_sublayout *)(SubLayNext - size);
+}
+
+// The parameter list at p of subfun[index], read as DefinedSubFun read it,
+// errors and all (in the argument buffers it passes); kept if there is
+// memory, else in temporary memory at the caller's level for this call.
+static struct s_sublayout * MIPS16 SubLayoutBuild(int index, unsigned char * p, unsigned char * argbuf2, unsigned char ** argv2) {
+    struct s_sublayout * L = NULL;
+    unsigned char *q, *tp, *names = NULL;
+    int argc2 = 0, i, n, size, pass, by, type;
+    if (*p) makeargs(&p, MAX_ARG_COUNT, argbuf2, argv2, &argc2, (*p == '(') ? (unsigned char *)"(," : (unsigned char *)",");
+    if (argc2 && (argc2 & 1) == 0) error("Argument list");
+    n = (argc2 + 1) / 2;
+    size = (int)(sizeof(struct s_sublayout) + n * sizeof(struct s_subparam));
+    // twice: reading (every error raised) and sizing, then filling
+    for (pass = 0; pass < 2; pass++) {
+        for (i = 0; i < argc2; i += 2) {
+            q = argv2[i];
+            skipspace(q);
+            by = 0;
+            if (toupper(*q) == 'B' && toupper(*(q + 1)) == 'Y') {
+                if ((checkstring(q + 2, (unsigned char *)"VAL")) != NULL) {
+                    by = SL_BYVAL;
+                    q += 5; // skip to the variable start
+                } else if ((checkstring(q + 2, (unsigned char *)"REF")) != NULL) {
+                    by = SL_BYREF;
+                    q += 5;
+                }
+            }
+            type = T_NOTYPE;
+            tp = skipvar(q, false); // point to after the variable
+            skipspace(tp);
+            if (*tp == tokenAS) {                          // are we using Microsoft syntax (eg, AS INTEGER)?
+                CheckIfTypeSpecified(tp + 1, &type, true); // and get the type
+                if (!(type & T_IMPLIED)) error("Variable type");
+            } else
+                tp = q + strlen((char *)q); // (the text findvar is given ends at AS, or at the end)
+            if (pass == 0)
+                size += (int)(tp - q) + 1;
+            else {
+                struct s_subparam * sp = &L->p[i >> 1];
+                memcpy(names, q, tp - q);
+                names[tp - q] = 0;
+                sp->name = names;
+                names += tp - q + 1;
+                sp->type = type;
+                sp->structarg = g_StructArg; // (what the AS type left, as findvar was given it)
+                sp->by = by;
+            }
+        }
+        if (pass == 0) {
+            if (SubLay == NULL && !SubLayNone) {
+                for (SubLayN = 0; SubLayN < MAXSUBFUN && subfun[SubLayN] != NULL; SubLayN++);
+                if ((SubLay = (struct s_sublayout **)TryGetMemory(SubLayN * sizeof(*SubLay))) == NULL) SubLayNone = 1;
+            }
+            // a stale layout (subfun[] has changed) is replaced, its space
+            // left until the blocks are freed
+            if (SubLay != NULL && index < SubLayN) L = SubLay[index] = SubLayoutPlace(size);
+            if (L == NULL) L = (struct s_sublayout *)GetTempMemory(size); // at the caller's level: gone at the end of its statement
+            L->def = subfun[index];
+            L->argc2 = argc2;
+            names = (unsigned char *)&L->p[n];
+        }
+    }
+    skipelement(p); // point to the body of the sub/fun
+    L->body = p;
+    return L;
 }
 
 // This function is responsible for executing a defined subroutine or function.
@@ -965,6 +1611,7 @@ void MIPS16 MMB_DISPATCH_FUNC(DefinedSubFun)(int isfun, unsigned char * cmd, int
         unsigned char * s; // pointer to the allocated memory if it is a string
     } * argval;
     int * argVarIndex;
+    struct s_sublayout * L; // the definition's parameter list, as read on its first call
 
     // Errors generated after gosubindex is incremented need to restore the original value
     // Any variables created if LocalIndex was incremented also need to be cleared
@@ -1026,6 +1673,15 @@ void MIPS16 MMB_DISPATCH_FUNC(DefinedSubFun)(int isfun, unsigned char * cmd, int
     skipspace(tp);
     skipspace(p);
 
+    // a SUB or CSUB called with its arguments in brackets, MySub(a, b): nothing may follow the
+    // closing bracket, or MySub (a - b) \ 8 - 1 would pass a - b and drop the rest, as MySub (a), b
+    // would drop b. (A FUNCTION's bracket is followed by the rest of its expression.)
+    if (!isfun && *tp == '(') {
+        CurrentLinePtr = CallersLinePtr; // the error is the caller's
+        checkend(getclosebracket(tp) + 1);
+        CurrentLinePtr = SubLinePtr;
+    }
+
     // similar if this is a CSUB
     CommandToken tkn = commandtbl_decode(SubLinePtr);
     if (tkn == cmdCSUB) {
@@ -1041,7 +1697,7 @@ void MIPS16 MMB_DISPATCH_FUNC(DefinedSubFun)(int isfun, unsigned char * cmd, int
 #define buffneeded MAX_ARG_COUNT * (sizeof(union u_argval) + 2 * sizeof(int) + 3 * sizeof(unsigned char *) + sizeof(unsigned char)) + 2 * STRINGSIZE
     // allocate memory for processing the arguments
     argval = GetSystemMemory(buffneeded);
-    DefinedSubFunMem = (uint32_t)argval; //save pointer to memory for cleanup on error
+    DefinedSubFunMem = (uintptr_t)argval; //save pointer to memory for cleanup on error
     argtype = (void *)argval + MAX_ARG_COUNT * sizeof(union u_argval);
     argVarIndex = (void *)argtype + MAX_ARG_COUNT * sizeof(int);
     argbuf1 = (void *)argVarIndex + MAX_ARG_COUNT * sizeof(int);
@@ -1055,13 +1711,12 @@ void MIPS16 MMB_DISPATCH_FUNC(DefinedSubFun)(int isfun, unsigned char * cmd, int
     argc1 = 0;
     if (*tp) makeargs(&tp, MAX_ARG_COUNT, argbuf1, argv1, &argc1, (*tp == '(') ? (unsigned char *)"(," : (unsigned char *)",");
 
-    // split up the arguments in the definition
+    // the arguments in the definition, as read on its first call
     CurrentLinePtr = SubLinePtr; // any errors must be at the definition
-    argc2 = 0;
-    if (*p) makeargs(&p, MAX_ARG_COUNT, argbuf2, argv2, &argc2, (*p == '(') ? (unsigned char *)"(," : (unsigned char *)",");
+    L = SubLay != NULL && index < SubLayN && SubLay[index] != NULL && SubLay[index]->def == subfun[index] ? SubLay[index] : SubLayoutBuild(index, p, argbuf2, argv2);
+    argc2 = L->argc2;
 
     // error checking
-    if (argc2 && (argc2 & 1) == 0) error("Argument list");
     CurrentLinePtr = CallersLinePtr; // report errors at the caller
     if (argc1 > argc2 || (argc1 && (argc1 & 1) == 0)) error("Argument list");
 
@@ -1078,7 +1733,7 @@ void MIPS16 MMB_DISPATCH_FUNC(DefinedSubFun)(int isfun, unsigned char * cmd, int
                 if (!(FindSubFun(argv1[i], 1) >= 0 && strchr((char *)argv1[i], '(') != NULL)) {
                     // yes, this is a valid variable.  set argvalue to point to the variable's data and argtype to its type
                     argval[i].s = findvar(argv1[i], V_FIND | V_EMPTY_OK); // get a pointer to the variable's data
-                    argtype[i] = g_vartbl[g_VarIndex].type;               // and the variable's type
+                    argtype[i] = VREC(g_VarIndex)->type;                  // and the variable's type
                     argVarIndex[i] = g_VarIndex;
                     if (argtype[i] & T_CONST) {
                         argtype[i] = 0; // we don't want to point to a constant
@@ -1088,35 +1743,26 @@ void MIPS16 MMB_DISPATCH_FUNC(DefinedSubFun)(int isfun, unsigned char * cmd, int
                 }
             }
 
-            // check for BYVAL or BYREF in sub/fun definition
+            // BYVAL or BYREF in the sub/fun definition (as read on its first call)
             argbyref[i] = 0;
-            skipspace(argv2[i]);
-            if (toupper(*argv2[i]) == 'B' && toupper(*(argv2[i] + 1)) == 'Y') {
-                if ((checkstring(argv2[i] + 2, (unsigned char *)"VAL")) != NULL) { // if BYVAL
-                    //Only if not an array remove any pointer flag in the caller
-                    argtype[i] = 0;
+            if (L->p[i >> 1].by == SL_BYVAL) {
+                //Only if not an array remove any pointer flag in the caller
+                argtype[i] = 0;
 
-                    // Trap an array but not an array element
-                    if (g_vartbl[argVarIndex[i]].dims[0] > 0) {
-                        /* See if we have an array or an array element */
-                        tp = argv1[i];
-                        do {
-                            tp++;
-                        } while (*tp != '('); // We should find a '(' because it must be an array or and array element to get here
+                // Trap an array but not an array element
+                if (VREC(argVarIndex[i])->dims[0] > 0) {
+                    /* See if we have an array or an array element */
+                    tp = argv1[i];
+                    do {
                         tp++;
-                        skipspace(tp);
-                        if (*tp == ')') error("Array as BYVAL not allowed $", argv1[i]);
-                    }
-                    argv2[i] += 5; // skip to the variable start
-
-                } else {
-                    if ((checkstring(argv2[i] + 2, (unsigned char *)"REF")) != NULL) { // if BYREF
-                        if ((argtype[i] & T_PTR) == 0) error("Variable required for BYREF $", argv1[i]);
-
-                        argv2[i] += 5; // skip to the variable start
-                        argbyref[i] = 1;
-                    }
+                    } while (*tp != '('); // We should find a '(' because it must be an array or and array element to get here
+                    tp++;
+                    skipspace(tp);
+                    if (*tp == ')') error("Array as BYVAL not allowed $", argv1[i]);
                 }
+            } else if (L->p[i >> 1].by == SL_BYREF) {
+                if ((argtype[i] & T_PTR) == 0) error("Variable required for BYREF $", argv1[i]);
+                argbyref[i] = 1;
             }
 
             // if argument is present and is not a pointer to a variable then evaluate it as an expression
@@ -1136,49 +1782,42 @@ void MIPS16 MMB_DISPATCH_FUNC(DefinedSubFun)(int isfun, unsigned char * cmd, int
     // now we step through the parameters in the definition of the sub/fun
     // for each one we create the local variable and compare its type to that supplied in the callers list
     CurrentLinePtr = SubLinePtr; // any errors must be at the definition
+    if (CallersLinePtr == NULL && g_LocalIndex == 0 && g_hashlistpointer) {
+        /* A call typed at the prompt, over the locals an error or a break left
+         * in a SUB or FUNCTION on the level this call takes: that call is over,
+         * and CONTINUE cannot go back into it. (Not at the prompt itself:
+         * CONTINUE after a break needs them, and its loops.) */
+        ClearVars(1, true);
+        ContinuePoint = NULL;
+    }
     g_LocalIndex++;
-    for (i = 0; i < argc2; i += 2) { // count through the arguments in the definition of the sub/fun
-        ArgType = T_NOTYPE;
-        //skip BYVAL/BYREF keywords
-        if (toupper(*argv2[i]) == 'B' && toupper(*(argv2[i] + 1)) == 'Y') {
-            if ((checkstring(argv2[i] + 2, (unsigned char *)"VAL")) != NULL) {
-                argv2[i] += 5;
-            } else if ((checkstring(argv2[i] + 2, (unsigned char *)"REF")) != NULL) { // if BYREF
-                argv2[i] += 5;                                                        // skip to the variable start
-            }
-        }
-
-        tp = skipvar(argv2[i], false); // point to after the variable
-        skipspace(tp);
-        if (*tp == tokenAS) {                              // are we using Microsoft syntax (eg, AS INTEGER)?
-            *tp++ = 0;                                     // terminate the string and step over the AS token
-            tp = CheckIfTypeSpecified(tp, &ArgType, true); // and get the type
-            if (!(ArgType & T_IMPLIED)) error("Variable type");
-        }
+    for (i = 0; i < argc2; i += 2) {                                   // count through the arguments in the definition of the sub/fun
+        ArgType = L->p[i >> 1].type;                                   // its AS type, as read on the first call
+        if (ArgType != T_NOTYPE) g_StructArg = L->p[i >> 1].structarg; // as reading the type left it
         ArgType |= (V_FIND | V_DIM_VAR | V_LOCAL | V_EMPTY_OK);
-        tp = findvar(argv2[i], ArgType);                              // declare the local variable
-        if (g_vartbl[g_VarIndex].dims[0] > 0) error("Argument list"); // if it is an array it must be an empty array
+        tp = findvar(L->p[i >> 1].name, ArgType);                  // declare the local variable
+        if (VREC(g_VarIndex)->dims[0] > 0) error("Argument list"); // if it is an array it must be an empty array
 
         CurrentLinePtr = CallersLinePtr; // report errors at the caller
 
         // if the definition called for an array, special processing and checking will be required
-        if (g_vartbl[g_VarIndex].dims[0] == -1) {
+        if (VREC(g_VarIndex)->dims[0] == -1) {
             int j;
-            if (g_vartbl[argVarIndex[i]].dims[0] == 0) error("Expected an array");
-            if (TypeMask(g_vartbl[g_VarIndex].type) != TypeMask(argtype[i])) error("Incompatible type: $", argv1[i]);
-            g_vartbl[g_VarIndex].val.s = NULL;
+            if (VREC(argVarIndex[i])->dims[0] == 0) error("Expected an array");
+            if (TypeMask(VREC(g_VarIndex)->type) != TypeMask(argtype[i])) error("Incompatible type: $", argv1[i]);
+            VREC(g_VarIndex)->val.s = NULL;
             for (j = 0; j < MAXDIM; j++) // copy the dimensions of the supplied variable into our local variable
-                g_vartbl[g_VarIndex].dims[j] = g_vartbl[argVarIndex[i]].dims[j];
+                VREC(g_VarIndex)->dims[j] = VREC(argVarIndex[i])->dims[j];
         }
 
         // if this is a pointer check and the type is NOT the same as that requested in the sub/fun definition
-        if ((argtype[i] & T_PTR) && TypeMask(g_vartbl[g_VarIndex].type) != TypeMask(argtype[i])) {
+        if ((argtype[i] & T_PTR) && TypeMask(VREC(g_VarIndex)->type) != TypeMask(argtype[i])) {
             if (argbyref[i]) error("BYREF requires same types: $", argv1[i]);
-            if ((TypeMask(g_vartbl[g_VarIndex].type) & T_STR) || (TypeMask(argtype[i]) & T_STR))
+            if ((TypeMask(VREC(g_VarIndex)->type) & T_STR) || (TypeMask(argtype[i]) & T_STR))
                 error("Incompatible type: $", argv1[i]);
             // make this into an ordinary argument
-            if (g_vartbl[argVarIndex[i]].type & T_PTR) {
-                argval[i].i = *g_vartbl[argVarIndex[i]].val.ia; // get the value if the supplied argument is a pointer
+            if (VREC(argVarIndex[i])->type & T_PTR) {
+                argval[i].i = *VREC(argVarIndex[i])->val.ia; // get the value if the supplied argument is a pointer
             } else {
                 argval[i].i = *(int64_t *)argval[i].s; // get the value if the supplied argument is an ordinary variable
             }
@@ -1188,26 +1827,26 @@ void MIPS16 MMB_DISPATCH_FUNC(DefinedSubFun)(int isfun, unsigned char * cmd, int
         // if this is a pointer (note: at this point the caller type and the required type must be the same)
         if (argtype[i] & T_PTR) {
             // the argument supplied was a variable so we must setup the local variable as a pointer
-            if ((g_vartbl[g_VarIndex].type & T_STR) && g_vartbl[g_VarIndex].val.s != NULL) {
-                FreeMemorySafe((void **)&g_vartbl[g_VarIndex].val.s); // free up the local variable's memory if it is a pointer to a string
+            if ((VREC(g_VarIndex)->type & T_STR) && VREC(g_VarIndex)->val.s != NULL) {
+                if (!VAR_INLINE_STR(VREC(g_VarIndex))) FreeMemorySafe((void **)&VREC(g_VarIndex)->val.s); // free up the local variable's memory if it is a pointer to a string
             }
-            g_vartbl[g_VarIndex].val.s = argval[i].s;                  // point to the data of the variable supplied as an argument
-            g_vartbl[g_VarIndex].type |= T_PTR;                        // set the type to a pointer
-            g_vartbl[g_VarIndex].size = g_vartbl[argVarIndex[i]].size; // just in case it is a string copy the size
+            VREC(g_VarIndex)->val.s = argval[i].s;               // point to the data of the variable supplied as an argument
+            VREC(g_VarIndex)->type |= T_PTR;                     // set the type to a pointer
+            VREC(g_VarIndex)->size = VREC(argVarIndex[i])->size; // just in case it is a string copy the size
             // this is not a pointer
         } else if (argtype[i] != 0) { // in getting the memory argtype[] is initialised to zero
             // the parameter was an expression or a just straight variables with different types (therefore not a pointer))
-            if ((g_vartbl[g_VarIndex].type & T_STR) && (argtype[i] & T_STR)) { // both are a string
-                Mstrcpy(g_vartbl[g_VarIndex].val.s, argval[i].s);
+            if ((VREC(g_VarIndex)->type & T_STR) && (argtype[i] & T_STR)) { // both are a string
+                Mstrcpy(VREC(g_VarIndex)->val.s, argval[i].s);
                 FreeMemorySafe((void **)&argval[i].s);
-            } else if ((g_vartbl[g_VarIndex].type & T_NBR) && (argtype[i] & T_NBR)) // both are a float
-                g_vartbl[g_VarIndex].val.f = argval[i].f;
-            else if ((g_vartbl[g_VarIndex].type & T_NBR) && (argtype[i] & T_INT)) // need a float but supplied an integer
-                g_vartbl[g_VarIndex].val.f = argval[i].i;
-            else if ((g_vartbl[g_VarIndex].type & T_INT) && (argtype[i] & T_INT)) // both are integers
-                g_vartbl[g_VarIndex].val.i = argval[i].i;
-            else if ((g_vartbl[g_VarIndex].type & T_INT) && (argtype[i] & T_NBR)) // need an integer but was supplied with a float
-                g_vartbl[g_VarIndex].val.i = FloatToInt64(argval[i].f);
+            } else if ((VREC(g_VarIndex)->type & T_NBR) && (argtype[i] & T_NBR)) // both are a float
+                VREC(g_VarIndex)->val.f = argval[i].f;
+            else if ((VREC(g_VarIndex)->type & T_NBR) && (argtype[i] & T_INT)) // need a float but supplied an integer
+                VREC(g_VarIndex)->val.f = argval[i].i;
+            else if ((VREC(g_VarIndex)->type & T_INT) && (argtype[i] & T_INT)) // both are integers
+                VREC(g_VarIndex)->val.i = argval[i].i;
+            else if ((VREC(g_VarIndex)->type & T_INT) && (argtype[i] & T_NBR)) // need an integer but was supplied with a float
+                VREC(g_VarIndex)->val.i = FloatToInt64(argval[i].f);
             else
                 error("Incompatible type: $", argv1[i]);
         }
@@ -1220,8 +1859,7 @@ void MIPS16 MMB_DISPATCH_FUNC(DefinedSubFun)(int isfun, unsigned char * cmd, int
     // if it is a defined command we simply point to the first statement in our command and allow ExecuteProgram() to carry on as before
     // exit from the sub is via cmd_return which will decrement g_LocalIndex
     if (!isfun) {
-        skipelement(p);
-        nextstmt = p; // point to the body of the subroutine
+        nextstmt = L->body; // point to the body of the subroutine
         return;
     }
 
@@ -1234,21 +1872,21 @@ void MIPS16 MMB_DISPATCH_FUNC(DefinedSubFun)(int isfun, unsigned char * cmd, int
     //   - Return to the expression parser
     g_StructArg = SavedStructArg;              // restore struct-idx so findvar allocates struct_size bytes
     tp = findvar(fun_name, FunType | V_FUNCT); // declare the local variable
-    FunType = g_vartbl[g_VarIndex].type;
+    FunType = VREC(g_VarIndex)->type;
     int FunStructType = -1; // struct-type idx iff FunType & T_STRUCT
     if (FunType & T_STR) {
-        FreeMemorySafe((void **)&g_vartbl[g_VarIndex].val.s); // free the memory if it is a string
-        g_vartbl[g_VarIndex].type |= T_PTR;
-        g_LocalIndex--;                                              // allocate the memory at the previous level
-        g_vartbl[g_VarIndex].val.s = tp = GetTempMemory(STRINGSIZE); // and use our own memory
+        if (!VAR_INLINE_STR(VREC(g_VarIndex))) FreeMemorySafe((void **)&VREC(g_VarIndex)->val.s); // free the memory if it is a string
+        VREC(g_VarIndex)->type |= T_PTR;
+        g_LocalIndex--;                                           // allocate the memory at the previous level
+        VREC(g_VarIndex)->val.s = tp = GetTempMemory(STRINGSIZE); // and use our own memory
         g_LocalIndex++;
     } else if (FunType & T_STRUCT) {
-        FunStructType = (int)g_vartbl[g_VarIndex].size; // struct-idx lives in .size for T_STRUCT
+        FunStructType = (int)VREC(g_VarIndex)->size; // struct-idx lives in .size for T_STRUCT
         // tp already points at the struct's backing buffer (val.s) — that's
         // what findvar returns for a V_DIM_VAR struct local.  Body code
         // writes fields there; we copy out to temp memory after ExecuteProgram.
     }
-    skipelement(p); // point to the body of the function
+    p = L->body; // point to the body of the function
 
     ttp = nextstmt; // save the globals used by commands
     tcmdtoken = cmdtoken;
@@ -1625,14 +2263,14 @@ void MIPS16 tokenise(int console) {
 
             // next test if it is a label
             if (labelvalid && isnamestart(*p)) {
-                for (i = 0, tp = p + 1; i < MAXVARLEN - 1; i++, tp++)
-                    if (!isnamechar(*tp)) break;               // search for the first invalid char
-                if (*tp == ':') {                              // Yes !!  It is a label
-                    labelvalid = false;                        // we do not want any more labels
-                    *op++ = T_LABEL;                           // insert the token
-                    *op++ = tp - p;                            // insert the length of the label
-                    for (i = tp - p; i > 0; i--) *op++ = *p++; // copy the label
-                    p++;                                       // step over the terminating colon
+                for (i = 0, tp = p + 1; i < MAXVARLEN - 2; i++, tp++) // at most 31 characters
+                    if (!isnamechar(*tp)) break;                      // search for the first invalid char
+                if (*tp == ':') {                                     // Yes !!  It is a label
+                    labelvalid = false;                               // we do not want any more labels
+                    *op++ = T_LABEL;                                  // insert the token
+                    *op++ = tp - p;                                   // insert the length of the label
+                    for (i = tp - p; i > 0; i--) *op++ = *p++;        // copy the label
+                    p++;                                              // step over the terminating colon
                     continue;
                 }
             }
@@ -1830,11 +2468,14 @@ unsigned char * getFstring(unsigned char * p) {
     for (int i = 1; i <= *tp; i++)
         if (tp[i] == '\\') tp[i] = '/';
     if ((toupper(tp[1]) == 'A' || toupper(tp[1]) == 'B' || toupper(tp[1]) == 'C') && tp[2] == ':' && !(tp[3] == '/')) {
+        if (tp[0] >= MAXSTRLEN) error("Pathname too long"); // no room for the '/'
         memmove(&tp[4], &tp[3], tp[0] - 2);
         tp[3] = '/';
         tp[0]++;
     }
     MtoC(tp);
+    // the path buffers are char[FF_MAX_LFN]
+    if (strlen((char *)tp) >= FF_MAX_LFN) error("Filename > % characters", FF_MAX_LFN - 1);
     return tp;
 }
 
@@ -1910,6 +2551,28 @@ unsigned char MIPS16 MMB_HOT_FUNC (*doexpr)(unsigned char * p, MMFLOAT * fa, int
         else
             p = doexpr(p, &fa2, &ia2, &sa2, &o2, &t2);
     }
+}
+
+// MULSHR(a, b, bits) has no token (the function table is full): a six-letter
+// name p, followed by a bracket, is the built-in when it is MULSHR without a
+// suffix and the program has no array (nor FUNCTION, checked before) of that
+// name. Kept out of line: getvalue runs from RAM on some builds.
+static int __attribute__((noinline)) IsBuiltinMulShr(unsigned char * p) {
+    if (strncasecmp((char *)p, "MULSHR", 6) != 0) return 0;
+    return findvar((unsigned char *)"MULSHR()", V_FIND | V_EMPTY_OK | V_NOFIND_NULL) == NULL;
+}
+
+// The value of the built-in MULSHR whose opening bracket is at tp.
+static int64_t __attribute__((noinline)) BuiltinMulShr(unsigned char * tp) {
+    unsigned char * close = getclosebracket(tp);
+    unsigned char * ep = GetTempMemory(STRINGSIZE);
+    memcpy(ep, tp + 1, close - tp - 1);
+    ep[close - tp - 1] = 0;
+    getargs(&ep, 5, (unsigned char *)",");
+    if (argc != 5) error("Argument count");
+    int64_t a = getinteger(argv[0]);
+    int64_t b = getinteger(argv[2]);
+    return mm_mulshr(a, b, (int)getinteger(argv[4]));
 }
 
 // get a value, either from a constant, function or variable
@@ -2032,6 +2695,9 @@ unsigned char MIPS16 MMB_HOT_FUNC (*getvalue)(unsigned char * p, MMFLOAT * fa, i
                 unsigned char * SaveCurrentLinePtr = CurrentLinePtr; // in case the code in DefinedSubFun messes with this
                 DefinedSubFun(true, p, i, &f, &i64, &s, &t);
                 CurrentLinePtr = SaveCurrentLinePtr;
+            } else if (*tp == '(' && tp - p == 6 && IsBuiltinMulShr(p)) {
+                i64 = BuiltinMulShr(tp);
+                t = T_INT;
             } else {
                 s = (unsigned char *)findvar(p, V_FIND); // if it is a string then the string pointer is automatically set
                 // Struct member read: g_StructMemberType was set by the findvar
@@ -2044,13 +2710,13 @@ unsigned char MIPS16 MMB_HOT_FUNC (*getvalue)(unsigned char * p, MMFLOAT * fa, i
                     // struct type index when the member is T_STRUCT (set by
                     // FindStructMember from the member's .size field).
                     g_ExprStructType = (t == T_STRUCT) ? g_StructMemberSize : -1;
-                } else if (g_vartbl[g_VarIndex].type & T_STRUCT) {
+                } else if (VREC(g_VarIndex)->type & T_STRUCT) {
                     // Whole-struct expression (scalar struct or struct array
                     // element with no trailing member access).
                     t = T_STRUCT;
-                    g_ExprStructType = (int)g_vartbl[g_VarIndex].size;
+                    g_ExprStructType = (int)VREC(g_VarIndex)->size;
                 } else {
-                    t = TypeMask(g_vartbl[g_VarIndex].type);
+                    t = TypeMask(VREC(g_VarIndex)->type);
                     g_ExprStructType = -1;
                 }
                 if (t & T_NBR) f = (*(MMFLOAT *)s);
@@ -2247,6 +2913,8 @@ unsigned char MIPS16 * findline(int nbr, int mustfind) {
     unsigned char * p;
     unsigned char * next;
     int i, j = 0;
+    if (mustfind && NameIndex != NULL && NameProg == ProgMemory && (p = LineFind(nbr)) != NULL)
+        return p; // (a target the index has: see LineTargets)
     p = ProgMemory;
     next = LibMemory;
     if (Option.LIBRARY_FLASH_SIZE == MAX_PROG_SIZE) {
@@ -2301,17 +2969,9 @@ unsigned char MIPS16 * findline(int nbr, int mustfind) {
 }
 // search through program memory looking for a label.
 // returns a pointer to the T_NEWLINE token or throws an error if not found.
-// non cached version.
-//
-// rp2350 has the funtbl[] hash populated by PrepareProgram's finalize
-// port hook — the port_try_find_label_hash hook walks the probe
-// chain.  Rp2040 and host don't maintain the hash, so the hook
-// returns 0 and we fall through to the linear ProgMemory scan.
-extern int port_try_find_label_hash(unsigned char * labelptr, unsigned char ** out_ptr);
+// A label is global: one name, one line, in the library or the program. The
+// name index answers; without one, the library and the program are walked.
 unsigned char MIPS16 * findlabel(unsigned char * labelptr) {
-    unsigned char * result;
-    if (port_try_find_label_hash(labelptr, &result)) return result;
-
     char *p, *lastp = (char *)ProgMemory + 1;
     char * next;
     int i, j = 0;
@@ -2320,12 +2980,23 @@ unsigned char MIPS16 * findlabel(unsigned char * labelptr) {
     // first, just exit we have a NULL argument
     if (labelptr == NULL) return NULL;
 
+    if (NameIndex != NULL && NameProg == ProgMemory) {
+        unsigned char name[MAXVARLEN];
+        struct s_nameslot * s;
+        int ll = 1;
+        while (isnamechar(labelptr[ll])) ll++;        // (the first character is already known to start a label)
+        if (ll >= MAXVARLEN) error("Label too long"); // a label is at most 31 characters
+        for (i = 0; i < ll; i++) name[i] = mytoupper(labelptr[i]);
+        if ((s = NameFind(name, ll, NameHash(name, ll), 1 << NK_LABEL)) == NULL) error("Cannot find label");
+        return (unsigned char *)s->target;
+    }
+
     // convert the label to the token format and load into label[]
     // this assumes that the first character has already been verified as a valid label character
     label[1] = *labelptr++;
     for (i = 2;; i++) {
-        if (!isnamechar(*labelptr)) break;          // the end of the label
-        if (i > MAXVARLEN) error("Label too long"); // too long, not a correctly formed label
+        if (!isnamechar(*labelptr)) break;           // the end of the label
+        if (i >= MAXVARLEN) error("Label too long"); // a label is at most 31 characters
         label[i] = *labelptr++;
     }
     label[0] = i - 1; // the length byte
@@ -2416,7 +3087,7 @@ int MIPS16 CountLines(unsigned char * target) {
         }
 
         if (*p == T_LABEL) {
-            p += p[0] + 2; // still looking! skip over the label
+            p += p[1] + 2; // still looking! skip over the label (p[1] is its length)
             continue;
         }
 
@@ -2458,7 +3129,7 @@ void MIPS16 MMB_HOT_FUNC (*findvar)(unsigned char * p, int action) {
     void * mptr;
     //    int hashIndex=0;
     int GlobalhashIndex, OriginalGlobalHash;
-    int LocalhashIndex, OriginalLocalHash;
+    int LocalhashIndex;
     uint32_t hash = FNV_offset_basis;
     char *tp, *ip;
     int dim[MAXDIM] = {0}, dnbr;
@@ -2484,6 +3155,10 @@ void MIPS16 MMB_HOT_FUNC (*findvar)(unsigned char * p, int action) {
         *s++ = u;
         if (++namelen > MAXVARLEN) error("Variable name too long");
     } while (isnamechar(*p));
+    // a name is at most MAXVARLEN-1 (31) characters, so its entry always ends
+    // in a zero; only a dotted name (a STATIC's SUBNAME.VAR, the two up to 31
+    // together, or a structure member path) may be 32
+    if (namelen == MAXVARLEN && memchr(name, '.', MAXVARLEN) == NULL) error("Variable name too long");
     hash %= MAXVARHASH; //scale 0-255
 
     if (namelen != MAXVARLEN) *s = 0;
@@ -2540,7 +3215,7 @@ void MIPS16 MMB_HOT_FUNC (*findvar)(unsigned char * p, int action) {
             if (struct_idx >= 0) {
                 int member_type = 0;
                 void * result = ResolveStructMember(
-                    (unsigned char *)g_vartbl[struct_vindex].val.s,
+                    (unsigned char *)VREC(struct_vindex)->val.s,
                     struct_idx,
                     membername_buf,
                     &p,
@@ -2576,67 +3251,46 @@ void MIPS16 MMB_HOT_FUNC (*findvar)(unsigned char * p, int action) {
                 int targ = T_NOTYPE;
                 evaluate(argv[i], &f, &in, (unsigned char **)&s, &targ, false); // get the value and type of the argument
                 if (targ == T_STR) dnbr = MAXDIM;                               // force an error to be thrown later (with the correct message)
-                if (targ == T_NBR) in = FloatToInt32(f);
+                if (targ == T_NBR)
+                    in = FloatToInt32(f);
+                else if (targ == T_INT && in != (int)in)
+                    error("Index out of bounds"); // too big for any array: must not wrap to a small index
                 dim[i / 2] = in;
                 if (dim[i / 2] < g_OptionBase) error("Dimensions");
             }
+            // an index that read a struct member left its type here: it is not this variable's
+            g_StructMemberType = 0;
+            g_StructMemberOffset = 0;
+            g_StructMemberSize = 0;
         }
     }
 
     // we now have the variable name and, if it is an array, the parameters
     // search the table looking for a match
 
-    LocalhashIndex = hash;
-    OriginalLocalHash = LocalhashIndex - 1;
-    if (OriginalLocalHash < 0) OriginalLocalHash += MAXVARS / 2;
+    LocalhashIndex = -1;
     localifree = -1;
-    GlobalhashIndex = hash + MAXVARS / 2;
+    GlobalhashIndex = hash + MAXLOCALVARS;
     OriginalGlobalHash = GlobalhashIndex - 1;
-    if (OriginalGlobalHash < MAXVARS / 2) OriginalGlobalHash += MAXVARS / 2;
+    if (OriginalGlobalHash < MAXLOCALVARS) OriginalGlobalHash += MAXGLOBALVARS;
     globalifree = -1;
     tmp = -1;
     if (g_LocalIndex) { //search
-        if (g_vartbl[LocalhashIndex].type == T_NOTYPE) {
-            localifree = LocalhashIndex;
-        } else {
-            while (g_vartbl[LocalhashIndex].name[0] != 0) {
-                ip = (char *)name;
-                tp = (char *)g_vartbl[LocalhashIndex].name;
-                if (g_vartbl[LocalhashIndex].type == T_BLOCKED) tmp = LocalhashIndex;
-                if (*ip++ == *tp++) { // preliminary quick check
-                    j = namelen - 1;
-                    while (j > 0 && *ip == *tp) { // compare each letter
-                        j--;
-                        ip++;
-                        tp++;
-                    }
-                    if (j == 0 && (*(char *)tp == 0 || namelen == MAXVARLEN)) {    // found a matching name
-                        if (g_vartbl[LocalhashIndex].level == g_LocalIndex) break; //matching global while not in a subroutine
-                    }
-                }
-                LocalhashIndex++;
-                LocalhashIndex %= MAXVARS / 2;
-                if (LocalhashIndex == OriginalLocalHash) error("Too many local variables");
-            }
-            if (g_vartbl[LocalhashIndex].name[0] == 0) { // not found
-                localifree = LocalhashIndex;
-                if (tmp != -1) {
-                    localifree = tmp;
-                    g_vartbl[LocalhashIndex].type = T_NOTYPE;
-                    g_vartbl[LocalhashIndex].name[0] = 0;
-                }
-            }
-        }
-        if (g_vartbl[LocalhashIndex].name[0] == 0) { // not found in the local table so try the global
+        // this level's locals first: the top of the local stack
+        LocalhashIndex = LocalFind(name, namelen, hash);
+        if (LocalhashIndex < 0) localifree = g_localtop; // (where a new local would go)
+        // not a local here: try the global, unless a local is being made,
+        // which has no use for it
+        if (LocalhashIndex < 0 && !(action & V_LOCAL)) {
             tmp = -1;
             globalifree = -1;
-            if (g_vartbl[GlobalhashIndex].type == T_NOTYPE) {
+            if (VREC(GlobalhashIndex)->type == T_NOTYPE) {
                 globalifree = GlobalhashIndex;
             } else {
-                while (g_vartbl[GlobalhashIndex].name[0] != 0) {
+                while (VREC(GlobalhashIndex)->name[0] != 0) {
                     ip = (char *)name;
-                    tp = (char *)g_vartbl[GlobalhashIndex].name;
-                    if (g_vartbl[GlobalhashIndex].type == T_BLOCKED) tmp = GlobalhashIndex;
+                    tp = (char *)VREC(GlobalhashIndex)->name;
+                    if (VREC(GlobalhashIndex)->type == T_BLOCKED) tmp = GlobalhashIndex;
                     if (*ip++ == *tp++) { // preliminary quick check
                         j = namelen - 1;
                         while (j > 0 && *ip == *tp) { // compare each letter
@@ -2649,28 +3303,28 @@ void MIPS16 MMB_HOT_FUNC (*findvar)(unsigned char * p, int action) {
                         }
                     }
                     GlobalhashIndex++;
-                    if (GlobalhashIndex == MAXVARS) GlobalhashIndex = MAXVARS / 2;
+                    if (GlobalhashIndex == MAXVARS) GlobalhashIndex = MAXLOCALVARS;
                     if (GlobalhashIndex == OriginalGlobalHash) error("Too many global variables");
                 }
-                if (g_vartbl[GlobalhashIndex].name[0] == 0) { // not found
+                if (VREC(GlobalhashIndex)->name[0] == 0) { // not found
                     globalifree = GlobalhashIndex;
                     if (tmp != -1) {
                         globalifree = tmp;
-                        g_vartbl[GlobalhashIndex].type = T_NOTYPE;
-                        g_vartbl[GlobalhashIndex].name[0] = 0;
+                        VREC(GlobalhashIndex)->type = T_NOTYPE;
+                        VREC(GlobalhashIndex)->name[0] = 0;
                     }
                 }
             }
         }
     } else {
         localifree = 9999; //set a marker that a local variable is irrelevant
-        if (g_vartbl[GlobalhashIndex].type == T_NOTYPE) {
+        if (VREC(GlobalhashIndex)->type == T_NOTYPE) {
             globalifree = GlobalhashIndex;
         } else {
-            while (g_vartbl[GlobalhashIndex].name[0] != 0) {
+            while (VREC(GlobalhashIndex)->name[0] != 0) {
                 ip = (char *)name;
-                tp = (char *)g_vartbl[GlobalhashIndex].name;
-                if (g_vartbl[GlobalhashIndex].type == T_BLOCKED) tmp = GlobalhashIndex;
+                tp = (char *)VREC(GlobalhashIndex)->name;
+                if (VREC(GlobalhashIndex)->type == T_BLOCKED) tmp = GlobalhashIndex;
                 if (*ip++ == *tp++) { // preliminary quick check
                     j = namelen - 1;
                     while (j > 0 && *ip == *tp) { // compare each letter
@@ -2683,14 +3337,15 @@ void MIPS16 MMB_HOT_FUNC (*findvar)(unsigned char * p, int action) {
                     }
                 }
                 GlobalhashIndex++;
-                if (GlobalhashIndex == MAXVARS) GlobalhashIndex = MAXVARS / 2;
+                if (GlobalhashIndex == MAXVARS) GlobalhashIndex = MAXLOCALVARS;
+                if (GlobalhashIndex == OriginalGlobalHash) error("Too many global variables");
             }
-            if (g_vartbl[GlobalhashIndex].name[0] == 0) { // not found
+            if (VREC(GlobalhashIndex)->name[0] == 0) { // not found
                 globalifree = GlobalhashIndex;
                 if (tmp != -1) {
                     globalifree = tmp;
-                    g_vartbl[GlobalhashIndex].type = T_NOTYPE;
-                    g_vartbl[GlobalhashIndex].name[0] = 0;
+                    VREC(GlobalhashIndex)->type = T_NOTYPE;
+                    VREC(GlobalhashIndex)->name[0] = 0;
                 }
             }
         }
@@ -2707,6 +3362,7 @@ void MIPS16 MMB_HOT_FUNC (*findvar)(unsigned char * p, int action) {
     }
     // we are not declaring the variable but it may need to be created
     if (action & V_LOCAL) {
+        if (localifree >= MAXLOCALVARS) error("Too many local variables"); // (the local stack is full)
         ifree = i = localifree;
     } else if (localifree == -1) { // can only happen when a local variable has been found so we can ignore everything global
         ifree = -1;
@@ -2722,11 +3378,11 @@ void MIPS16 MMB_HOT_FUNC (*findvar)(unsigned char * p, int action) {
 
     // if we found an existing and matching variable
     // set the global g_VarIndex indicating the index in the table
-    if (ifree == -1 && g_vartbl[i].name[0] != 0) {
+    if (ifree == -1 && VREC(i)->name[0] != 0) {
         g_VarIndex = vindex = i;
 
         // check that the dimensions match
-        for (i = 0; i < MAXDIM && g_vartbl[vindex].dims[i] != 0; i++);
+        for (i = 0; i < MAXDIM && VREC(vindex)->dims[i] != 0; i++);
         if (dnbr == -1) {
             if (i == 0) error("Array dimensions");
         } else {
@@ -2734,26 +3390,26 @@ void MIPS16 MMB_HOT_FUNC (*findvar)(unsigned char * p, int action) {
         }
 
         if (vtype == 0) {
-            if (!(g_vartbl[vindex].type & (DefaultType | T_IMPLIED))) error("$ Different type already declared", name);
+            if (!(VREC(vindex)->type & (DefaultType | T_IMPLIED))) error("$ Different type already declared", name);
         } else {
-            if (!(g_vartbl[vindex].type & vtype)) error("$ Different type already declared", name);
+            if (!(VREC(vindex)->type & vtype)) error("$ Different type already declared", name);
         }
 
         // if it is a non arrayed variable or an empty array it is easy, just calculate and return a pointer to the value
-        if (dnbr == -1 || g_vartbl[vindex].dims[0] == 0) {
+        if (dnbr == -1 || VREC(vindex)->dims[0] == 0) {
             // Empty-array struct-member access (e.g. `sa().x` used by STRUCT
             // SORT / EXTRACT / INSERT / FIND).  The top-of-block `(` parse
             // didn't advance p past the `()`, so step over it here before
             // looking for a trailing dot.  Matches upstream UKTailwind 6.02
             // MMBasic.c:4215 (guarded there by STRUCTENABLED — we drop the
             // guard per docs/upstream-catchup-plan.md).
-            if (dnbr == -1 && (g_vartbl[vindex].type & T_STRUCT) && *p == '(') {
+            if (dnbr == -1 && (VREC(vindex)->type & T_STRUCT) && *p == '(') {
                 p++;
                 skipspace(p);
                 if (*p == ')') p++;
                 skipspace(p);
             }
-            if ((g_vartbl[vindex].type & T_STRUCT) && *p == '.') {
+            if ((VREC(vindex)->type & T_STRUCT) && *p == '.') {
                 p++; // skip the dot
                 skipspace(p);
                 unsigned char membername[MAXVARLEN + 1];
@@ -2765,27 +3421,27 @@ void MIPS16 MMB_HOT_FUNC (*findvar)(unsigned char * p, int action) {
                 if (*p == '$' || *p == '%' || *p == '!') p++;
                 int member_type = 0;
                 void * result = ResolveStructMember(
-                    (unsigned char *)g_vartbl[vindex].val.s,
-                    (int)g_vartbl[vindex].size,
+                    (unsigned char *)VREC(vindex)->val.s,
+                    (int)VREC(vindex)->size,
                     membername, &p, &member_type);
                 g_StructMemberType = member_type;
                 return result;
             }
-            if (g_vartbl[vindex].type & T_STRUCT)
-                return g_vartbl[vindex].val.s; // struct data lives in the allocated buffer
-            if (dnbr == -1 || g_vartbl[vindex].type & (T_PTR | T_STR))
-                return g_vartbl[vindex].val.s; // if it is a string or pointer just return the pointer to the data
-            else if (g_vartbl[vindex].type & (T_INT))
-                return &(g_vartbl[vindex].val.i); // must be an integer, point to its value
+            if (VREC(vindex)->type & T_STRUCT)
+                return VREC(vindex)->val.s; // struct data lives in the allocated buffer
+            if (dnbr == -1 || VREC(vindex)->type & (T_PTR | T_STR))
+                return VREC(vindex)->val.s; // if it is a string or pointer just return the pointer to the data
+            else if (VREC(vindex)->type & (T_INT))
+                return &(VREC(vindex)->val.i); // must be an integer, point to its value
             else
-                return &(g_vartbl[vindex].val.f); // must be a straight number (float), point to its value
+                return &(VREC(vindex)->val.f); // must be a straight number (float), point to its value
         }
 
         // if we reached this point it must be a reference to an existing array
         // check that we are not using DIM and that all parameters are within the dimensions
         if (action & V_DIM_VAR) error("Cannot re dimension array");
         for (i = 0; i < dnbr; i++) {
-            if (dim[i] > g_vartbl[vindex].dims[i] || dim[i] < g_OptionBase)
+            if (dim[i] > VREC(vindex)->dims[i] || dim[i] < g_OptionBase)
                 error("Index out of bounds");
         }
 
@@ -2793,7 +3449,7 @@ void MIPS16 MMB_HOT_FUNC (*findvar)(unsigned char * p, int action) {
         nbr = dim[0] - g_OptionBase;
         j = 1;
         for (i = 1; i < dnbr; i++) {
-            j *= (g_vartbl[vindex].dims[i - 1] + 1 - g_OptionBase);
+            j *= (VREC(vindex)->dims[i - 1] + 1 - g_OptionBase);
             nbr += (dim[i] - g_OptionBase) * j;
         }
         // Struct array element: compute element_ptr = val.s + nbr * struct_size,
@@ -2801,12 +3457,12 @@ void MIPS16 MMB_HOT_FUNC (*findvar)(unsigned char * p, int action) {
         // ResolveStructMember walker.  Advancing `p` past the closing bracket is
         // necessary because the subscript was parsed via getargs which doesn't
         // update our local p.
-        if (g_vartbl[vindex].type & T_STRUCT) {
-            int sidx = g_vartbl[vindex].size;
+        if (VREC(vindex)->type & T_STRUCT) {
+            int sidx = VREC(vindex)->size;
             if (sidx < 0 || sidx >= g_structcnt || g_structtbl[sidx] == NULL)
                 error("Invalid structure type");
             int struct_size = g_structtbl[sidx]->total_size;
-            unsigned char * elem_ptr = g_vartbl[vindex].val.s + (nbr * struct_size);
+            unsigned char * elem_ptr = VREC(vindex)->val.s + (nbr * struct_size);
             unsigned char * after = getclosebracket(p) + 1;
             skipspace(after);
             if (*after == '.') {
@@ -2827,12 +3483,12 @@ void MIPS16 MMB_HOT_FUNC (*findvar)(unsigned char * p, int action) {
             return elem_ptr; // whole-struct element (caller handles T_STRUCT)
         }
         // finally return a pointer to the value
-        if (g_vartbl[vindex].type & T_NBR)
-            return g_vartbl[vindex].val.s + (nbr * sizeof(MMFLOAT));
-        else if (g_vartbl[vindex].type & T_INT)
-            return g_vartbl[vindex].val.s + (nbr * sizeof(int64_t));
+        if (VREC(vindex)->type & T_NBR)
+            return VREC(vindex)->val.s + (nbr * sizeof(MMFLOAT));
+        else if (VREC(vindex)->type & T_INT)
+            return VREC(vindex)->val.s + (nbr * sizeof(int64_t));
         else
-            return g_vartbl[vindex].val.s + (nbr * (g_vartbl[vindex].size + 1));
+            return VREC(vindex)->val.s + (nbr * (VREC(vindex)->size + 1));
     }
 
     // we reached this point if no existing variable has been found
@@ -2846,17 +3502,19 @@ void MIPS16 MMB_HOT_FUNC (*findvar)(unsigned char * p, int action) {
         else
             vtype = DefaultType;
     }
-    // now scan the sub/fun table to make sure that there is not a sub/fun with the same name
-    // rp2350 uses the funtbl[] hash probe; rp2040 + host fall through to
-    // the linear subfun[] scan below.
-    extern int port_try_check_var_subfun_collision(const unsigned char * name, int namelen);
-    if (!(action & V_FUNCT) && !port_try_check_var_subfun_collision(name, namelen)) {
+    // now make sure that there is not a sub/fun with the same name: the name
+    // index answers, or without one each entry of subfun[] in turn
+    if (!(action & V_FUNCT) && NameIndex != NULL) {
+        int nl = namelen;
+        while (nl > 0 && !isnamechar(name[nl - 1])) nl--; // (the name without its suffix)
+        if (nl < MAXVARLEN && NameFind(name, nl, NameHash(name, nl), (1 << NK_SUB) | (1 << NK_FUN)) != NULL)
+            error("A sub/fun has the same name: $", name);
+    } else if (!(action & V_FUNCT)) {
         for (i = 0; i < MAXSUBFUN && subfun[i] != NULL; i++) {
-            x = subfun[i]; // point to the command token
-            x++;
-            skipspace(x);                    // point to the identifier
-            s = name;                        // point to the new variable
-            if (*s != toupper(*x)) continue; // quick first test
+            x = subfun[i] + sizeof(CommandToken); // point past the command token
+            skipspace(x);                         // point to the identifier
+            s = name;                             // point to the new variable
+            if (*s != toupper(*x)) continue;      // quick first test
             while (1) {
                 if (!isnamechar(*s) && !isnamechar(*x)) error("A sub/fun has the same name: $", name);
                 if (*s != toupper(*x) || *s == 0 || !isnamechar(*x) || s - name >= MAXVARLEN) break;
@@ -2870,7 +3528,7 @@ void MIPS16 MMB_HOT_FUNC (*findvar)(unsigned char * p, int action) {
 
     // if it is an array we must be dimensioning it
     // if it is a string array we skip over the dimension values and look for the LENGTH keyword
-    // and if found find the string size and change the g_vartbl entry
+    // and if found find the string size and change the variable's record
     if (action & V_DIM_VAR) {
         if (vtype & T_STR) {
             i = 0;
@@ -2893,43 +3551,52 @@ void MIPS16 MMB_HOT_FUNC (*findvar)(unsigned char * p, int action) {
     // at this point we need to create the variable
     // as a result of the previous search ifree is the index to the entry that we should use
 
+    // its record, before anything else is allocated for it
+    if (ifree >= MAXLOCALVARS)
+        VarRecordTake(ifree);
+    else if (g_slotrec[ifree] == &g_emptyrec)
+        VarLocalChunk(ifree / VARCHUNK); // the local stack's first time this high
+
     // if we are adding to the top, increment the number of vars
-    if (ifree >= MAXVARS / 2) {
+    if (ifree >= MAXLOCALVARS) {
         g_Globalvarcnt++;
-        if (g_Globalvarcnt >= MAXVARS / 2) error("Not enough Global variable memory");
+        if (g_Globalvarcnt >= MAXGLOBALVARS) error("Not enough Global variable memory");
     } else {
         g_Localvarcnt++;
-        if (g_Localvarcnt >= MAXVARS / 2) error("Not enough Local variable memory");
+        if (g_Localvarcnt > MAXLOCALVARS) error("Not enough Local variable memory");
     }
     g_varcnt = g_Globalvarcnt + g_Localvarcnt;
     g_VarIndex = vindex = ifree;
 
     // initialise it: save the name, set the initial value to zero and set the type
     s = name;
-    x = g_vartbl[ifree].name;
+    x = VREC(ifree)->name;
     j = namelen;
     while (j--) *x++ = *s++;
     if (namelen < MAXVARLEN) *x++ = 0;
-    g_vartbl[ifree].type = vtype | (action & (T_IMPLIED | T_CONST));
-    g_vartbl[ifree].namelen = suffix ? NAMELEN_EXPLICIT : 0;
-    if (ifree < MAXVARS / 2) {
+    VREC(ifree)->type = vtype | (action & (T_IMPLIED | T_CONST));
+    VREC(ifree)->namelen = suffix ? NAMELEN_EXPLICIT : 0;
+    if (ifree < MAXLOCALVARS) {
         g_hashlist[g_hashlistpointer].level = g_LocalIndex;
+        g_hashlist[g_hashlistpointer].key = (unsigned short)hash;
         g_hashlist[g_hashlistpointer++].hash = ifree;
-        g_vartbl[ifree].level = g_LocalIndex;
+        g_localtop = ifree + 1; // (the stack's next slot)
+        VREC(ifree)->level = g_LocalIndex;
+        if (g_doindex) DoFastForgetGlobals(g_LocalIndex); // it may hide a global a DO condition read
     } else
-        g_vartbl[ifree].level = 0;
-    //    cleardims(&g_vartbl[ifree].dims[0]);
-    for (j = 0; j < MAXDIM; j++) g_vartbl[ifree].dims[j] = 0;
-    //    MMPrintString("Creating variable : ");MMPrintString(g_vartbl[ifree].name);MMPrintString(", at depth : ");PInt(g_vartbl[ifree].level);MMPrintString(", Type : ");PInt(vtype);MMPrintString(", hash key : ");PInt(ifree);PRet();
+        VREC(ifree)->level = 0;
+    //    cleardims(&VREC(ifree)->dims[0]);
+    for (j = 0; j < MAXDIM; j++) VREC(ifree)->dims[j] = 0;
+    //    MMPrintString("Creating variable : ");MMPrintString(VREC(ifree)->name);MMPrintString(", at depth : ");PInt(VREC(ifree)->level);MMPrintString(", Type : ");PInt(vtype);MMPrintString(", hash key : ");PInt(ifree);PRet();
     // the easy request is for is a non array numeric variable, so just initialise to
     // zero and return the pointer
     if (dnbr == 0) {
         if (vtype & T_NBR) {
-            g_vartbl[ifree].val.f = 0;
-            return &(g_vartbl[ifree].val.f);
+            VREC(ifree)->val.f = 0;
+            return &(VREC(ifree)->val.f);
         } else if (vtype & T_INT) {
-            g_vartbl[ifree].val.i = 0;
-            return &(g_vartbl[ifree].val.i);
+            VREC(ifree)->val.i = 0;
+            return &(VREC(ifree)->val.i);
         } else if (vtype & T_STRUCT) {
             // Scalar struct: allocate total_size bytes and park the struct-type
             // index in .size (upstream's overload of the field).  g_StructArg is
@@ -2937,23 +3604,23 @@ void MIPS16 MMB_HOT_FUNC (*findvar)(unsigned char * p, int action) {
             if (g_StructArg < 0 || g_StructArg >= g_structcnt || g_structtbl[g_StructArg] == NULL)
                 error("Invalid structure type");
             int structsize = g_structtbl[g_StructArg]->total_size;
-            g_vartbl[ifree].size = (unsigned char)g_StructArg;
-            g_vartbl[ifree].val.s = GetMemory(structsize);
-            return g_vartbl[ifree].val.s;
+            VREC(ifree)->size = (unsigned char)g_StructArg;
+            VREC(ifree)->val.s = GetMemory(structsize);
+            return VREC(ifree)->val.s;
         }
     }
 
     // if this is a definition of an empty array (only used in the parameter list for a sub/function)
     if (dnbr == -1) {
-        g_vartbl[vindex].dims[0] = -1; // let the caller know that this is an empty array and needs more work
-        return g_vartbl[vindex].val.s; // just return a pointer to the data element as it will be replaced in the sub/fun with a pointer
+        VREC(vindex)->dims[0] = -1; // let the caller know that this is an empty array and needs more work
+        return VREC(vindex)->val.s; // just return a pointer to the data element as it will be replaced in the sub/fun with a pointer
     }
 
     // if this is an array copy the array dimensions and calculate the overall size
     // for a non array string this will leave nbr = 1 which is just what we want
     for (nbr = 1, i = 0; i < dnbr; i++) {
         if (dim[i] <= g_OptionBase) error("Dimensions");
-        g_vartbl[vindex].dims[i] = dim[i];
+        VREC(vindex)->dims[i] = dim[i];
         nbr *= (dim[i] + 1 - g_OptionBase);
     }
 
@@ -2963,12 +3630,12 @@ void MIPS16 MMB_HOT_FUNC (*findvar)(unsigned char * p, int action) {
     // First, set the important characteristics of the variable to indicate that the
     // variable is not allocated.  Thus, if GetMemory() fails with "not enough memory",
     // the variable will remain not allocated
-    g_vartbl[ifree].val.s = NULL;
-    g_vartbl[ifree].type = T_BLOCKED;
-    i = *g_vartbl[ifree].name;
-    *g_vartbl[ifree].name = 0;
-    j = g_vartbl[ifree].dims[0];
-    g_vartbl[ifree].dims[0] = 0;
+    VREC(ifree)->val.s = NULL;
+    VREC(ifree)->type = T_BLOCKED;
+    i = *VREC(ifree)->name;
+    *VREC(ifree)->name = 0;
+    j = VREC(ifree)->dims[0];
+    VREC(ifree)->dims[0] = 0;
 
     // Now, grab the memory
     if (vtype & T_STRUCT) {
@@ -2987,8 +3654,8 @@ void MIPS16 MMB_HOT_FUNC (*findvar)(unsigned char * p, int action) {
             mptr = GetMemory(tmp);
     } else {
         tmp = (nbr * (size + 1));
-        if (tmp <= (MAXDIM - 1) * sizeof(g_vartbl[ifree].dims[1]) && j == 0)
-            mptr = (void *)&g_vartbl[ifree].dims[1];
+        if (tmp <= (MAXDIM - 1) * sizeof(VREC(ifree)->dims[1]) && j == 0)
+            mptr = (void *)&VREC(ifree)->dims[1];
         else if (tmp <= 256)
             mptr = GetMemory(STRINGSIZE);
         else
@@ -2998,12 +3665,12 @@ void MIPS16 MMB_HOT_FUNC (*findvar)(unsigned char * p, int action) {
     // If we reached here the memory request was successful, so restore the details of
     // the variable that were saved previously and set the variables pointer to the
     // allocated memory
-    g_vartbl[ifree].type = vtype | (action & (T_IMPLIED | T_CONST));
-    g_vartbl[ifree].namelen = suffix ? NAMELEN_EXPLICIT : 0;
-    *g_vartbl[ifree].name = i;
-    g_vartbl[ifree].dims[0] = j;
-    g_vartbl[ifree].size = size;
-    g_vartbl[ifree].val.s = mptr;
+    VREC(ifree)->type = vtype | (action & (T_IMPLIED | T_CONST));
+    VREC(ifree)->namelen = suffix ? NAMELEN_EXPLICIT : 0;
+    *VREC(ifree)->name = i;
+    VREC(ifree)->dims[0] = j;
+    VREC(ifree)->size = size;
+    VREC(ifree)->val.s = mptr;
     return mptr;
 }
 
@@ -3128,7 +3795,8 @@ void MIPS16 MMB_HOT_FUNC(makeargs)(unsigned char ** p, int maxargs, unsigned cha
 
         // anything else is just copied into the argument
         *op++ = *tp++;
-        if (expect_cmd) *op++ = *tp++; //copy rest of command token
+        if (expect_cmd && tp[-1] >= C_BASETOKEN && *tp >= C_BASETOKEN)
+            *op++ = *tp++; // copy rest of command token (not after a SUB name, which can be one letter)
         expect_cmd = false;
     }
     if (expect_bracket && *tp != ')') error("Syntax");
@@ -3308,13 +3976,25 @@ void MIPS16 error(char * msg, ...) {
         if (CurrentX != 0) MMPrintString("\r\n"); // error message should be on a new line
     }
     if (MMCharPos > 1) MMPrintString("\r\n");
+    extern int bc_bridge_last_vm_line;
+    extern const char * bc_bridge_last_stmt(void);
+    {
+        /* A program running on the VM: report the program line it is on. */
+        unsigned char * vm_line = bc_vm_error_line_ptr();
+        if (vm_line) {
+            CurrentLinePtr = vm_line;
+            bc_bridge_last_vm_line = 0;
+        }
+    }
     int line_num = -2;
-    if (CurrentLinePtr) {
-        tp = p = (char *)ProgMemory;
-        if (Option.LIBRARY_FLASH_SIZE == MAX_PROG_SIZE && CurrentLinePtr < LibMemory + MAX_PROG_SIZE)
-            tp = p = (char *)LibMemory;
-        //if(*CurrentLinePtr != T_NEWLINE && CurrentLinePtr < ProgMemory + MAX_PROG_SIZE) {
-        if (*CurrentLinePtr != T_NEWLINE && ((CurrentLinePtr < ProgMemory + MAX_PROG_SIZE) || (Option.LIBRARY_FLASH_SIZE == MAX_PROG_SIZE && CurrentLinePtr < LibMemory + MAX_PROG_SIZE))) {
+    /* A bridged statement from a FRUN file is reported by its FRUN line
+     * below: CurrentLinePtr then points at the bridge's buffer. */
+    int in_prog = CurrentLinePtr >= ProgMemory && CurrentLinePtr < ProgMemory + MAX_PROG_SIZE;
+    int in_lib = Option.LIBRARY_FLASH_SIZE == MAX_PROG_SIZE && CurrentLinePtr >= LibMemory &&
+                 CurrentLinePtr < LibMemory + MAX_PROG_SIZE;
+    if (CurrentLinePtr && bc_bridge_last_vm_line <= 0 && (in_prog || in_lib)) {
+        tp = p = (char *)(in_lib ? LibMemory : ProgMemory);
+        if (*CurrentLinePtr != T_NEWLINE) {
             // normally CurrentLinePtr points to a T_NEWLINE token but in this case it does not
             // so we have to search for the start of the line and set CurrentLinePtr to that
             while (*p != 0xff) {
@@ -3359,15 +4039,14 @@ void MIPS16 error(char * msg, ...) {
     // Print the error message.  Prepend the VM source-line tag when the
     // error was raised inside a bridged-from-FRUN command — CurrentLinePtr
     // points into the bridge buffer and isn't meaningful by itself.
-    extern int bc_bridge_last_vm_line;
-    extern char bc_bridge_last_stmt[80];
     if (bc_bridge_last_vm_line > 0) {
-        sprintf(tstr, "Error (FRUN line %d in `%s`) : %s\r\n",
-                bc_bridge_last_vm_line,
-                bc_bridge_last_stmt,
-                *MMErrMsg ? MMErrMsg : "");
+        const char * stmt = bc_bridge_last_stmt();
+        if (*stmt)
+            sprintf(tstr, "Error (FRUN line %d in `%s`) : %s\r\n", bc_bridge_last_vm_line, stmt,
+                    *MMErrMsg ? MMErrMsg : "");
+        else
+            sprintf(tstr, "Error (FRUN line %d) : %s\r\n", bc_bridge_last_vm_line, *MMErrMsg ? MMErrMsg : "");
         bc_bridge_last_vm_line = 0;
-        bc_bridge_last_stmt[0] = 0;
     } else if (*MMErrMsg) {
         sprintf(tstr, "Error : %s\r\n", MMErrMsg);
     } else {
@@ -3490,8 +4169,8 @@ void MIPS16 FloatToStr(char * p, MMFLOAT f, int m, int n, unsigned char ch) {
     int exp, trim = false, digit;
     MMFLOAT rounding;
     char * pp;
-    if (f == INFINITY) {
-        strcpy(p, "INF");
+    if (isinf(f) || isnan(f)) { // the code below cannot format these: -INF printed garbage
+        strcpy(p, isnan(f) ? "NAN" : (f > 0 ? "INF" : "-INF"));
         return;
     }
     ch &= 0x7f; // make sure that ch is an ASCII char
@@ -3582,53 +4261,66 @@ Various routines to clear memory or the interpreter's state
 // clear (or delete) variables
 // if level is not zero it will only delete local variables at that level or greater
 // if level is zero to will delete all variables and reset global settings
-void MIPS16 MMB_HOT_FUNC(ClearVars)(int level, bool all) {
-    int i, newhashpointer, hashcurrent, hashnext;
+// after ClearVars freed a local below one that stays (a deeper level's local,
+// left by an error, under a local of the level that goes on): keep the ones
+// that stay, in order. The list's length.
+static int LocalListCompact(void) {
+    int i, top;
+    for (i = 0, top = 0; i < g_hashlistpointer; i++)
+        if (g_hashlist[i].level != -1) g_hashlist[top++] = g_hashlist[i];
+    return top;
+}
 
-    // first step through the variable table and delete local variables at that level or greater
+void MIPS16 MMB_HOT_FUNC(ClearVars)(int level, bool all) {
+    int i, top, compact, hashcurrent;
+
+    // first delete the local variables at that level or greater: the top of
+    // the local stack, newest first
     if (level) {
-        newhashpointer = g_hashlistpointer;            //save the current number of stored values
-        for (i = g_hashlistpointer - 1; i >= 0; i--) { //delete in reverse order of creation
+        top = g_hashlistpointer;
+        compact = 0;
+        for (i = g_hashlistpointer - 1; i >= 0; i--) {
             if (g_hashlist[i].level >= level) {
-                hashnext = hashcurrent = g_hashlist[i].hash;
-                hashnext++;
-                hashnext %= MAXVARS / 2;
-                if (((g_vartbl[hashcurrent].type & (T_STR | T_STRUCT)) || g_vartbl[hashcurrent].dims[0] != 0) && !(g_vartbl[hashcurrent].type & T_PTR) && ((uint32_t)g_vartbl[hashcurrent].val.s < (uint32_t)MMHeap + heap_memory_size) && ((uint32_t)g_vartbl[hashcurrent].val.s > (uint32_t)MMHeap)) {
-                    FreeMemorySafe((void **)&g_vartbl[hashcurrent].val.s);
+                hashcurrent = g_hashlist[i].hash;
+                if (((VREC(hashcurrent)->type & (T_STR | T_STRUCT)) || VREC(hashcurrent)->dims[0] != 0) && !(VREC(hashcurrent)->type & T_PTR) && !VAR_INLINE_STR(VREC(hashcurrent)) && ((unsigned char *)VREC(hashcurrent)->val.s < MMHeap + heap_memory_size) && ((unsigned char *)VREC(hashcurrent)->val.s >= MMHeap)) {
+                    FreeMemorySafe((void **)&VREC(hashcurrent)->val.s);
                     // free any memory (if allocated) — T_STRUCT included so struct locals
                     // get their GetMemory-allocated backing buffer released on scope exit
                 }
-                //				MMPrintString("Deleting ");MMPrintString(g_vartbl[g_hashlist[i].hash].name);PIntComma(g_hashlist[i].level);PIntComma(g_hashlist[i].hash);PRet();
+                //				MMPrintString("Deleting ");MMPrintString(VREC(g_hashlist[i].hash)->name);PIntComma(g_hashlist[i].level);PIntComma(g_hashlist[i].hash);PRet();
                 g_hashlist[i].level = -1;
-                newhashpointer = i; //set the new highest index
-                memset(&g_vartbl[hashcurrent], 0, sizeof(struct s_vartbl));
-                if (g_vartbl[hashnext].type) {
-                    g_vartbl[hashcurrent].type = T_BLOCKED; // block slot
-                    g_vartbl[hashcurrent].name[0] = '~';    // safety precaution
-                }
+                memset(VREC(hashcurrent), 0, sizeof(struct s_vartbl));
                 g_Localvarcnt--;
+                if (i == top - 1)
+                    top--; // still the top of the stack
+                else
+                    compact = 1; // below one that stays
             }
         }
-        g_hashlistpointer = newhashpointer;
+        if (compact) top = LocalListCompact();
+        g_hashlistpointer = top;
+        g_localtop = top ? g_hashlist[top - 1].hash + 1 : 0;
     } else {
         for (i = 0; i < MAXVARS; i++) {
-            if (((g_vartbl[i].type & (T_STR | T_STRUCT)) || g_vartbl[i].dims[0] != 0) && !(g_vartbl[i].type & T_PTR)) {
-                if ((uint32_t)g_vartbl[i].val.s > (uint32_t)MMHeap && (uint32_t)g_vartbl[i].val.s < (uint32_t)MMHeap + heap_memory_size) {
-                    FreeMemorySafe((void **)&g_vartbl[i].val.s); // free any memory (if allocated)
+            if (!VarRecordReal(VREC(i))) continue; // a free or blocked slot: a placeholder, nothing of its own
+            if (((VREC(i)->type & (T_STR | T_STRUCT)) || VREC(i)->dims[0] != 0) && !(VREC(i)->type & T_PTR) && !VAR_INLINE_STR(VREC(i))) {
+                if ((unsigned char *)VREC(i)->val.s >= MMHeap && (unsigned char *)VREC(i)->val.s < MMHeap + heap_memory_size) {
+                    FreeMemorySafe((void **)&VREC(i)->val.s); // free any memory (if allocated)
                 }
             }
             /* PSRAM range check — non-PSRAM targets have PSRAMsize==0
              * and PSRAMbase==0 (configuration.h), so the comparison
              * is always false and this branch is a no-op. */
             if (all) {
-                if (((g_vartbl[i].type & (T_STR | T_STRUCT)) || g_vartbl[i].dims[0] != 0) && !(g_vartbl[i].type & T_PTR)) {
-                    if ((uint32_t)g_vartbl[i].val.s > (uint32_t)PSRAMbase && (uint32_t)g_vartbl[i].val.s < (uint32_t)PSRAMbase + PSRAMsize) {
-                        FreeMemorySafe((void **)&g_vartbl[i].val.s); // free any memory (if allocated)
+                if (((VREC(i)->type & (T_STR | T_STRUCT)) || VREC(i)->dims[0] != 0) && !(VREC(i)->type & T_PTR) && !VAR_INLINE_STR(VREC(i))) {
+                    if (PSRAMsize && (uintptr_t)VREC(i)->val.s >= PSRAMbase && (uintptr_t)VREC(i)->val.s < PSRAMbase + PSRAMsize) {
+                        FreeMemorySafe((void **)&VREC(i)->val.s); // free any memory (if allocated)
                     }
                 }
             }
-            memset(&g_vartbl[i], 0, sizeof(struct s_vartbl));
+            if (i < MAXLOCALVARS) memset(VREC(i), 0, sizeof(struct s_vartbl)); // (a global's record goes back to its chunk)
         }
+        VarRecordsReset(); // every global slot free again, the records to be used again
     }
     // then step through the for...next table and remove any loops at the level or greater
     for (i = 0; i < g_forindex; i++) {
@@ -3657,6 +4349,7 @@ void MIPS16 MMB_HOT_FUNC(ClearVars)(int level, bool all) {
     g_OptionBase = 0;
     g_DimUsed = false;
     g_hashlistpointer = 0;
+    g_localtop = 0;
 }
 
 // clear all stack pointers (eg, FOR/NEXT stack, DO/LOOP stack, GOSUB stack, etc)
@@ -3687,8 +4380,10 @@ void MIPS16 ClearRuntime(bool all) {
     OptionConsole = 3;
     DefaultType = T_NBR;
     ds18b20Timers = NULL; // InitHeap(true) will recover the memory allocated to this array
+    g_myrand = NULL;      // and the MATH RANDOMIZE generator's state
     findlabel(NULL);      // clear the label cache
     OptionErrorSkip = 0;
+    MMEndRunning = false;
     optionangle = 1.0;
     useoptionangle = false;
     optionfulltime = false;
@@ -3704,12 +4399,14 @@ void MIPS16 ClearRuntime(bool all) {
     InitHeap(true);
     m_alloc(all ? M_VAR : M_LIMITED);
     ClearVars(0, true);
+    VarChunkSeed(); // the first chunks of variables' records (see MMBasic.h)
     memset(cmdlinebuff, 0, sizeof(cmdlinebuff));
     memset(datastore, 0, sizeof(struct sa_data) * MAXRESTORE);
     restorepointer = 0;
     g_flag = 0;
     g_varcnt = 0;
     CurrentLinePtr = ContinuePoint = NULL;
+    ContinueLocalIndex = 0;
     for (i = 0; i < MAXSUBFUN; i++) subfun[i] = NULL;
     hal_gui_controls_clear_for_program();
 }
@@ -3732,13 +4429,15 @@ void MIPS16 ClearProgram(bool psram) {
 
 // round a float to an integer
 int MMB_DISPATCH_FUNC(FloatToInt32)(MMFLOAT x) {
-    if (x < LONG_MIN - 0.5 || x > LONG_MAX + 0.5)
+    if (isnan(x) || x < (MMFLOAT)INT32_MIN - 0.5 || x > (MMFLOAT)INT32_MAX + 0.5) // NaN fails every comparison
         error("Number too large");
     return (x >= 0 ? (int)(x + 0.5) : (int)(x - 0.5));
 }
 
 int64_t MMB_DISPATCH_FUNC(FloatToInt64)(MMFLOAT x) {
-    if (x < (-(0x7fffffffffffffffLL) - 1) - 0.5 || x > 0x7fffffffffffffffLL + 0.5)
+    // NaN fails every comparison, and 2^63 itself is out of range: as a double
+    // 0x7fffffffffffffff + 0.5 rounds to 2^63
+    if (isnan(x) || x < -9223372036854775808.0 || x >= 9223372036854775808.0)
         error("Number too large");
     if ((x < -0xfffffffffffff) || (x > 0xfffffffffffff))
         return (int64_t)(x);
@@ -3927,6 +4626,32 @@ unsigned char MMB_HOT_FUNC (*getclosebracket)(unsigned char * p) {
         p++;
     } while (i);
     return p - 1;
+}
+
+// For an assignment written NAME(args) = value whose command token carries the '(' (MID$(, PIN(, MAP( ...):
+// p is just after that '('.  Step over the arguments to the ')' that closes them (a string is skipped, a
+// function token opens a bracket, as in getclosebracket) and return the value's text after the '=' that
+// must follow it.  The first '=' in the statement is no use: a comparison inside the brackets is the same token.
+unsigned char * GetAssignedValue(unsigned char * p) {
+    int depth = 1;
+    for (;;) {
+        if (*p == 0) error("Syntax");
+        if (*p == '"') {
+            while (*++p != '"')
+                if (*p == 0) error("Syntax");
+        } else if (*p == ')') {
+            if (--depth == 0) break;
+        } else if (*p == '(' || (tokentype(*p) & T_FUN))
+            depth++;
+        p++;
+    }
+    p++;
+    skipspace(p);
+    if (tokenfunction(*p) != op_equal) error("Syntax");
+    p++;
+    skipspace(p);
+    if (*p == 0) error("Syntax");
+    return p;
 }
 
 // check that there is no excess text following an element

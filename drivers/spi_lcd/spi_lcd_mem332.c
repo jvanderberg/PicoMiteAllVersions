@@ -218,27 +218,9 @@ void ReadBlitBufferMEM332(int x1, int y1, int x2, int y2, unsigned char * buff) 
     }
 }
 void DrawRectangleMEM332(int x1, int y1, int x2, int y2, int c) {
-    int t;
     unsigned char * screen = (unsigned char *)(ScreenBuffer);
     unsigned char colour = RGB332(c);
-    if (x2 <= x1) {
-        t = x1;
-        x1 = x2;
-        x2 = t;
-    }
-    if (y2 <= y1) {
-        t = y1;
-        y1 = y2;
-        y2 = t;
-    }
-    if (x1 < 0) x1 = 0;
-    if (x1 >= HRes) x1 = HRes - 1;
-    if (x2 < 0) x2 = 0;
-    if (x2 >= HRes) x2 = HRes - 1;
-    if (y1 < 0) y1 = 0;
-    if (y1 >= VRes) y1 = VRes - 1;
-    if (y2 < 0) y2 = 0;
-    if (y2 >= VRes) y2 = VRes - 1;
+    if (!ClipRectangle(&x1, &y1, &x2, &y2)) return;
     if (y1 < low_y) low_y = y1;
     if (y2 > high_y) high_y = y2;
     if (x1 < low_x) low_x = x1;
@@ -358,11 +340,8 @@ void cmd_map(void) {
             char rgbbytes[4];
             unsigned int rgb;
         } c;
-        int cl = getinteger(cmdline);
-        while (*cmdline && tokenfunction(*cmdline) != op_equal) cmdline++;
-        if (!*cmdline) error("Invalid syntax");
-        ++cmdline;
-        if (!*cmdline) error("Invalid syntax");
+        int cl = getint(cmdline, 0, 255);    // remap_LUT[] has 256 entries
+        cmdline = GetAssignedValue(cmdline); // the '=' after the closing bracket
         c.rgb = getColour((char *)cmdline, 0);
         if (Option.DISPLAY_TYPE == ILI9488BUFF || Option.DISPLAY_TYPE == ILI9488PBUFF) {
             remap_LUT[cl] = (c.rgbbytes[0] << 16) | (c.rgbbytes[1] << 8) | c.rgbbytes[2];

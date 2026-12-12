@@ -96,7 +96,8 @@
 
 /* Stage-D per-port memory + clock + MMBasic-table values (decascade plan
  * D1). Replaces the configuration.h #ifdef PICOMITE cascade. */
-#define HAL_PORT_HEAP_MEMORY_SIZE (128 * 1024)
+#define HAL_PORT_HEAP_MEMORY_SIZE (148 * 1024) // with the variables' records (see MMBasic.h)
+#define MAX_PROG_SIZE (128 * 1024)             // the flash layout, independent of the heap
 #define HAL_PORT_MAX_CPU 420000
 #define HAL_PORT_MIN_CPU 48000
 #define HAL_PORT_MAX_VARS 512

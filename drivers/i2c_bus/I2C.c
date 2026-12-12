@@ -98,22 +98,22 @@ bool noRTC = false, noI2C = false;
  * port fires the same BASIC slave interrupts. */
 int i2c_slave_interrupt_pending(unsigned char ** intaddr) {
     if (I2C_Status & I2C_Status_Slave_Receive_Rdy) {
-        I2C_Status &= ~I2C_Status_Slave_Receive_Rdy;
+        hal_i2c_slave_status_clear(&I2C_Status, I2C_Status_Slave_Receive_Rdy);
         *intaddr = (unsigned char *)I2C_Slave_Receive_IntLine;
         return 1;
     }
     if (I2C_Status & I2C_Status_Slave_Send_Rdy) {
-        I2C_Status &= ~I2C_Status_Slave_Send_Rdy;
+        hal_i2c_slave_status_clear(&I2C_Status, I2C_Status_Slave_Send_Rdy);
         *intaddr = (unsigned char *)I2C_Slave_Send_IntLine;
         return 1;
     }
     if (I2C2_Status & I2C_Status_Slave_Receive_Rdy) {
-        I2C2_Status &= ~I2C_Status_Slave_Receive_Rdy;
+        hal_i2c_slave_status_clear(&I2C2_Status, I2C_Status_Slave_Receive_Rdy);
         *intaddr = (unsigned char *)I2C2_Slave_Receive_IntLine;
         return 1;
     }
     if (I2C2_Status & I2C_Status_Slave_Send_Rdy) {
-        I2C2_Status &= ~I2C_Status_Slave_Send_Rdy;
+        hal_i2c_slave_status_clear(&I2C2_Status, I2C_Status_Slave_Send_Rdy);
         *intaddr = (unsigned char *)I2C2_Slave_Send_IntLine;
         return 1;
     }
@@ -382,7 +382,7 @@ void i2cSlave(unsigned char * p) {
     I2C_Slave_Addr = addr;
     I2C_Slave_Send_IntLine = (char *)GetIntAddress(argv[2]);    // get the interrupt routine's location
     I2C_Slave_Receive_IntLine = (char *)GetIntAddress(argv[4]); // get the interrupt routine's location
-    InterruptUsed = true;
+    IntPollArm();
     I2C_Status = I2C_Status_Slave;
     if (hal_i2c_slave_enable(0, (uint8_t)I2C_Slave_Addr) != 0) {
         I2C_Status = 0;
@@ -402,7 +402,7 @@ void i2c2Slave(unsigned char * p) {
     I2C2_Slave_Addr = addr;
     I2C2_Slave_Send_IntLine = (char *)GetIntAddress(argv[2]);    // get the interrupt routine's location
     I2C2_Slave_Receive_IntLine = (char *)GetIntAddress(argv[4]); // get the interrupt routine's location
-    InterruptUsed = true;
+    IntPollArm();
     I2C2_Status = I2C_Status_Slave;
     if (hal_i2c_slave_enable(1, (uint8_t)I2C2_Slave_Addr) != 0) {
         I2C2_Status = 0;
@@ -422,7 +422,7 @@ int DoRtcI2C(int addr, unsigned char * buff) {
     return !mmI2Cvalue;
 }
 void CheckI2CKeyboard(int noerror, int read) {
-    uint16_t buff;
+    uint16_t buff = 0; // the write-only half (read == 0 on I2C0) reports no key
     //	int readover=0;
     static int ctrlheld = 0;
     //	while(readover==0){
@@ -696,8 +696,8 @@ void MIPS16 cmd_rtc(void) {
             *I2C_Send_Buffer = getint(argv[0], 0, 255); // the register to read
         }
         ptr = findvar(argv[2], V_FIND);
-        if (g_vartbl[g_VarIndex].type & T_CONST) error("Cannot change a constant");
-        if (g_vartbl[g_VarIndex].type & T_STR) error("Invalid variable");
+        if (VREC(g_VarIndex)->type & T_CONST) error("Cannot change a constant");
+        if (VREC(g_VarIndex)->type & T_STR) error("Invalid variable");
 
         if (!(DS1307 = DoRtcI2C(0x68, NULL))) {
             if (!DoRtcI2C(0x51, NULL)) error("RTC not responding");
@@ -716,7 +716,7 @@ void MIPS16 cmd_rtc(void) {
             I2C2_Sendlen = 0;
         }
         if (!DoRtcI2C(DS1307 ? 0x68 : 0x51, (unsigned char *)buff)) error("RTC not responding1");
-        if (g_vartbl[g_VarIndex].type & T_NBR)
+        if (VREC(g_VarIndex)->type & T_NBR)
             *(MMFLOAT *)ptr = buff[0];
         else
             *(int64_t *)ptr = buff[0];
@@ -813,23 +813,23 @@ void i2cSend(unsigned char * p) {
     } else { // an array of MMFLOAT, integer or a string
         ptr = findvar(argv[6], V_NOFIND_NULL | V_EMPTY_OK);
         if (ptr == NULL) error("Invalid variable");
-        if ((g_vartbl[g_VarIndex].type & T_STR) && g_vartbl[g_VarIndex].dims[0] == 0) { // string
+        if ((VREC(g_VarIndex)->type & T_STR) && VREC(g_VarIndex)->dims[0] == 0) { // string
             if (sendlen > 255) error("Number out of bounds");
             cptr = (unsigned char *)ptr;
             cptr++; // skip the length byte in a MMBasic string
             for (i = 0; i < sendlen; i++) {
                 I2C_Send_Buffer[i] = (int)(*(cptr + i));
             }
-        } else if ((g_vartbl[g_VarIndex].type & T_NBR) && g_vartbl[g_VarIndex].dims[0] > 0 && g_vartbl[g_VarIndex].dims[1] == 0) { // numeric array
-            if ((((MMFLOAT *)ptr - g_vartbl[g_VarIndex].val.fa) + sendlen) > (g_vartbl[g_VarIndex].dims[0] + 1 - g_OptionBase)) {
+        } else if ((VREC(g_VarIndex)->type & T_NBR) && VREC(g_VarIndex)->dims[0] > 0 && VREC(g_VarIndex)->dims[1] == 0) { // numeric array
+            if ((((MMFLOAT *)ptr - VREC(g_VarIndex)->val.fa) + sendlen) > (VREC(g_VarIndex)->dims[0] + 1 - g_OptionBase)) {
                 error("Insufficient data");
             } else {
                 for (i = 0; i < sendlen; i++) {
                     I2C_Send_Buffer[i] = (int)(*((MMFLOAT *)ptr + i));
                 }
             }
-        } else if ((g_vartbl[g_VarIndex].type & T_INT) && g_vartbl[g_VarIndex].dims[0] > 0 && g_vartbl[g_VarIndex].dims[1] == 0) { // integer array
-            if ((((int64_t *)ptr - g_vartbl[g_VarIndex].val.ia) + sendlen) > (g_vartbl[g_VarIndex].dims[0] + 1 - g_OptionBase)) {
+        } else if ((VREC(g_VarIndex)->type & T_INT) && VREC(g_VarIndex)->dims[0] > 0 && VREC(g_VarIndex)->dims[1] == 0) { // integer array
+            if ((((int64_t *)ptr - VREC(g_VarIndex)->val.ia) + sendlen) > (VREC(g_VarIndex)->dims[0] + 1 - g_OptionBase)) {
                 error("Insufficient data");
             } else {
                 for (i = 0; i < sendlen; i++) {
@@ -869,22 +869,22 @@ void i2cSendSlave(unsigned char * p, int channel) {
     } else { // an array of MMFLOAT, integer or a string
         ptr = findvar(argv[2], V_NOFIND_NULL | V_EMPTY_OK);
         if (ptr == NULL) error("Invalid variable");
-        if ((g_vartbl[g_VarIndex].type & T_STR) && g_vartbl[g_VarIndex].dims[0] == 0) { // string
+        if ((VREC(g_VarIndex)->type & T_STR) && VREC(g_VarIndex)->dims[0] == 0) { // string
             cptr = (unsigned char *)ptr;
             cptr++; // skip the length byte in a MMBasic string
             for (i = 0; i < sendlen; i++) {
                 bbuff[i] = (int)(*(cptr + i));
             }
-        } else if ((g_vartbl[g_VarIndex].type & T_NBR) && g_vartbl[g_VarIndex].dims[0] > 0 && g_vartbl[g_VarIndex].dims[1] == 0) { // numeric array
-            if ((((MMFLOAT *)ptr - g_vartbl[g_VarIndex].val.fa) + sendlen) > (g_vartbl[g_VarIndex].dims[0] + 1 - g_OptionBase)) {
+        } else if ((VREC(g_VarIndex)->type & T_NBR) && VREC(g_VarIndex)->dims[0] > 0 && VREC(g_VarIndex)->dims[1] == 0) { // numeric array
+            if ((((MMFLOAT *)ptr - VREC(g_VarIndex)->val.fa) + sendlen) > (VREC(g_VarIndex)->dims[0] + 1 - g_OptionBase)) {
                 error("Insufficient data");
             } else {
                 for (i = 0; i < sendlen; i++) {
                     bbuff[i] = (int)(*((MMFLOAT *)ptr + i));
                 }
             }
-        } else if ((g_vartbl[g_VarIndex].type & T_INT) && g_vartbl[g_VarIndex].dims[0] > 0 && g_vartbl[g_VarIndex].dims[1] == 0) { // integer array
-            if ((((int64_t *)ptr - g_vartbl[g_VarIndex].val.ia) + sendlen) > (g_vartbl[g_VarIndex].dims[0] + 1 - g_OptionBase)) {
+        } else if ((VREC(g_VarIndex)->type & T_INT) && VREC(g_VarIndex)->dims[0] > 0 && VREC(g_VarIndex)->dims[1] == 0) { // integer array
+            if ((((int64_t *)ptr - VREC(g_VarIndex)->val.ia) + sendlen) > (VREC(g_VarIndex)->dims[0] + 1 - g_OptionBase)) {
                 error("Insufficient data");
             } else {
                 for (i = 0; i < sendlen; i++) {
@@ -924,23 +924,23 @@ void i2c2Send(unsigned char * p) {
     } else { // an array of MMFLOAT, integer or a string
         ptr = findvar(argv[6], V_NOFIND_NULL | V_EMPTY_OK);
         if (ptr == NULL) error("Invalid variable");
-        if ((g_vartbl[g_VarIndex].type & T_STR) && g_vartbl[g_VarIndex].dims[0] == 0) { // string
+        if ((VREC(g_VarIndex)->type & T_STR) && VREC(g_VarIndex)->dims[0] == 0) { // string
             if (sendlen > 255) error("Number out of bounds");
             cptr = (unsigned char *)ptr;
             cptr++; // skip the length byte in a MMBasic string
             for (i = 0; i < sendlen; i++) {
                 I2C_Send_Buffer[i] = (int)(*(cptr + i));
             }
-        } else if ((g_vartbl[g_VarIndex].type & T_NBR) && g_vartbl[g_VarIndex].dims[0] > 0 && g_vartbl[g_VarIndex].dims[1] == 0) { // numeric array
-            if ((((MMFLOAT *)ptr - g_vartbl[g_VarIndex].val.fa) + sendlen) > (g_vartbl[g_VarIndex].dims[0] + 1 - g_OptionBase)) {
+        } else if ((VREC(g_VarIndex)->type & T_NBR) && VREC(g_VarIndex)->dims[0] > 0 && VREC(g_VarIndex)->dims[1] == 0) { // numeric array
+            if ((((MMFLOAT *)ptr - VREC(g_VarIndex)->val.fa) + sendlen) > (VREC(g_VarIndex)->dims[0] + 1 - g_OptionBase)) {
                 error("Insufficient data");
             } else {
                 for (i = 0; i < sendlen; i++) {
                     I2C_Send_Buffer[i] = (int)(*((MMFLOAT *)ptr + i));
                 }
             }
-        } else if ((g_vartbl[g_VarIndex].type & T_INT) && g_vartbl[g_VarIndex].dims[0] > 0 && g_vartbl[g_VarIndex].dims[1] == 0) { // integer array
-            if ((((int64_t *)ptr - g_vartbl[g_VarIndex].val.ia) + sendlen) > (g_vartbl[g_VarIndex].dims[0] + 1 - g_OptionBase)) {
+        } else if ((VREC(g_VarIndex)->type & T_INT) && VREC(g_VarIndex)->dims[0] > 0 && VREC(g_VarIndex)->dims[1] == 0) { // integer array
+            if ((((int64_t *)ptr - VREC(g_VarIndex)->val.ia) + sendlen) > (VREC(g_VarIndex)->dims[0] + 1 - g_OptionBase)) {
                 error("Insufficient data");
             } else {
                 for (i = 0; i < sendlen; i++) {
@@ -976,6 +976,34 @@ void i2c2Check(unsigned char * p) {
     int ret = hal_i2c_master_read(1, (uint8_t)addr, &rxdata, 1, 0, 1000);
     I2C_SetStatusFromHal(ret);
 }
+/* LIST SYSTEM I2C: the devices on OPTION SYSTEM I2C's bus, as a table of the
+ * addresses 0 to 7F. Each address from 1 is probed as I2C CHECK / I2C2 CHECK
+ * probe one (a one-byte read, 1 ms timeout) and shown if it answers. */
+void ListSystemI2C(void) {
+    char s[8];
+    if (!(I2C0locked || I2C1locked)) error("System I2c not defined");
+    int bus = I2C0locked ? 0 : 1;
+    if (!(bus ? I2C2_enabled : I2C_enabled)) error("I2C not open");
+    MMPrintString(" HEX  0  1  2  3  4  5  6  7  8  9  A  B  C  D  E  F\r\n");
+    for (int addr = 0; addr < 0x80; addr++) {
+        uint8_t rxdata;
+        int found = 0;
+        if ((addr & 15) == 0) {
+            sprintf(s, " %X0: ", addr >> 4);
+            MMPrintString(s);
+        }
+        if (addr) {
+            I2C_SetStatusFromHal(hal_i2c_master_read(bus, (uint8_t)addr, &rxdata, 1, 0, 1000));
+            found = (mmI2Cvalue == 0);
+        }
+        if (found) {
+            sprintf(s, "%02X ", addr);
+            MMPrintString(s);
+        } else
+            MMPrintString("-- ");
+        if ((addr & 15) == 15) MMPrintString("\r\n");
+    }
+}
 // receive data from an I2C slave - master mode
 void i2cReceive(unsigned char * p) {
     int addr, i2c_options, rcvlen;
@@ -994,29 +1022,29 @@ void i2cReceive(unsigned char * p) {
     rcvlen = getinteger(argv[4]);
     if (rcvlen < 1) error("Number out of bounds");
     ptr = findvar(argv[6], V_FIND | V_EMPTY_OK);
-    if (g_vartbl[g_VarIndex].type & T_CONST) error("Cannot change a constant");
+    if (VREC(g_VarIndex)->type & T_CONST) error("Cannot change a constant");
     if (ptr == NULL) error("Invalid variable");
-    if (g_vartbl[g_VarIndex].type & T_NBR) {
-        if (g_vartbl[g_VarIndex].dims[1] != 0) error("Invalid variable");
-        if (g_vartbl[g_VarIndex].dims[0] <= 0) { // Not an array
+    if (VREC(g_VarIndex)->type & T_NBR) {
+        if (VREC(g_VarIndex)->dims[1] != 0) error("Invalid variable");
+        if (VREC(g_VarIndex)->dims[0] <= 0) { // Not an array
             if (rcvlen != 1) error("Invalid variable");
         } else { // An array
-            if ((((MMFLOAT *)ptr - g_vartbl[g_VarIndex].val.fa) + rcvlen) > (g_vartbl[g_VarIndex].dims[0] + 1 - g_OptionBase))
+            if ((((MMFLOAT *)ptr - VREC(g_VarIndex)->val.fa) + rcvlen) > (VREC(g_VarIndex)->dims[0] + 1 - g_OptionBase))
                 error("Insufficient space in array");
         }
         I2C_Rcvbuf_Float = (MMFLOAT *)ptr;
-    } else if (g_vartbl[g_VarIndex].type & T_INT) {
-        if (g_vartbl[g_VarIndex].dims[1] != 0) error("Invalid variable");
-        if (g_vartbl[g_VarIndex].dims[0] <= 0) { // Not an array
+    } else if (VREC(g_VarIndex)->type & T_INT) {
+        if (VREC(g_VarIndex)->dims[1] != 0) error("Invalid variable");
+        if (VREC(g_VarIndex)->dims[0] <= 0) { // Not an array
             if (rcvlen != 1) error("Invalid variable");
         } else { // An array
-            if ((((int64_t *)ptr - g_vartbl[g_VarIndex].val.ia) + rcvlen) > (g_vartbl[g_VarIndex].dims[0] + 1 - g_OptionBase))
+            if ((((int64_t *)ptr - VREC(g_VarIndex)->val.ia) + rcvlen) > (VREC(g_VarIndex)->dims[0] + 1 - g_OptionBase))
                 error("Insufficient space in array");
         }
         I2C_Rcvbuf_Int = (int64_t *)ptr;
-    } else if (g_vartbl[g_VarIndex].type & T_STR) {
+    } else if (VREC(g_VarIndex)->type & T_STR) {
         if (rcvlen < 1 || rcvlen > 255) error("Number out of bounds");
-        if (g_vartbl[g_VarIndex].dims[0] != 0) error("Invalid variable");
+        if (VREC(g_VarIndex)->dims[0] != 0) error("Invalid variable");
         *(char *)ptr = rcvlen;
         I2C_Rcvbuf_String = (char *)ptr + 1;
     } else
@@ -1029,7 +1057,7 @@ void i2cReceive(unsigned char * p) {
     i2c_masterCommand(1, (unsigned char *)buff);
     //	PIntComma(rcvlen);
     //	PInt((uint32_t)I2C_Rcvbuf_String);PRet();
-    //	if(g_vartbl[g_VarIndex].type & T_STR)*(char *)ptr = rcvlen;
+    //	if(VREC(g_VarIndex)->type & T_STR)*(char *)ptr = rcvlen;
 }
 void i2cReceiveSlave(unsigned char * p, int channel) {
     int rcvlen;
@@ -1049,37 +1077,37 @@ void i2cReceiveSlave(unsigned char * p, int channel) {
     rcvlen = getinteger(argv[0]);
     if (rcvlen < 1 || rcvlen > 255) error("Number out of bounds");
     ptr = findvar(argv[2], V_FIND | V_EMPTY_OK);
-    if (g_vartbl[g_VarIndex].type & T_CONST) error("Cannot change a constant");
+    if (VREC(g_VarIndex)->type & T_CONST) error("Cannot change a constant");
     if (ptr == NULL) error("Invalid variable");
-    if (g_vartbl[g_VarIndex].type & T_NBR) {
-        if (g_vartbl[g_VarIndex].dims[1] != 0) error("Invalid variable");
-        if (g_vartbl[g_VarIndex].dims[0] <= 0) { // Not an array
+    if (VREC(g_VarIndex)->type & T_NBR) {
+        if (VREC(g_VarIndex)->dims[1] != 0) error("Invalid variable");
+        if (VREC(g_VarIndex)->dims[0] <= 0) { // Not an array
             if (rcvlen != 1) error("Invalid variable");
         } else { // An array
-            if ((((MMFLOAT *)ptr - g_vartbl[g_VarIndex].val.fa) + rcvlen) > (g_vartbl[g_VarIndex].dims[0] + 1 - g_OptionBase))
+            if ((((MMFLOAT *)ptr - VREC(g_VarIndex)->val.fa) + rcvlen) > (VREC(g_VarIndex)->dims[0] + 1 - g_OptionBase))
                 error("Insufficient space in array");
         }
         I2C_Rcvbuf_Float = (MMFLOAT *)ptr;
-    } else if (g_vartbl[g_VarIndex].type & T_INT) {
-        if (g_vartbl[g_VarIndex].dims[1] != 0) error("Invalid variable");
-        if (g_vartbl[g_VarIndex].dims[0] <= 0) { // Not an array
+    } else if (VREC(g_VarIndex)->type & T_INT) {
+        if (VREC(g_VarIndex)->dims[1] != 0) error("Invalid variable");
+        if (VREC(g_VarIndex)->dims[0] <= 0) { // Not an array
             if (rcvlen != 1) error("Invalid variable");
         } else { // An array
-            if ((((int64_t *)ptr - g_vartbl[g_VarIndex].val.ia) + rcvlen) > (g_vartbl[g_VarIndex].dims[0] + 1 - g_OptionBase))
+            if ((((int64_t *)ptr - VREC(g_VarIndex)->val.ia) + rcvlen) > (VREC(g_VarIndex)->dims[0] + 1 - g_OptionBase))
                 error("Insufficient space in array");
         }
         I2C_Rcvbuf_Int = (int64_t *)ptr;
-    } else if (g_vartbl[g_VarIndex].type & T_STR) {
-        if (g_vartbl[g_VarIndex].dims[0] != 0) error("Invalid variable");
+    } else if (VREC(g_VarIndex)->type & T_STR) {
+        if (VREC(g_VarIndex)->dims[0] != 0) error("Invalid variable");
         *(char *)ptr = rcvlen;
         I2C_Rcvbuf_String = (char *)ptr + 1;
     } else
         error("Invalid variable");
     ptr = findvar(argv[4], V_FIND);
-    if (g_vartbl[g_VarIndex].type & T_CONST) error("Cannot change a constant");
-    if (g_vartbl[g_VarIndex].type & T_NBR)
+    if (VREC(g_VarIndex)->type & T_CONST) error("Cannot change a constant");
+    if (VREC(g_VarIndex)->type & T_NBR)
         rcvdlenFloat = (MMFLOAT *)ptr;
-    else if (g_vartbl[g_VarIndex].type & T_INT)
+    else if (VREC(g_VarIndex)->type & T_INT)
         rcvdlenInt = (int64_t *)ptr;
     else
         error("Invalid variable");
@@ -1125,29 +1153,29 @@ void i2c2Receive(unsigned char * p) {
     rcvlen = getinteger(argv[4]);
     if (rcvlen < 1) error("Number out of bounds");
     ptr = findvar(argv[6], V_FIND | V_EMPTY_OK);
-    if (g_vartbl[g_VarIndex].type & T_CONST) error("Cannot change a constant");
+    if (VREC(g_VarIndex)->type & T_CONST) error("Cannot change a constant");
     if (ptr == NULL) error("Invalid variable");
-    if (g_vartbl[g_VarIndex].type & T_NBR) {
-        if (g_vartbl[g_VarIndex].dims[1] != 0) error("Invalid variable");
-        if (g_vartbl[g_VarIndex].dims[0] <= 0) { // Not an array
+    if (VREC(g_VarIndex)->type & T_NBR) {
+        if (VREC(g_VarIndex)->dims[1] != 0) error("Invalid variable");
+        if (VREC(g_VarIndex)->dims[0] <= 0) { // Not an array
             if (rcvlen != 1) error("Invalid variable");
         } else { // An array
-            if ((((MMFLOAT *)ptr - g_vartbl[g_VarIndex].val.fa) + rcvlen) > (g_vartbl[g_VarIndex].dims[0] + 1 - g_OptionBase))
+            if ((((MMFLOAT *)ptr - VREC(g_VarIndex)->val.fa) + rcvlen) > (VREC(g_VarIndex)->dims[0] + 1 - g_OptionBase))
                 error("Insufficient space in array");
         }
         I2C2_Rcvbuf_Float = (MMFLOAT *)ptr;
-    } else if (g_vartbl[g_VarIndex].type & T_INT) {
-        if (g_vartbl[g_VarIndex].dims[1] != 0) error("Invalid variable");
-        if (g_vartbl[g_VarIndex].dims[0] <= 0) { // Not an array
+    } else if (VREC(g_VarIndex)->type & T_INT) {
+        if (VREC(g_VarIndex)->dims[1] != 0) error("Invalid variable");
+        if (VREC(g_VarIndex)->dims[0] <= 0) { // Not an array
             if (rcvlen != 1) error("Invalid variable");
         } else { // An array
-            if ((((int64_t *)ptr - g_vartbl[g_VarIndex].val.ia) + rcvlen) > (g_vartbl[g_VarIndex].dims[0] + 1 - g_OptionBase))
+            if ((((int64_t *)ptr - VREC(g_VarIndex)->val.ia) + rcvlen) > (VREC(g_VarIndex)->dims[0] + 1 - g_OptionBase))
                 error("Insufficient space in array");
         }
         I2C2_Rcvbuf_Int = (int64_t *)ptr;
-    } else if (g_vartbl[g_VarIndex].type & T_STR) {
+    } else if (VREC(g_VarIndex)->type & T_STR) {
         if (rcvlen < 1 || rcvlen > 255) error("Number out of bounds");
-        if (g_vartbl[g_VarIndex].dims[0] != 0) error("Invalid variable");
+        if (VREC(g_VarIndex)->dims[0] != 0) error("Invalid variable");
         *(char *)ptr = rcvlen;
         I2C2_Rcvbuf_String = (char *)ptr + 1;
     } else
@@ -1426,7 +1454,7 @@ void MIPS16 cmd_Nunchuck(void) {
         nunbuff[5] = 0;
         if (argc == 1) {
             nunInterruptc[5] = (char *)GetIntAddress(argv[0]); // get the interrupt location
-            InterruptUsed = true;
+            IntPollArm();
         }
         nunchuck1 = 1;
         while (nunchuck1 == 1) routinechecks();
@@ -1476,7 +1504,7 @@ void MIPS16 cmd_Classic(void) {
         uSec(5000);
         if (argc >= 1) {
             nunInterruptc[0] = (char *)GetIntAddress(argv[0]); // get the interrupt location
-            InterruptUsed = true;
+            IntPollArm();
             nunstruct[0].x1 = 0b111111111111111;
             if (argc == 3) nunstruct[0].x1 = getint(argv[2], 0, 0b111111111111111);
         }

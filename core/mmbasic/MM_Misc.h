@@ -43,11 +43,41 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
 #include <time.h> /* get_epoch returns time_t */
 
 extern void OtherOptions(void);
-extern int InterruptUsed;
+extern void ListPins(void); // LIST PINS
+/* What check_interrupt() must do after each statement. It tests .any with a
+   single load: zero means no interrupt can be due, so the scan is skipped.
+   .count  interrupts signalled by their source (IntSignal) and not yet
+           scanned for. Each scan consumes one, so interrupts that arrive
+           together are served by consecutive statements.
+   .poll   armed sources without a signal of their own (INT_POLL_ bits).
+   SETTICK signals from its clock; IRETURN signals once, so a second
+   interrupt or a level still true is seen. Every other source is polled:
+   arming it sets INT_POLL_SCAN (IntPollArm), which END clears. */
+#define INT_POLL_SCAN 1 // scan every statement while such a source is armed
+#define INT_POLL_PINS 2 // interrupt pins are armed: scan when one has latched an edge
+typedef union {
+    uint32_t any;
+    struct {
+        uint16_t count;
+        uint8_t poll;
+        uint8_t spare;
+    };
+} IntReady_t;
+extern volatile IntReady_t IntReady;
+extern void IntSignal(void);
+extern int IntTake(void);
+#define IntPollArm() (IntReady.poll |= INT_POLL_SCAN)
+extern void IntPinArm(int pin);
+extern void IntPinDisarm(int pin);
+extern void IntPinsClear(void);
 extern int OptionErrorCheck;
 
 extern unsigned char * InterruptReturn;
 extern int check_interrupt(void);
+/* The target of an interrupt that is due now, taken (its source re-armed), or
+   NULL: check_interrupt without entering it, for an engine that enters it
+   itself. NULL while InterruptReturn is set (in an interrupt). */
+extern unsigned char * IntDue(void);
 extern unsigned char * GetIntAddress(unsigned char * p);
 extern void CrunchData(unsigned char ** p, int c);
 extern uint32_t getFreeHeap(void);
@@ -73,8 +103,8 @@ extern unsigned int PeripheralBusSpeed;
 extern unsigned char * OnKeyGOSUB;
 extern unsigned char * OnPS2GOSUB;
 extern unsigned char EchoOption;
-extern unsigned int GetPeekAddr(unsigned char * p);
-extern unsigned int GetPokeAddr(unsigned char * p);
+extern uintptr_t GetPeekAddr(unsigned char * p);
+extern uintptr_t GetPokeAddr(unsigned char * p);
 extern void disable_sd(void);
 extern void disable_systemspi(void);
 extern void disable_systemi2c(void);

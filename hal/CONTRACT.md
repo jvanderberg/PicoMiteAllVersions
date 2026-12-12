@@ -377,6 +377,35 @@ void hal_critical_section_exit(hal_critical_t *cs);
 
 ---
 
+## `hal_stack.h` — the interpreter's stack floor
+
+```c
+uintptr_t hal_stack_floor(void);
+```
+
+- Returns the lowest address the interpreter's stack may reach; the stack grows down. The value includes the port's own margin for work done below the interpreter's last check (library calls, interrupt handlers sharing the stack, register-window spills).
+- MMBasic reads it once, in `InitBasic`, on the thread or task that runs the interpreter. A port that asks the OS for the current thread's stack must answer for that thread.
+- Core checks the stack inline (`TestStackOverflow`, one compare against the floor + 1K) and raises "Stack overflow" below the floor; a stack that came within the last 1K is reported at the next prompt.
+- Implementations: Pico family `HEAPTOP` (the end of the C heap); ESP32 the bottom of the interpreter task's stack + 2K; pc386 the bottom of `boot.S`'s stack + 2K; host the calling thread's stack bottom (pthread / `RLIMIT_STACK` / `VirtualQuery`) + 64K; WASM `emscripten_stack_get_end()` + 8K.
+
+---
+
+## `hal_critical.h` — a short critical section
+
+```c
+uint32_t hal_critical_enter(void);
+void     hal_critical_exit(uint32_t state);
+```
+
+- Shuts out interrupt handlers and other threads or cores that signal the interpreter, for a few instructions (IntSignal's read-modify-write of the pending count). `enter` returns the state `exit` restores. Callable from interrupt handlers; RAM-resident on ports that execute from flash.
+- Implementations: Pico `save_and_disable_interrupts` (callers are all on core 0); ESP32 a `portMUX` spinlock; pc386 `pushf`/`cli`; host and WASM an atomic spinlock.
+
+## `hal_pin.h` edge latches — interrupt pins without a per-statement scan
+
+`hal_pin_edge_watch(gpio, watch)`, `hal_pin_edge_unwatch_all()`, `hal_pin_edges_watched()`, `hal_pin_edges_seen()`, `hal_pin_edges_take()`: the GPIO block latches both edges of a watched pin without an interrupt; `check_interrupt` scans the pin table only when `hal_pin_edges_seen()` is true. Implemented on the Pico family (the IO bank's raw INTR registers), the only ports that compile the interrupt-pin scan.
+
+---
+
 ## Stub HAL impls for the pure-stdio port (Phase 12.5)
 
 Every hardware-only HAL has a `hal_<name>_hard_error.c` stub in `ports/mmbasic_stdio/stubs/`:

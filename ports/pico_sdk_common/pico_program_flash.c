@@ -21,6 +21,7 @@ void MIPS16 SaveProgramToFlash(unsigned char * pm, int msg) {
     bool continuation = false;
     multi = false;
     uint32_t storedupdates[MAXCFUNCTION], updatecount = 0, realflashsave;
+    int toolong = 0; // a line over MAXSTRLEN, reported as such at exiterror
     initFonts();
 #ifdef rp2350
     __dsb();
@@ -49,12 +50,18 @@ void MIPS16 SaveProgramToFlash(unsigned char * pm, int msg) {
             if (*pm == TAB) {
                 do {
                     *p++ = ' ';
-                    if ((p - inpbuf) >= MAXSTRLEN) goto exiterror;
+                    if ((p - inpbuf) >= MAXSTRLEN) {
+                        toolong = 1;
+                        goto exiterror;
+                    }
                 } while ((p - inpbuf) % 2);
             } else {
                 if (isprint((uint8_t)*pm)) {
                     *p++ = *pm;
-                    if ((p - inpbuf) >= MAXSTRLEN) goto exiterror;
+                    if ((p - inpbuf) >= MAXSTRLEN) {
+                        toolong = 1;
+                        goto exiterror;
+                    }
                 }
             }
             prevchar = *pm++;
@@ -333,5 +340,5 @@ exiterror:
     FlashWriteByte(0);
     FlashWriteByte(0); // terminate the program in flash
     FlashWriteClose();
-    error("Not enough memory");
+    error(toolong ? "Line is too long" : "Not enough memory");
 }

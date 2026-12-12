@@ -130,7 +130,8 @@ struct blitbuffer blitbuff[MAXBLITBUF + 1] = {0};
 char CMM1 = 0;
 short lastx, lasty;
 const int CMM1map[16] = {BLACK, BLUE, GREEN, CYAN, RED, MAGENTA, YELLOW, WHITE, MYRTLE, COBALT, MIDGREEN, CERULEAN, RUST, FUCHSIA, BROWN, LILAC};
-int RGB121map[16];
+int RGB121map[16] = {BLACK, BLUE, MYRTLE, COBALT, MIDGREEN, CERULEAN, GREEN, CYAN,
+                     RED, MAGENTA, RUST, FUCHSIA, BROWN, LILAC, YELLOW, WHITE};
 // pointers to the drawing primitives
 unsigned char LIFO[MAXBLITBUF];
 unsigned char zeroLIFO[MAXBLITBUF];
@@ -301,15 +302,15 @@ void getargaddress(unsigned char * p, int64_t ** ip, MMFLOAT ** fp, int * n) {
         return;
     }
     ptr = findvar((unsigned char *)pp, V_FIND | V_EMPTY_OK | V_NOFIND_NULL);
-    if (ptr && g_vartbl[g_VarIndex].type & (T_NBR | T_INT)) {
-        if (g_vartbl[g_VarIndex].dims[0] <= 0) { //simple variable
+    if (ptr && VREC(g_VarIndex)->type & (T_NBR | T_INT)) {
+        if (VREC(g_VarIndex)->dims[0] <= 0) { //simple variable
             *n = 1;
             return;
         } else { // array or array element
             if (*n == 0)
-                *n = g_vartbl[g_VarIndex].dims[0] + 1 - g_OptionBase;
+                *n = VREC(g_VarIndex)->dims[0] + 1 - g_OptionBase;
             else
-                *n = (g_vartbl[g_VarIndex].dims[0] + 1 - g_OptionBase) < *n ? (g_vartbl[g_VarIndex].dims[0] + 1 - g_OptionBase) : *n;
+                *n = (VREC(g_VarIndex)->dims[0] + 1 - g_OptionBase) < *n ? (VREC(g_VarIndex)->dims[0] + 1 - g_OptionBase) : *n;
             skipspace(p);
             do {
                 p++;
@@ -324,8 +325,8 @@ void getargaddress(unsigned char * p, int64_t ** ip, MMFLOAT ** fp, int * n) {
                 }
             }
         }
-        if (g_vartbl[g_VarIndex].dims[1] != 0) error("Invalid variable");
-        if (g_vartbl[g_VarIndex].type & T_NBR)
+        if (VREC(g_VarIndex)->dims[1] != 0) error("Invalid variable");
+        if (VREC(g_VarIndex)->type & T_NBR)
             *fp = (MMFLOAT *)ptr;
         else
             *ip = (int64_t *)ptr;
@@ -853,10 +854,103 @@ Draw a circle on the video output
 	fill - the colour to use for the fill or -1 if no fill
 	aspect - the ration of the x and y axis (a MMFLOAT).  1.0 gives a prefect circle
 ***********************************************************************************************/
-void DrawCircle(int x, int y, int radius, int w, int c, int fill, MMFLOAT aspect) {
+// CIRCLE with a border of w pixels or less: fill (when fill >= 0) then the outline in c
+void DrawCircleOutline(int x, int y, int radius, int w, int c, int fill, MMFLOAT aspect) {
     int a, b, P;
     int A, B;
     int asp;
+    int w1 = w, r1 = radius;
+    if (fill >= 0) {
+        while (w >= 0 && radius > 0) {
+            a = 0;
+            b = radius;
+            P = 1 - radius;
+            asp = aspect * (MMFLOAT)(1 << 10);
+
+            do {
+                A = (a * asp) >> 10;
+                B = (b * asp) >> 10;
+                if (fill >= 0 && w >= 0) {
+                    DrawRectangle(x - A, y + b, x + A, y + b, fill);
+                    DrawRectangle(x - A, y - b, x + A, y - b, fill);
+                    DrawRectangle(x - B, y + a, x + B, y + a, fill);
+                    DrawRectangle(x - B, y - a, x + B, y - a, fill);
+                }
+                if (P < 0)
+                    P += 3 + 2 * a++;
+                else
+                    P += 5 + 2 * (a++ - b--);
+
+            } while (a <= b);
+            w--;
+            radius--;
+        }
+    }
+    if (c != fill) {
+        w = w1;
+        radius = r1;
+        asp = aspect * (MMFLOAT)(1 << 10);
+        // With aspect > 1 the x coordinates are stretched, so consecutive points of the
+        // circle algorithm are more than one pixel apart and plotting single pixels leaves
+        // holes in the outline. In that case join them with short horizontal runs instead.
+        int stretched = (asp > 1024);
+        int lastA, lastB, lastb;
+        while (w >= 0 && radius > 0) {
+            a = 0;
+            b = radius;
+            P = 1 - radius;
+            lastA = 0;
+            lastB = (b * asp) >> 10;
+            lastb = b;
+            do {
+                A = (a * asp) >> 10;
+                B = (b * asp) >> 10;
+                if (w) {
+                    if (stretched) {
+                        // A only increases and B only decreases, so these are all left to right
+                        DrawRectangle(x + lastA, y + b, x + A, y + b, c);
+                        DrawRectangle(x - A, y + b, x - lastA, y + b, c);
+                        DrawRectangle(x + lastA, y - b, x + A, y - b, c);
+                        DrawRectangle(x - A, y - b, x - lastA, y - b, c);
+                        DrawRectangle(x + B, y + a, x + lastB, y + a, c);
+                        DrawRectangle(x - lastB, y + a, x - B, y + a, c);
+                        DrawRectangle(x + B, y - a, x + lastB, y - a, c);
+                        DrawRectangle(x - lastB, y - a, x - B, y - a, c);
+                    } else {
+                        DrawPixel(A + x, b + y, c);
+                        DrawPixel(B + x, a + y, c);
+                        DrawPixel(x - A, b + y, c);
+                        DrawPixel(x - B, a + y, c);
+                        DrawPixel(B + x, y - a, c);
+                        DrawPixel(A + x, y - b, c);
+                        DrawPixel(x - A, y - b, c);
+                        DrawPixel(x - B, y - a, c);
+                    }
+                }
+                lastA = A;
+                lastB = B;
+                lastb = b;
+                if (P < 0)
+                    P += 3 + 2 * a++;
+                else
+                    P += 5 + 2 * (a++ - b--);
+
+            } while (a <= b);
+            if (w && stretched) {
+                // the two octants stop short of each other at the 45 degree point, leaving a
+                // gap of aspect-1 pixels, so bridge the last row of the flat octant across
+                DrawRectangle(x + lastA, y + lastb, x + lastB, y + lastb, c);
+                DrawRectangle(x - lastB, y + lastb, x - lastA, y + lastb, c);
+                DrawRectangle(x + lastA, y - lastb, x + lastB, y - lastb, c);
+                DrawRectangle(x - lastB, y - lastb, x - lastA, y - lastb, c);
+            }
+            w--;
+            radius--;
+        }
+    }
+}
+
+void DrawCircle(int x, int y, int radius, int w, int c, int fill, MMFLOAT aspect) {
     MMFLOAT aspect2;
     if (hal_display_accel_circle(x, y, radius, w, c, fill, aspect)) {
         if (Option.Refresh) Display_Refresh();
@@ -899,64 +993,7 @@ void DrawCircle(int x, int y, int radius, int w, int c, int fill, MMFLOAT aspect
         }
 
     } else { //single thickness outline
-        int w1 = w, r1 = radius;
-        if (fill >= 0) {
-            while (w >= 0 && radius > 0) {
-                a = 0;
-                b = radius;
-                P = 1 - radius;
-                asp = aspect * (MMFLOAT)(1 << 10);
-
-                do {
-                    A = (a * asp) >> 10;
-                    B = (b * asp) >> 10;
-                    if (fill >= 0 && w >= 0) {
-                        DrawRectangle(x - A, y + b, x + A, y + b, fill);
-                        DrawRectangle(x - A, y - b, x + A, y - b, fill);
-                        DrawRectangle(x - B, y + a, x + B, y + a, fill);
-                        DrawRectangle(x - B, y - a, x + B, y - a, fill);
-                    }
-                    if (P < 0)
-                        P += 3 + 2 * a++;
-                    else
-                        P += 5 + 2 * (a++ - b--);
-
-                } while (a <= b);
-                w--;
-                radius--;
-            }
-        }
-        if (c != fill) {
-            w = w1;
-            radius = r1;
-            while (w >= 0 && radius > 0) {
-                a = 0;
-                b = radius;
-                P = 1 - radius;
-                asp = aspect * (MMFLOAT)(1 << 10);
-                do {
-                    A = (a * asp) >> 10;
-                    B = (b * asp) >> 10;
-                    if (w) {
-                        DrawPixel(A + x, b + y, c);
-                        DrawPixel(B + x, a + y, c);
-                        DrawPixel(x - A, b + y, c);
-                        DrawPixel(x - B, a + y, c);
-                        DrawPixel(B + x, y - a, c);
-                        DrawPixel(A + x, y - b, c);
-                        DrawPixel(x - A, y - b, c);
-                        DrawPixel(x - B, y - a, c);
-                    }
-                    if (P < 0)
-                        P += 3 + 2 * a++;
-                    else
-                        P += 5 + 2 * (a++ - b--);
-
-                } while (a <= b);
-                w--;
-                radius--;
-            }
-        }
+        DrawCircleOutline(x, y, radius, w, c, fill, aspect);
     }
     if (Option.Refresh) Display_Refresh();
 }
@@ -2843,7 +2880,8 @@ void docompressed(char * fc, int x1, int y1, int w, int h, int8_t blank) {
      * when the user hasn't set WriteBuf via FRAMEBUFFER WRITE. */
     if (!WriteBuf || hal_display_accel_takes_frame_rows()) { //direct to screen
         if (blank == -1) {
-            char tobuff[w / 2], *to;
+            char tobuffs[256], *to;                                                                               // a row on the stack up to 512 pixels; w comes from the data (up to 32767)
+            char * tobuff = ((w + 1) / 2 <= (int)sizeof(tobuffs)) ? tobuffs : (char *)GetTempMemory((w + 1) / 2); // (an odd width's last pixel takes a byte)
             int ww = w;
             int xx1 = x1;
             if (x1 < 0) {
@@ -2877,8 +2915,9 @@ void docompressed(char * fc, int x1, int y1, int w, int h, int8_t blank) {
                 if (ww > 0 && xx1 < HRes) frame_row((unsigned char *)tobuff, xx1, xx1 + ww - 1, y, y, 0);
             }
         } else {
-            char tobuff[w / 2], *to;
-            getnextnibble(&fc, 1); //reset the decoder
+            char tobuffs[256], *to;                                                                               // a row on the stack up to 512 pixels; w comes from the data (up to 32767)
+            char * tobuff = ((w + 1) / 2 <= (int)sizeof(tobuffs)) ? tobuffs : (char *)GetTempMemory((w + 1) / 2); // (an odd width's last pixel takes a byte)
+            getnextnibble(&fc, 1);                                                                                //reset the decoder
             for (int y = y1; y < y1 + h; y++) {
                 int x = x1;
                 while (1) {
@@ -3003,7 +3042,8 @@ void cmd_blitmemory(void) {
         if (!WriteBuf || hal_display_accel_takes_frame_rows()) {
             if (blank == -1) {
                 char * fc = from;
-                char tobuff[w / 2], *to;
+                char tobuffs[256], *to;                                                                               // a row on the stack up to 512 pixels; w comes from the data (up to 32767)
+                char * tobuff = ((w + 1) / 2 <= (int)sizeof(tobuffs)) ? tobuffs : (char *)GetTempMemory((w + 1) / 2); // (an odd width's last pixel takes a byte)
                 int ww = w;
                 int xx1 = x1;
                 if (x1 < 0) {
@@ -3038,8 +3078,9 @@ void cmd_blitmemory(void) {
                 }
             } else {
                 char * fc = from;
-                char tobuff[w / 2], *to;
-                getnextuncompressednibble(&fc, 1); //reset the decoder
+                char tobuffs[256], *to;                                                                               // a row on the stack up to 512 pixels; w comes from the data (up to 32767)
+                char * tobuff = ((w + 1) / 2 <= (int)sizeof(tobuffs)) ? tobuffs : (char *)GetTempMemory((w + 1) / 2); // (an odd width's last pixel takes a byte)
+                getnextuncompressednibble(&fc, 1);                                                                    //reset the decoder
                 for (int y = y1; y < y1 + h; y++) {
                     int x = x1;
                     while (1) {
@@ -3277,7 +3318,8 @@ int blitother(void) {
                 copyframetoscreen((void *)s, 0, HRes - 1, y2, y2 + h - 1, 0);
             } else {
                 if (screen320 && Option.DISPLAY_TYPE != SSD1963_4_16) x2 *= 2;
-                char tobuff[w / 2], *to;
+                char tobuffs[256], *to;                                                                               // a row on the stack up to 512 pixels; w comes from the data (up to 32767)
+                char * tobuff = ((w + 1) / 2 <= (int)sizeof(tobuffs)) ? tobuffs : (char *)GetTempMemory((w + 1) / 2); // (an odd width's last pixel takes a byte)
                 for (int y = y1, yo = y2; y < y1 + h; y++, yo++) {
                     char * fc = (char *)s + y * HRes / 2 + x1 / 2;
                     getnextuncompressednibble(&fc, 1 + (x1 & 1)); //reset the decoder
@@ -3600,57 +3642,23 @@ void MIPS16 closeallsprites(void) {
     sprites_in_use = 0;
     hideall = 0;
 }
+// an edge of the screen as a collision (0xF1 left, 0xF2 top, 0xF4 right, 0xF8
+// bottom), while there is room in collisions[]: an edge left out is reported
+// by a later move, as its bit in edges stays clear
+static void edgecollision(int bnbr, int * n, int out, int bit) {
+    if (!out)
+        spritebuff[bnbr].edges &= ~bit;
+    else if (!(spritebuff[bnbr].edges & bit) && *n < MAXCOLLISIONS) {
+        spritebuff[bnbr].edges |= bit;
+        spritebuff[bnbr].collisions[(*n)++] = (char)(0xF0 | bit);
+    }
+}
 void checklimits(int bnbr, int * n) {
-    int maxW = HRes;
-    int maxH = VRes;
-    spritebuff[bnbr].collisions[*n] = 0;
-    if (spritebuff[bnbr].x < 0) {
-        if (!(spritebuff[bnbr].edges & 1)) {
-            spritebuff[bnbr].edges |= 1;
-            spritebuff[bnbr].collisions[*n] = (char)0xF1;
-            (*n)++;
-        }
-    } else
-        spritebuff[bnbr].edges &= ~1;
-
-    if (spritebuff[bnbr].y < 0) {
-        if (!(spritebuff[bnbr].edges & 2)) {
-            spritebuff[bnbr].edges |= 2;
-            if (spritebuff[bnbr].collisions[*n] & 0xF0)
-                spritebuff[bnbr].collisions[*n] |= 0xF2;
-            else {
-                spritebuff[bnbr].collisions[*n] = (char)0xF2;
-                (*n)++;
-            }
-        }
-    } else
-        spritebuff[bnbr].edges &= ~2;
-
-    if (spritebuff[bnbr].x + spritebuff[bnbr].w > maxW) {
-        if (!(spritebuff[bnbr].edges & 4)) {
-            spritebuff[bnbr].edges |= 4;
-            if (spritebuff[bnbr].collisions[*n] & 0xF0)
-                spritebuff[bnbr].collisions[*n] |= 0xF4;
-            else {
-                spritebuff[bnbr].collisions[*n] = (char)0xF4;
-                (*n)++;
-            }
-        }
-    } else
-        spritebuff[bnbr].edges &= ~4;
-
-    if (spritebuff[bnbr].y + spritebuff[bnbr].h > maxH) {
-        if (!(spritebuff[bnbr].edges & 8)) {
-            spritebuff[bnbr].edges |= 8;
-            if (spritebuff[bnbr].collisions[*n] & 0xF0)
-                spritebuff[bnbr].collisions[*n] |= 0xF8;
-            else {
-                spritebuff[bnbr].collisions[*n] = (char)0xF8;
-                (*n)++;
-            }
-        }
-    } else
-        spritebuff[bnbr].edges &= ~8;
+    if (*n <= MAXCOLLISIONS) spritebuff[bnbr].collisions[*n] = 0;
+    edgecollision(bnbr, n, spritebuff[bnbr].x < 0, 1);
+    edgecollision(bnbr, n, spritebuff[bnbr].y < 0, 2);
+    edgecollision(bnbr, n, spritebuff[bnbr].x + spritebuff[bnbr].w > HRes, 4);
+    edgecollision(bnbr, n, spritebuff[bnbr].y + spritebuff[bnbr].h > VRes, 8);
 }
 void ProcessCollisions(int bnbr) {
     int k, j = 1, n = 1, bcol = 1;
@@ -3974,29 +3982,53 @@ void MIPS16 loadsprite(unsigned char * p) {
         number = getinteger(argv[2]);
         if (argc == 5) height = getinteger(argv[4]);
         if (height == 0) height = width;
+        // a line of the file is at most MAXSTRLEN characters, and width * height
+        // must not overflow (a sprite's height is a short)
+        if (width < 1 || width > MAXSTRLEN || height < 1 || height > 32767 || number < 1) {
+            FileClose(fnbr);
+            error((char *)"Invalid sprite file");
+        }
         bnbr = startsprite;
-        if (number + startsprite > MAXBLITBUF) {
+        if (number + startsprite - 1 > MAXBLITBUF) { // the last is number + startsprite - 1
             FileClose(fnbr);
             error((char *)"Maximum of % sprites", MAXBLITBUF);
         }
-        while (!MMfeof(fnbr) && bnbr <= number + startsprite) { // while waiting for the end of file
+        while (!MMfeof(fnbr) && bnbr < number + startsprite) { // while waiting for the end of file
             if (newsprite) {
                 newsprite = 0;
-                if (spritebuff[bnbr].spritebuffptr == NULL) spritebuff[bnbr].spritebuffptr = (char *)GetMemory((width * height + 1) >> 1);
-                if (spritebuff[bnbr].blitstoreptr == NULL) spritebuff[bnbr].blitstoreptr = (char *)GetMemory((width * height + 1) >> 1);
-                spritebuff[bnbr].w = width;
-                spritebuff[bnbr].h = height;
-                spritebuff[bnbr].master = 0;
-                spritebuff[bnbr].mymaster = -1;
-                spritebuff[bnbr].x = 10000;
-                spritebuff[bnbr].y = 10000;
-                spritebuff[bnbr].layer = -1;
-                spritebuff[bnbr].next_x = 10000;
-                spritebuff[bnbr].next_y = 10000;
-                spritebuff[bnbr].active = false;
-                spritebuff[bnbr].lastcollisions = 0;
-                spritebuff[bnbr].edges = 0;
+                if (spritebuff[bnbr].spritebuffptr != NULL) {
+                    // an existing sprite, as SPRITE READ: the image must fit its
+                    // buffer, and a copy's or a master's state stays
+                    if (spritebuff[bnbr].mymaster != -1) {
+                        FileClose(fnbr);
+                        error((char *)"Can't read into a copy");
+                    }
+                    if (spritebuff[bnbr].master > 0) {
+                        FileClose(fnbr);
+                        error((char *)"Copies exist");
+                    }
+                    if (!(spritebuff[bnbr].w == width && spritebuff[bnbr].h == height)) {
+                        FileClose(fnbr);
+                        error((char *)"Existing buffer is incorrect size");
+                    }
+                } else {
+                    spritebuff[bnbr].spritebuffptr = (char *)GetMemory((width * height + 1) >> 1);
+                    if (spritebuff[bnbr].blitstoreptr == NULL) spritebuff[bnbr].blitstoreptr = (char *)GetMemory((width * height + 1) >> 1);
+                    spritebuff[bnbr].w = width;
+                    spritebuff[bnbr].h = height;
+                    spritebuff[bnbr].master = 0;
+                    spritebuff[bnbr].mymaster = -1;
+                    spritebuff[bnbr].x = 10000;
+                    spritebuff[bnbr].y = 10000;
+                    spritebuff[bnbr].layer = -1;
+                    spritebuff[bnbr].next_x = 10000;
+                    spritebuff[bnbr].next_y = 10000;
+                    spritebuff[bnbr].active = false;
+                    spritebuff[bnbr].lastcollisions = 0;
+                    spritebuff[bnbr].edges = 0;
+                }
                 q = spritebuff[bnbr].spritebuffptr;
+                toggle = 0; // (each sprite's first pixel is the low nibble of its first byte)
                 lc = height;
             }
             while (lc--) {
@@ -4527,7 +4559,7 @@ void cmd_sprite(void) {
         if (spritebuff[bnbr].spritebuffptr != NULL) {
             if (*argv[2] == '#') argv[2]++;
             c1 = cpy = (int)getint(argv[2], 1, MAXBLITBUF);
-            n1 = nbr = (int)getint(argv[4], 1, MAXBLITBUF - 1);
+            n1 = nbr = (int)getint(argv[4], 1, MAXBLITBUF + 1 - cpy); // (the last is MAXBLITBUF)
 
             while (n1) {
                 if (spritebuff[c1].spritebuffptr != NULL) error((char *)"Buffer already in use %", c1);
@@ -4549,7 +4581,7 @@ void cmd_sprite(void) {
                 spritebuff[cpy].mymaster = bnbr;
                 spritebuff[cpy].master = -1;
                 spritebuff[cpy].edges = 0;
-                spritebuff[bnbr].master |= ((int64_t)1 << (int64_t)cpy);
+                spritebuff[bnbr].master++; // how many copies are open
                 spritebuff[bnbr].lastcollisions = 0;
                 spritebuff[cpy].active = false;
                 nbr--;
@@ -4567,7 +4599,7 @@ void cmd_sprite(void) {
     } else if ((p = checkstring(cmdline, (unsigned char *)"INTERRUPT"))) {
         getargs(&p, 1, (unsigned char *)",");
         COLLISIONInterrupt = (char *)GetIntAddress(argv[0]); // get the interrupt location
-        InterruptUsed = true;
+        IntPollArm();
         return;
 
     } else if ((p = checkstring(cmdline, (unsigned char *)"NOINTERRUPT"))) {
@@ -4595,8 +4627,8 @@ void cmd_sprite(void) {
             }
             if (spritebuff[bnbr].mymaster == -1)
                 FreeMemorySafe((void **)&spritebuff[bnbr].spritebuffptr);
-            else
-                spritebuff[spritebuff[bnbr].mymaster].master &= ~(1 << bnbr);
+            else if (spritebuff[spritebuff[bnbr].mymaster].master > 0)
+                spritebuff[spritebuff[bnbr].mymaster].master--; // one copy fewer
             FreeMemorySafe((void **)&spritebuff[bnbr].blitstoreptr);
             spritebuff[bnbr].spritebuffptr = NULL;
             spritebuff[bnbr].blitstoreptr = NULL;
@@ -4921,7 +4953,7 @@ void fun_sprite(void) {
         else
             iret = -1;
     } else if (t == 11)
-        iret = (int64_t)((uint32_t)spritebuff[bnbr].spritebuffptr);
+        iret = (int64_t)(uintptr_t)spritebuff[bnbr].spritebuffptr;
     else if (t == 7) {
         int rbnbr = 0;
         int x1 = 0, y1 = 0, h1 = 0, w1 = 0;
@@ -5100,12 +5132,10 @@ void cmd_blit(void) {
         h = getinteger(argv[8]);
         if (w < 1 || h < 1) return;
         if (x1 < 0) {
-            x2 -= x1;
             w += x1;
             x1 = 0;
         }
         if (y1 < 0) {
-            y2 -= y1;
             h += y1;
             y1 = 0;
         }
@@ -5537,7 +5567,7 @@ void DrawPixel16(int x, int y, int c) {
     if (x < 0 || y < 0 || x >= HRes || y >= VRes) return;
     if ((Option.DISPLAY_TYPE >= VIRTUAL && Option.DISPLAY_TYPE < NEXTGEN) && WriteBuf == NULL) WriteBuf = GetMemory(VMaxH * VMaxV / 8);
     unsigned char colour = RGB121(c);
-    uint8_t * p = (uint8_t *)(((uint32_t)WriteBuf) + (y * (HRes >> 1)) + (x >> 1));
+    uint8_t * p = (uint8_t *)(((uintptr_t)WriteBuf) + (y * (HRes >> 1)) + (x >> 1));
     if (x & 1) {
         *p &= 0x0F;
         *p |= (colour << 4);
@@ -5547,34 +5577,17 @@ void DrawPixel16(int x, int y, int c) {
     }
 }
 void DrawRectangle16(int x1, int y1, int x2, int y2, int c) {
-    int x, y, x1p, x2p, t;
+    int x, y, x1p, x2p;
     //    unsigned char mask;
     unsigned char colour = RGB121(c);
     ;
     unsigned char bcolour = (colour << 4) | colour;
     if ((Option.DISPLAY_TYPE >= VIRTUAL && Option.DISPLAY_TYPE < NEXTGEN) && WriteBuf == NULL) WriteBuf = GetMemory(VMaxH * VMaxV / 8);
-    if (x1 < 0) x1 = 0;
-    if (x1 >= HRes) x1 = HRes - 1;
-    if (x2 < 0) x2 = 0;
-    if (x2 >= HRes) x2 = HRes - 1;
-    if (y1 < 0) y1 = 0;
-    if (y1 >= VRes) y1 = VRes - 1;
-    if (y2 < 0) y2 = 0;
-    if (y2 >= VRes) y2 = VRes - 1;
-    if (x2 <= x1) {
-        t = x1;
-        x1 = x2;
-        x2 = t;
-    }
-    if (y2 <= y1) {
-        t = y1;
-        y1 = y2;
-        y2 = t;
-    }
+    if (!ClipRectangle(&x1, &y1, &x2, &y2)) return;
     for (y = y1; y <= y2; y++) {
         x1p = x1;
         x2p = x2;
-        uint8_t * p = (uint8_t *)(((uint32_t)WriteBuf) + (y * (HRes >> 1)) + (x1 >> 1));
+        uint8_t * p = (uint8_t *)(((uintptr_t)WriteBuf) + (y * (HRes >> 1)) + (x1 >> 1));
         if ((x1 % 2) == 1) {
             *p &= 0x0F;
             *p |= (colour << 4);
@@ -5582,7 +5595,7 @@ void DrawRectangle16(int x1, int y1, int x2, int y2, int c) {
             x1p++;
         }
         if ((x2 % 2) == 0) {
-            uint8_t * q = (uint8_t *)(((uint32_t)WriteBuf) + (y * (HRes >> 1)) + (x2 >> 1));
+            uint8_t * q = (uint8_t *)(((uintptr_t)WriteBuf) + (y * (HRes >> 1)) + (x2 >> 1));
             *q &= 0xF0;
             *q |= colour;
             x2p--;
@@ -5606,7 +5619,7 @@ void DrawBitmap16(int x1, int y1, int width, int height, int scale, int fc, int 
                     x = x1 + k * scale + m;
                     y = y1 + i * scale + j;
                     if (x >= 0 && x < HRes && y >= 0 && y < VRes) { // if the coordinates are valid
-                        uint8_t * p = (uint8_t *)(((uint32_t)WriteBuf) + (y * (HRes >> 1)) + (x >> 1));
+                        uint8_t * p = (uint8_t *)(((uintptr_t)WriteBuf) + (y * (HRes >> 1)) + (x >> 1));
                         if ((bitmap[((i * width) + k) / 8] >> (((height * width) - ((i * width) + k) - 1) % 8)) & 1) {
                             if (x & 1) {
                                 *p &= 0x0F;
@@ -5684,7 +5697,7 @@ void DrawBuffer16(int x1, int y1, int x2, int y2, unsigned char * p) {
             c.rgbbytes[1] = *p++;
             c.rgbbytes[2] = *p++;
             fcolour = RGB121(c.rgb);
-            pp = (uint8_t *)(((uint32_t)WriteBuf) + (y * (HRes >> 1)) + (x >> 1));
+            pp = (uint8_t *)(((uintptr_t)WriteBuf) + (y * (HRes >> 1)) + (x >> 1));
             if (x & 1) {
                 *pp &= 0x0F;
                 *pp |= (fcolour << 4);
@@ -5769,7 +5782,7 @@ void ReadBuffer16(int x1, int y1, int x2, int y2, unsigned char * c) {
     if (y2 >= VRes) yy2 = VRes - 1;
     for (y = yy1; y <= yy2; y++) {
         for (x = xx1; x <= xx2; x++) {
-            pp = (uint8_t *)(((uint32_t)WriteBuf) + (y * (HRes >> 1)) + (x >> 1));
+            pp = (uint8_t *)(((uintptr_t)WriteBuf) + (y * (HRes >> 1)) + (x >> 1));
             uint8_t eff = hal_vga_ops_layer_merge_byte(*pp, x, y);
             if (x & 1)
                 t = colours[eff >> 4];
@@ -5798,7 +5811,7 @@ void ReadBuffer16Fast(int x1, int y1, int x2, int y2, unsigned char * c) {
     for (y = y1; y <= y2; y++) {
         for (x = x1; x <= x2; x++) {
             if (x >= 0 && x < HRes && y >= 0 && y < VRes) {
-                pp = (uint8_t *)(((uint32_t)WriteBuf) + (y * (HRes >> 1)) + (x >> 1));
+                pp = (uint8_t *)(((uintptr_t)WriteBuf) + (y * (HRes >> 1)) + (x >> 1));
                 if (!(x & 1)) {
                     if (toggle)
                         *c++ |= (((*pp) & 0x0F)) << 4;
@@ -5828,7 +5841,7 @@ void ReadBuffer16Fast(int x1, int y1, int x2, int y2, unsigned char * c) {
 void DrawPixel2(int x, int y, int c) {
     if (x < 0 || y < 0 || x >= HRes || y >= VRes) return;
     if ((Option.DISPLAY_TYPE >= VIRTUAL && Option.DISPLAY_TYPE < NEXTGEN) && WriteBuf == NULL) WriteBuf = GetMemory(VMaxH * VMaxV / 8);
-    uint8_t * p = (uint8_t *)(((uint32_t)WriteBuf) + (y * (HRes >> 3)) + (x >> 3));
+    uint8_t * p = (uint8_t *)(((uintptr_t)WriteBuf) + (y * (HRes >> 3)) + (x >> 3));
     uint8_t bit = 1 << (x % 8);
     if (c)
         *p |= bit;
@@ -5836,38 +5849,11 @@ void DrawPixel2(int x, int y, int c) {
         *p &= ~bit;
 }
 void DrawRectangle2(int x1, int y1, int x2, int y2, int c) {
-    int x, y, x1p, x2p, t;
+    int x, y, x1p, x2p;
     unsigned char mask;
     volatile unsigned char * p;
     if ((Option.DISPLAY_TYPE >= VIRTUAL && Option.DISPLAY_TYPE < NEXTGEN) && WriteBuf == NULL) WriteBuf = GetMemory(VMaxH * VMaxV / 8);
-    if (x1 < 0) x1 = 0;
-    if (x1 >= HRes) x1 = HRes - 1;
-    if (x2 < 0) x2 = 0;
-    if (x2 >= HRes) x2 = HRes - 1;
-    if (y1 < 0) y1 = 0;
-    if (y1 >= VRes) y1 = VRes - 1;
-    if (y2 < 0) y2 = 0;
-    if (y2 >= VRes) y2 = VRes - 1;
-    if (x2 <= x1) {
-        t = x1;
-        x1 = x2;
-        x2 = t;
-    }
-    if (y2 <= y1) {
-        t = y1;
-        y1 = y2;
-        y2 = t;
-    }
-    if (x2 <= x1) {
-        t = x1;
-        x1 = x2;
-        x2 = t;
-    }
-    if (y2 <= y1) {
-        t = y1;
-        y1 = y2;
-        y2 = t;
-    }
+    if (!ClipRectangle(&x1, &y1, &x2, &y2)) return;
     if (x1 == x2) {
         for (y = y1; y <= y2; y++) {
             p = &WriteBuf[(y * (HRes >> 3)) + (x1 >> 3)];
@@ -6252,6 +6238,8 @@ void MIPS16 InitDisplayVirtual(void) {
 //    x1, y1, x2, y2 - the coordinates
 //    c - the colour
 void MIPS16 DrawRectangleUser(int x1, int y1, int x2, int y2, int c) {
+    if (!ClipRectangle(&x1, &y1, &x2, &y2)) // (MM.USER_RECTANGLE is not called for one wholly off the screen)
+        return;
     char callstr[256];
     unsigned char * nextstmtSaved = nextstmt;
     if (FindSubFun((unsigned char *)"MM.USER_RECTANGLE", 0) >= 0) {
@@ -6302,7 +6290,7 @@ void MIPS16 DrawBitmapUser(int x1, int y1, int width, int height, int scale, int
         strcat(callstr, ",");
         IntToStr(callstr + strlen(callstr), bc, 10);
         strcat(callstr, ",&H");
-        IntToStr(callstr + strlen(callstr), (unsigned int)bitmap, 16);
+        IntToStr(callstr + strlen(callstr), (int64_t)(uintptr_t)bitmap, 16);
         callstr[strlen(callstr) + 1] = 0; // two NULL chars required to terminate the call
         g_LocalIndex++;
         ExecuteProgram((unsigned char *)callstr);

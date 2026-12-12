@@ -72,6 +72,13 @@ extern "C" {
 #endif
 
 // Enable Host stack
+#ifdef HDMI_RUNTIME_OPTIONS
+#define CFG_TUD_ENABLED 1
+#define CFG_TUD_CDC 1
+#define CFG_TUD_CDC_RX_BUFSIZE 256
+#define CFG_TUD_CDC_TX_BUFSIZE 256
+#define CFG_TUD_CDC_EP_BUFSIZE 64
+#endif
 #define CFG_TUH_ENABLED 1
 
 // Default is max speed that hardware controller could support with on-chip PHY

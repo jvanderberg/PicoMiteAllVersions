@@ -100,12 +100,12 @@
 
 /* 48 KB MMBasic heap (RUN capacity vs FRUN compile headroom balance). Classic ESP32 has 520 KB of internal SRAM with
  * roughly 300 KB usable as DRAM, and the static dram0_0 segment (which
- * holds AllMemory and the variable table) is the scarcest slice of it.
+ * holds AllMemory, and in it the variables' records) is the scarcest slice of it.
  * MAX_PROG_SIZE is pinned separately below so growing the heap does not
  * move the program mirror, the mmslots flash layout, or the saved-option
  * validation. Bytecode compiler scratch tables allocate from the ESP-IDF
  * internal heap, but VM runtime allocations come from this heap. */
-#define HAL_PORT_HEAP_MEMORY_SIZE (48 * 1024)
+#define HAL_PORT_HEAP_MEMORY_SIZE (60 * 1024) // with the variables' records (see MMBasic.h)
 #define MAX_PROG_SIZE (32 * 1024)
 
 /* Per-port memory + clock + MMBasic-table values. The flash offsets remain
@@ -114,8 +114,8 @@
  * port boundary. */
 #define HAL_PORT_MAX_CPU 240000
 #define HAL_PORT_MIN_CPU 48000
-/* 256 variables: the variable table is 56 bytes per slot of static DRAM
- * (g_vartbl), so the table is half the S3's. */
+/* 256 variable numbers: half the S3's, as this board's internal RAM holds
+ * the heap the variables' records come from. */
 #define HAL_PORT_MAX_VARS 256
 #define HAL_PORT_MAX_SUBFUN 256
 #define HAL_PORT_FLASH_TARGET_OFFSET (1024 * 1024)

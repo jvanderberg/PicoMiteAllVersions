@@ -54,7 +54,8 @@
 
 /* Stage-D per-port memory + clock + MMBasic-table values (decascade plan
  * D1). */
-#define HAL_PORT_HEAP_MEMORY_SIZE (300 * 1024)
+#define HAL_PORT_HEAP_MEMORY_SIZE (332 * 1024) // with the variables' records (see MMBasic.h)
+#define MAX_PROG_SIZE (300 * 1024)             // the flash layout, independent of the heap
 #define HAL_PORT_MAX_CPU 396000
 #define HAL_PORT_MIN_CPU 48000
 #define HAL_PORT_MAX_VARS 768

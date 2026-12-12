@@ -1,7 +1,7 @@
 /*
  * host_peripheral_stubs.c — no-op stubs for commands/functions tied to
  * hardware the host build doesn't carry (I2C, SPI, PWM, PIO, GPS, UART,
- * CPU-specific pins, IR, watchdog, AES, xregex, etc.).
+ * CPU-specific pins, IR, watchdog, AES, etc.).
  *
  * Every symbol either returns a safe zero, silently no-ops, or errors
  * out if the user invokes a clearly-unsupported command on host.
@@ -14,12 +14,14 @@
 
 #include "MMBasic_Includes.h"
 #include "Hardware_Includes.h"
+#include "shared/mmbasic/mm_info.h"
 #include "vm_sys_pin.h"
 #include "host_fb.h"
 #include "host_keys.h"
 #include "host_time.h"
 #include "SPI-LCD.h"
 #include "OptionCommands.h"
+#include "bc_compile_option.h"
 #include "hal/hal_pwm.h"
 
 /* host_parse_pin_arg converts a GPn textual pin argument (or a raw pin
@@ -83,90 +85,6 @@ void cmd_option(void) {
 void cmd_out(void) {}
 void cmd_pio(void) {}
 void cmd_PIOline(void) {}
-static bool host_addr_in_range(uintptr_t a, const void * base, size_t len, size_t width) {
-    uintptr_t lo;
-    if (!base || width == 0 || len < width) return false;
-    lo = (uintptr_t)base;
-    return a >= lo && (a - lo) <= (len - width);
-}
-
-static bool host_addr_writable(uintptr_t a, size_t width) {
-    return host_addr_in_range(a, MMHeap, (size_t)heap_memory_size, width) ||
-           host_addr_in_range(a, g_vartbl, (size_t)MAXVARS * sizeof(struct s_vartbl), width);
-}
-
-static bool host_addr_readable(uintptr_t a, size_t width) {
-    extern const uint8_t * flash_target_contents;
-    extern const uint8_t * flash_progmemory;
-    if (host_addr_writable(a, width)) return true;
-    return host_addr_in_range(a, flash_target_contents, (size_t)MAXFLASHSLOTS * MAX_PROG_SIZE, width) ||
-           host_addr_in_range(a, flash_progmemory, (size_t)MAX_PROG_SIZE, width);
-}
-
-static uintptr_t poke_address(unsigned char * p, size_t width) {
-    uintptr_t a = (uintptr_t)getinteger(p);
-    if (!host_addr_writable(a, width)) error("Address");
-    return a;
-}
-
-static uintptr_t peek_address(unsigned char * p, size_t align, size_t width) {
-    uintptr_t a = (uintptr_t)getinteger(p) & ~(uintptr_t)(align - 1);
-    if (!host_addr_readable(a, width)) error("Address");
-    return a;
-}
-
-/* POKE BYTE / SHORT / WORD / INTEGER / FLOAT addr, value, and POKE VAR
- * var, offset, byte: restricted to MMBasic-owned variable/heap storage so
- * a bad address raises an MMBasic error instead of corrupting the host. */
-void cmd_poke(void) {
-    unsigned char * p;
-    uintptr_t a;
-    getargs(&cmdline, 5, (unsigned char *)",");
-    if ((p = checkstring(argv[0], (unsigned char *)"VAR"))) {
-        void * pp;
-        int64_t off;
-        uintptr_t target;
-        if (argc != 5) error("Argument count");
-        pp = findvar(p, V_FIND | V_EMPTY_OK | V_NOFIND_ERR);
-        if (g_vartbl[g_VarIndex].type & T_CONST) error("Cannot change a constant");
-        off = getinteger(argv[2]);
-        if (off < 0 || (uint64_t)off > SIZE_MAX) error("Number out of bounds");
-        target = (uintptr_t)pp + (size_t)off;
-        if (target < (uintptr_t)pp || !host_addr_writable(target, 1)) error("Address");
-        *(unsigned char *)target = (unsigned char)getinteger(argv[4]);
-        return;
-    }
-    if (argc != 3) error("Argument count");
-    if ((p = checkstring(argv[0], (unsigned char *)"BYTE"))) {
-        *(uint8_t *)poke_address(p, 1) = (uint8_t)getinteger(argv[2]);
-        return;
-    }
-    if ((p = checkstring(argv[0], (unsigned char *)"SHORT"))) {
-        a = poke_address(p, 2);
-        if (a % 2) error("Address not divisible by 2");
-        *(uint16_t *)a = (uint16_t)getinteger(argv[2]);
-        return;
-    }
-    if ((p = checkstring(argv[0], (unsigned char *)"WORD"))) {
-        a = poke_address(p, 4);
-        if (a % 4) error("Address not divisible by 4");
-        *(uint32_t *)a = (uint32_t)getinteger(argv[2]);
-        return;
-    }
-    if ((p = checkstring(argv[0], (unsigned char *)"INTEGER"))) {
-        a = poke_address(p, 8);
-        if (a % 8) error("Address not divisible by 8");
-        *(uint64_t *)a = (uint64_t)getinteger(argv[2]);
-        return;
-    }
-    if ((p = checkstring(argv[0], (unsigned char *)"FLOAT"))) {
-        a = poke_address(p, sizeof(MMFLOAT));
-        if (a % 8) error("Address not divisible by 8");
-        *(MMFLOAT *)a = getnumber(argv[2]);
-        return;
-    }
-    error("Syntax");
-}
 void cmd_port(void) {}
 void cmd_program(void) {}
 void cmd_pull(void) {}
@@ -285,7 +203,6 @@ void cmd_setpin(void) {
     vm_sys_pin_setpin(pin, mode, option);
 }
 
-void cmd_settick(void) {}
 void cmd_sideset(void) {}
 void cmd_spi(void) {}
 void cmd_spi2(void) {}
@@ -307,7 +224,6 @@ void cmd_xmodem(void) {}
  * fun_LGetStr / fun_LInstr / fun_LLen come from mm_misc_shared.c.
  * ======================================================================= */
 void fun_dev(void) {}
-/* MM.DEVICE$: the port's name (HAL_PORT_DEVICE_NAME). */
 void fun_device(void) {
     sret = GetTempMemory(STRINGSIZE);
     strcpy((char *)sret, HAL_PORT_DEVICE_NAME);
@@ -318,133 +234,28 @@ void fun_distance(void) {}
 void fun_ds18b20(void) {}
 void fun_GPS(void) {}
 
-/* Host stub for MM.INFO(...). Handles the subset device programs reach for
- * on a screen-only build: geometry, current font metrics, and foreground/
- * background colour. Anything unsupported returns 0 so callers don't crash
- * — matrix.bas's `Const CHR_W = mm.info(fontwidth)` etc. needed real font
- * numbers instead of 0 (Const CHR_W = 0 meant every `print @(col_x, y)`
- * landed at column 0). */
-void fun_info(void) {
-    extern short gui_font_width, gui_font_height;
-    extern int gui_fcolour, gui_bcolour;
-    extern const uint8_t * flash_target_contents;
-    extern int port_web_mminfo(unsigned char * ep, int64_t * out_iret,
-                               unsigned char * out_sret, int * out_targ);
-    unsigned char * tp;
-    sret = GetTempMemory(STRINGSIZE);
-    if (checkstring(ep, (unsigned char *)"HRES")) {
-        iret = HRes;
-        targ = T_INT;
-        return;
-    }
-    if (checkstring(ep, (unsigned char *)"VRES")) {
-        iret = VRes;
-        targ = T_INT;
-        return;
-    }
-    if (checkstring(ep, (unsigned char *)"FONTWIDTH")) {
-        iret = gui_font_width;
-        targ = T_INT;
-        return;
-    }
-    if (checkstring(ep, (unsigned char *)"FONTHEIGHT")) {
-        iret = gui_font_height;
-        targ = T_INT;
-        return;
-    }
-    if (checkstring(ep, (unsigned char *)"FONT")) {
-        iret = (gui_font >> 4) + 1;
-        targ = T_INT;
-        return;
-    }
-    if (checkstring(ep, (unsigned char *)"FCOLOUR") ||
-        checkstring(ep, (unsigned char *)"FCOLOR")) {
-        iret = gui_fcolour;
-        targ = T_INT;
-        return;
-    }
-    if (checkstring(ep, (unsigned char *)"BCOLOUR") ||
-        checkstring(ep, (unsigned char *)"BCOLOR")) {
-        iret = gui_bcolour;
-        targ = T_INT;
-        return;
-    }
-    if (checkstring(ep, (unsigned char *)"PLAYING") ||
-        checkstring(ep, (unsigned char *)"SOUND")) {
-        strcpy((char *)sret, PlayingStr[CurrentlyPlaying]);
-        CtoM(sret);
-        targ = T_STR;
-        return;
-    }
-    if ((tp = checkstring(ep, (unsigned char *)"FLASH ADDRESS"))) {
-        /* uintptr_t round-trip — `(unsigned int)` would truncate the
-         * pointer on 64-bit hosts and silently zero the upper bits. */
-        iret = (int64_t)(uintptr_t)(flash_target_contents +
-                                    (getint(tp, 1, MAXFLASHSLOTS) - 1) * MAX_PROG_SIZE);
-        targ = T_INT;
-        return;
-    }
-    if (port_web_mminfo(ep, &iret, sret, &targ)) return;
-    iret = 0;
-    targ = T_INT;
+/* MM.INFO(): every key is answered by the shared fun_info. */
+int mminfo_board_key(unsigned char * ep) {
+    (void)ep;
+    return 0;
+}
+uintptr_t mminfo_stack_pointer(void) {
+    return (uintptr_t)__builtin_frame_address(0);
+}
+
+/* PEEK() / POKE: no board keys beyond the shared ones. */
+int peek_board_key(int argc, unsigned char ** argv) {
+    (void)argc;
+    (void)argv;
+    return 0;
+}
+int poke_board_key(int argc, unsigned char ** argv) {
+    (void)argc;
+    (void)argv;
+    return 0;
 }
 
 /* fun_keydown moved to MM_Misc.c — routes through hal_keyboard_* now. */
-
-/* Minimal PEEK on host — enough to support flash-slot inspection from
- * test programs (PEEK(BYTE addr) / PEEK(INT8 addr) / WORD / SHORT /
- * INTEGER / FLOAT), and VARADDR, which gives the address those read
- * (and BLIT MEMORY draws from). On device the full PEEK lives in
- * MM_Misc.c with peripheral-bus subkeys (PIO, ADC, etc.); none of those
- * are reachable on host, so we keep this surface narrow. */
-void fun_peek(void) {
-    unsigned char * p;
-    getargs(&ep, 3, (unsigned char *)",");
-    if ((p = checkstring(argv[0], (unsigned char *)"VARADDR"))) {
-        if (argc != 1) error("Syntax");
-        iret = (int64_t)(uintptr_t)findvar(p, V_FIND | V_EMPTY_OK | V_NOFIND_ERR);
-        targ = T_INT;
-        return;
-    }
-    if ((p = checkstring(argv[0], (unsigned char *)"INT8")) ||
-        (p = checkstring(argv[0], (unsigned char *)"BYTE"))) {
-        if (argc != 1) error("Syntax");
-        iret = *(unsigned char *)peek_address(p, 1, 1);
-        targ = T_INT;
-        return;
-    }
-    if ((p = checkstring(argv[0], (unsigned char *)"WORD"))) {
-        if (argc != 1) error("Syntax");
-        iret = *(uint32_t *)peek_address(p, 4, 4);
-        targ = T_INT;
-        return;
-    }
-    if ((p = checkstring(argv[0], (unsigned char *)"SHORT"))) {
-        if (argc != 1) error("Syntax");
-        iret = *(uint16_t *)peek_address(p, 2, 2);
-        targ = T_INT;
-        return;
-    }
-    if ((p = checkstring(argv[0], (unsigned char *)"INTEGER"))) {
-        if (argc != 1) error("Syntax");
-        iret = *(uint64_t *)peek_address(p, 8, 8);
-        targ = T_INT;
-        return;
-    }
-    if ((p = checkstring(argv[0], (unsigned char *)"FLOAT"))) {
-        if (argc != 1) error("Syntax");
-        fret = *(MMFLOAT *)peek_address(p, 8, sizeof(MMFLOAT));
-        targ = T_NBR;
-        return;
-    }
-    /* PEEK(addr) shorthand → byte read */
-    if (argc == 1) {
-        iret = *(unsigned char *)peek_address(argv[0], 1, 1);
-        targ = T_INT;
-        return;
-    }
-    error("Syntax");
-}
 
 void fun_pin(void) {
     int pin;
@@ -481,17 +292,6 @@ int FileLoadCMM2Program(char * fname, bool message) {
 /* setmode stub moved to drivers/vga_pio/vga_ops_stub.c (which host
  * links as part of the CORE_SRCS) so Commands.c / Draw.c can call it
  * without a target-macro gate. */
-/* copyframetoscreen: host has no LCD to push to — this stub covers
- * Draw.c's docompressed / cmd_blitmemory fallback paths that run on
- * every target but are guarded at runtime by a NULL buffer check. */
-void copyframetoscreen(uint8_t * s, int xstart, int xend, int ystart, int yend, int odd) {
-    (void)s;
-    (void)xstart;
-    (void)xend;
-    (void)ystart;
-    (void)yend;
-    (void)odd;
-}
 void copybuffertoscreen(unsigned char * s, int lx, int ly, int hx, int hy) {
     (void)s;
     (void)lx;
@@ -616,53 +416,15 @@ char GPSdate[11] = {0};
 /* =========================================================================
  * Memory / regex / AES stubs
  * ======================================================================= */
-/* An address from the program (PEEK(VARADDR ...) / MM.INFO(FLASH ADDRESS)
- * gives them). These return 32 bits, as on the device: on 64-bit hosts an
- * address that doesn't fit, or any address outside MMBasic's own storage,
- * is an error rather than a crash. */
-unsigned int GetPeekAddr(unsigned char * p) {
-    uintptr_t a = (uintptr_t)getinteger(p);
-    if (a != (uintptr_t)(unsigned int)a || !host_addr_readable(a, 1)) error("Address");
-    return (unsigned int)a;
-}
-unsigned int GetPokeAddr(unsigned char * p) {
-    uintptr_t a = (uintptr_t)getinteger(p);
-    if (a != (uintptr_t)(unsigned int)a || !host_addr_writable(a, 1)) error("Address");
-    return (unsigned int)a;
-}
-unsigned char * GetIntAddress(unsigned char * p) {
-    if (isnamestart((uint8_t)*p)) {
-        int i = FindSubFun(p, 0);
-        if (i == -1) return findlabel(p);
-        return subfun[i];
-    }
-    return findline(getinteger(p), true);
-}
 int64_t * GetReceiveDataBuffer(unsigned char * p, unsigned int * nbr) {
     (void)p;
     (void)nbr;
     return NULL;
 }
-uint32_t getFreeHeap(void) {
-    return 0;
-}
 
-int xregcomp(void * preg, const char * pattern, int cflags) {
-    (void)preg;
-    (void)pattern;
-    (void)cflags;
-    return -1;
-}
-int xregexec(void * preg, const char * string, int nmatch, void * pmatch, int eflags) {
-    (void)preg;
-    (void)string;
-    (void)nmatch;
-    (void)pmatch;
-    (void)eflags;
-    return -1;
-}
-void xregfree(void * preg) {
-    (void)preg;
+/* LIST PINS: the host has no GPIO pins. */
+void ListPins(void) {
+    error("Not supported on host");
 }
 
 void AES_init_ctx(void * ctx, const uint8_t * key) {
@@ -810,10 +572,6 @@ void TM_EXTI_Handler_5(char * buf, uint32_t events) {
 int KeypadCheck(void) {
     return 0;
 }
-int codecheck(unsigned char * line) {
-    (void)line;
-    return 0;
-}
 int getslice(int pin) {
     (void)pin;
     return 0;
@@ -920,18 +678,6 @@ int port_setter_sdcard_via_system_spi(int p1, int p2, int p3) {
     (void)p1;
     (void)p2;
     (void)p3;
-    return 0;
-}
-int port_mminfo_lcdpanel(unsigned char * ep, unsigned char * sret, int * t) {
-    (void)ep;
-    (void)sret;
-    (void)t;
-    return 0;
-}
-int port_mminfo_lcd320(unsigned char * ep, int64_t * iret, int * t) {
-    (void)ep;
-    (void)iret;
-    (void)t;
     return 0;
 }
 

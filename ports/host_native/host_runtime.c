@@ -40,6 +40,22 @@
 #include "runtime/runtime.h"
 #include "shared/audio/audio_runtime.h"
 #include "shared/net/mm_net_interrupts.h"
+#include "OptionCommands.h"
+#include "hal/hal_critical.h"
+
+/* A spinlock: host threads (the simulator's servers, the WASM runtime
+   thread's peers) can signal the interpreter; there are no signal handlers. */
+static volatile char host_critical_lock;
+uint32_t hal_critical_enter(void) {
+    while (__atomic_test_and_set(&host_critical_lock, __ATOMIC_ACQUIRE)) {
+    }
+    return 0;
+}
+
+void hal_critical_exit(uint32_t state) {
+    (void)state;
+    __atomic_clear(&host_critical_lock, __ATOMIC_RELEASE);
+}
 
 /* Forward declarations for output capture */
 extern void (*host_output_hook)(const char * text, int len);
@@ -64,7 +80,7 @@ static char host_screenshot_path[1024] = {0};
 static int host_save_option_error_skip = 0;
 static char host_save_error_message[MAXERRMSG] = {0};
 static int host_save_errno = 0;
-static char host_interrupt_return_token[3] = {0};
+static char host_interrupt_return_token[4] = {0}; /* the IRETURN token, then zeros: the statement ends in this array */
 /* Scripted-key state (host_key_script / host_config_key_*) moved to
  * host_keys.c; see host_keys.h for the consume/peek API. */
 /* FastGFX state and cmd_framebuffer/cmd_fastgfx live in host_fastgfx.c. */
@@ -97,7 +113,6 @@ uint8_t I2C0locked = 0;
 uint8_t I2C1locked = 0;
 unsigned char IgnorePIN = 0;
 unsigned char * InterruptReturn = NULL;
-int InterruptUsed = 0;
 int last_adc = 0;
 lfs_t lfs;
 int MMCharPos = 0;
@@ -328,20 +343,9 @@ bool screen320 = 0;
 
 /* Function pointers for draw */
 
-/* PinFunction */
-const char * PinFunction[64] = {NULL};
-
 /* Host has no USB host stack — USB hooks return 0 (no devices). The
  * full HID[4] array (≈336 B BSS) lives only in USBKeyboard.c on USB
  * device builds. */
-int port_usb_count(void) {
-    return 0;
-}
-int port_usb_hid_field(int n, int field) {
-    (void)n;
-    (void)field;
-    return 0;
-}
 
 /* LFS config is defined by FileIO.c. */
 
@@ -513,6 +517,20 @@ static void host_runtime_service(void) {
     if (host_input_is_raw() && host_poll_break_key(BreakKey)) {
         MMAbort = true;
     }
+    if (KeyInterrupt != NULL) {
+        /* ON KEY k: keys arrive into the console buffer, with k going to the
+         * interrupt instead, as the device's console drivers take them. */
+        while (host_runtime_keys_ready()) {
+            int c = host_runtime_keys_consume();
+            if (c == keyselect) {
+                Keycomplete = 1;
+            } else {
+                ConsoleRxBuf[ConsoleRxBufHead] = (char)c;
+                ConsoleRxBufHead = (ConsoleRxBufHead + 1) % CONSOLE_RX_BUF_SIZE;
+            }
+        }
+        if (host_raw_mode_is_active() && host_poll_select_key(keyselect)) Keycomplete = 1;
+    }
     if (host_runtime_poll_hook) host_runtime_poll_hook();
     mmbasic_runtime_poll_service_once(&in_service, host_runtime_network_service);
 }
@@ -549,6 +567,10 @@ void cmd_ireturn(void) {
 int check_interrupt(void) {
     return mmbasic_runtime_check_interrupt(&host_interrupt_dispatch);
 }
+
+unsigned char * IntDue(void) {
+    return mmbasic_runtime_interrupt_due(&host_interrupt_dispatch);
+}
 /* CloseAllFiles is provided by FileIO.c. */
 /* CloseAudio is provided by Audio.c host body. */
 void closeframebuffer(char layer) {
@@ -572,9 +594,6 @@ void SoftReset(void) {}
 void uSec(int us) {
     (void)us;
 }
-uint32_t __get_MSP(void) {
-    return 0xFFFFFFFF;
-} /* always pass stack overflow check */
 
 /* Console I/O -- hooks into host_output_hook for output capture */
 extern void (*host_output_hook)(const char * text, int len);
@@ -747,6 +766,7 @@ void printoptions(void) {
         host_option_line("PLATFORM", (const char *)Option.platform);
     }
     i2c_config_print_option();
+    option_print_common();
     port_web_print_options();
 }
 // getConsole lives in runtime/runtime_console_input_noop.c — shared.
@@ -881,14 +901,6 @@ void port_picocalc_set_keyboard_backlight(int level) {
     (void)level;
     error("Not supported on host");
 }
-int port_picocalc_battery_pct(void) {
-    error("Not supported on host");
-    return 0;
-}
-int port_picocalc_is_charging(void) {
-    error("Not supported on host");
-    return 0;
-}
 void port_picocalc_factory_reset_options(void) {
     error("Not supported on host");
 }
@@ -913,14 +925,6 @@ void port_print_lcd_spi(void) {}
 void port_print_keyboard_heartbeat(void) {}
 void port_print_usb_kb_repeat(void) {}
 void port_clear_lcd_spi_if_shares_system(void) {}
-int port_pinno_alias_for_name(const char * name) {
-    (void)name;
-    return 0;
-}
-int port_pin_is_reserved_alias(int pin) {
-    (void)pin;
-    return 0;
-}
 const char * port_pin_reserved_label(int pin) {
     (void)pin;
     return NULL;
@@ -974,22 +978,10 @@ int port_audio_i2s_pio_slice(int pin1, int pin2) {
 }
 
 /* MM.INFO INTERRUPTS — host has no NVIC. */
-int port_mminfo_interrupts(int64_t * out_iret) {
-    (void)out_iret;
-    return 0;
-}
 
 /* MM.INFO TOUCH / SCROLL / SCREENBUFF — host has none. */
 int port_mminfo_touch_status(unsigned char * out_sret) {
     (void)out_sret;
-    return 0;
-}
-int port_mminfo_scroll_start(int64_t * out_iret) {
-    (void)out_iret;
-    return 0;
-}
-int port_mminfo_screenbuff(int64_t * out_iret) {
-    (void)out_iret;
     return 0;
 }
 
@@ -1021,53 +1013,16 @@ void port_select_error_prompt_font(void) {}
 void port_clear_runtime_display_reset(void) {}
 
 /* MMBasic.c error() display hooks — host has no WriteBuf/DisplayBuf
- * or LCD panel, so both stub to no-ops. */
+ * or LCD panel. error() calls the banner hook only for an error it
+ * reports (not one ON ERROR SKIP / IGNORE handles), so the test harness
+ * uses it to tell a failed run from one that handled its errors. */
+int host_error_reported;
 void port_error_restore_console_surface(void) {}
 void port_error_show_lcd_banner(int line_num, const char * source_line, const char * err_msg) {
     (void)line_num;
     (void)source_line;
     (void)err_msg;
-}
-
-/* MMBasic.c FindSubFun hash-lookup hook — host has no funtbl hash
- * (rp2350-only). Return 0 to fall through to the linear scan. */
-int port_try_find_subfun_hash(unsigned char * p, int * out_index) {
-    (void)p;
-    (void)out_index;
-    return 0;
-}
-
-/* MMBasic.c PrepareProgram finalize hook — rp2350 rebuilds the
- * funtbl[] hash from subfun[] and runs hashlabels() against
- * ProgMemory + LibMemory. Host has neither, so no-op. */
-void port_prepare_program_finalize_subfun(int ErrAbort) {
-    (void)ErrAbort;
-}
-
-/* MMBasic.c findlabel hash-lookup hook — host has no funtbl label
- * hash (rp2350-only). Return 0 to fall through to the linear scan. */
-int port_try_find_label_hash(unsigned char * labelptr, unsigned char ** out_ptr) {
-    (void)labelptr;
-    (void)out_ptr;
-    return 0;
-}
-
-/* MMBasic.c findvar / sub-fun collision check — rp2350 probes the
- * funtbl[] hash directly. Host has no hash; return 0 so findvar runs
- * its linear subfun[] scan fallback. */
-int port_try_check_var_subfun_collision(const unsigned char * name, int namelen) {
-    (void)name;
-    (void)namelen;
-    return 0;
-}
-
-/* bc_bridge.c subfun-hash hooks — rp2350 maintains a funtbl[] hash
- * alongside subfun[] for O(1) FindSubFun lookups; rp2040 + host use
- * the linear scan, so the hooks are no-ops. Real impl lives in
- * ports/pico_sdk_common/bc_bridge_pico.c. */
-void port_bc_bridge_clear_subfun_hash(void) {}
-void port_bc_bridge_rehash_subfun(unsigned char ** subfun_arr) {
-    (void)subfun_arr;
+    host_error_reported = 1;
 }
 
 /* vm_sys_time port hook — host picks up MMBASIC_HOST_DATE /

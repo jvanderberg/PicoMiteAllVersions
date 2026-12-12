@@ -18,6 +18,7 @@
 #include "MMBasic_Includes.h"
 #include "Hardware_Includes.h"
 #include "host_time.h"
+#include "runtime/runtime.h"
 
 /* Set by the WEB NTP path (host_web.c / host_wasm_web.c) so DATE$/TIME$
  * follow the device mmbasic-epoch clock during network conformance. */
@@ -62,6 +63,9 @@ int port_clock_format_time(char * out) {
 
 static void host_sync_msec_timer_value(uint64_t now_us) {
     mSecTimer = (int64_t)(now_us / 1000ULL);
+    /* SETTICK counters tick at 1kHz on device via the timer IRQ; here they
+     * advance by the milliseconds elapsed since the previous clock read. */
+    mmbasic_runtime_advance_tick_timers(now_us / 1000ULL);
     /* CursorTimer ticks at 1kHz on device via the timer IRQ in
      * PicoMite.c:884. On host there's no IRQ — synthesize it from the
      * monotonic clock so ShowCursor's blink math works. */

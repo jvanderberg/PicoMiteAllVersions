@@ -73,6 +73,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
 extern unsigned int I2C_Timer; // master timeout counter
 extern char * I2C_IntLine;     // pointer to the master interrupt line number
 extern void i2c_disable(void);
+extern void ListSystemI2C(void); // LIST SYSTEM I2C
 extern void i2c2_disable(void);
 extern void RtcGetTime(int noerror);
 extern void ConfigDisplayI2C(unsigned char * p);

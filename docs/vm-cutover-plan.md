@@ -1,5 +1,15 @@
 # VM Cutover Plan
 
+> **Superseded (2026-12-07).** This describes an earlier plan in which `RUN`
+> executed through the VM, `FRUN` was removed and nothing bridged to the
+> interpreter. The tree works the other way: `RUN` interprets; `FRUN` compiles
+> to bytecode and runs the VM; any statement the VM compiler does not handle
+> is emitted as `OP_BRIDGE_CMD` (functions as `OP_BRIDGE_FUN_*`) and run by the
+> interpreter through `runtime/vm/bc_bridge.c`. Current direction:
+> [compiler-update-plan.md](./compiler-update-plan.md). Current command
+> coverage: [vm-command-coverage.md](./vm-command-coverage.md). Kept as a
+> record of the earlier design.
+
 For the current architecture snapshot, see [vm-architecture.md](./vm-architecture.md).
 
 ## Goal

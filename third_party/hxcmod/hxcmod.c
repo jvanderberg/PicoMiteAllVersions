@@ -1214,9 +1214,17 @@ int hxcmod_load( modcontext * modctx, void * mod_data, int mod_data_size )
 			if( modmemory >= endmodmemory )
 				return 0; // End passed ? - Probably a bad file !
 
+			/* A bad file: patterndata[] has 128 entries, filled up to the highest
+			   number in the pattern table, which can be 255; and a song length of
+			   more than 128 lets the position (tablepos) run past the table */
+			if (modctx->song.length == 0 || modctx->song.length > 128)
+				return 0;
+
 			// Patterns loading
 			for (i = max = 0; i < 128; i++)
 			{
+				if (modctx->song.patterntable[i] >= 128)
+					return 0; // (patterndata[] has 128 entries: a bad file)
 				while (max <= modctx->song.patterntable[i])
 				{
 					modctx->patterndata[max] = (note*)modmemory;
@@ -1371,7 +1379,19 @@ int hxcmod_fillbuffer( modcontext * modctx, msample * outbuffer, unsigned long n
 							modctx->tablepos++;
 							modctx->patternpos = 0;
 							if(modctx->tablepos >= modctx->song.length){
-								if(noloop) return 1;
+								if(noloop){
+									/* the module is over: the rest of this buffer would otherwise
+									   keep its previous fill and play again after the last note */
+									for( ; i < nbsample; i++ ){
+#ifdef HXCMOD_MONO_OUTPUT
+										outbuffer[i] = 0;
+#else
+										outbuffer[(i*2)] = 0;
+										outbuffer[(i*2)+1] = 0;
+#endif
+									}
+									return 1;
+								}
 								else modctx->tablepos = 0;
 							}
 						}

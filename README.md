@@ -1,6 +1,6 @@
 # MMBasic Anywhere
 
-A portable build of [PicoMite](https://github.com/UKTailwind/PicoMiteAllVersions) MMBasic. Same BASIC dialect; the same source compiles for fourteen RP2040 / RP2350 device variants, native macOS, WebAssembly in a browser, and a pure-stdio Unix binary.
+A portable build of [PicoMite](https://github.com/UKTailwind/PicoMiteAllVersions) MMBasic. Same BASIC dialect; the same source compiles for RP2040 / RP2350 device variants, native macOS, WebAssembly in a browser, and a pure-stdio Unix binary.
 
 **[Try it in your browser](https://jvanderberg.github.io/PicoMiteAllVersions/)**
 **[Download the latest desktop app](https://github.com/jvanderberg/PicoMiteAllVersions/releases/tag/desktop-latest)**
@@ -19,7 +19,7 @@ The BASIC language is unchanged. What's added is mostly under the hood:
 - A bytecode compiler and VM. BASIC source is compiled to a compact instruction stream that runs faster than the interpreter, especially on tight numeric loops (roughly 10x). Mixed workloads see smaller wins.
 - A clean separation between the BASIC core and the hardware. The core source files compile the same way for every target; what changes between targets is which driver directories link in, not which compile-time flags are set.
 - Builds for places PicoMite doesn't normally run: native macOS, WebAssembly in a browser, and a pure-stdio command-line tool. The browser build is what you get when you click the link at the top.
-- A test suite that runs 240 BASIC programs through both the original interpreter and the new VM, comparing their output on every commit. The 14 device firmware images are also rebuilt on every commit, with size checks that fail the build if RAM use creeps up.
+- A test suite that runs 240 BASIC programs through both the original interpreter and the new VM, comparing their output on every commit. The device firmware images are also rebuilt on every commit, with size checks that fail the build if RAM use creeps up.
 
 This isn't a perfect port of every upstream feature. Some of the newer commands are tracked, others aren't. Upstream is treated as a reference, not as something to merge from directly.
 
@@ -45,15 +45,15 @@ This isn't a perfect port of every upstream feature. Some of the newer commands 
 | `PICOUSBRP2350` | optional SPI LCD | USB host keyboard | no | |
 | `VGARP2350` | VGA via PIO | USB CDC console | no | |
 | `VGAUSBRP2350` | VGA via PIO | USB host keyboard | no | |
-| `HDMI` | HDMI via HSTX | USB CDC console | no | |
-| `HDMIUSB` | HDMI via HSTX | USB host keyboard | no | |
+| `rp2350HDMI` | HDMI via HSTX | USB CDC or USB host, optional PS/2 with CDC | optional | [Boot options and upgrade notes](ports/hdmi_rp2350/README.md) |
 | `WEBRP2350` | optional SPI LCD | USB CDC console | yes | Pico 2 W |
 | `VGAWIFIRP2350` | VGA via PIO | USB CDC console | yes | Pico 2 W |
-| `DVIWIFIRP2350` | HDMI via HSTX | USB CDC console | yes | Pico 2 W |
 | `picocalc_rp2350` | PicoCalc SPI LCD | PicoCalc I2C keyboard | no | ClockworkPi PicoCalc |
 | `picocalc_wifi_rp2350` | PicoCalc SPI LCD | PicoCalc I2C keyboard | yes | ClockworkPi PicoCalc with Pico 2 W |
 
-After `./buildall.sh`, the `.uf2` for each target lands in `build_all/<TARGET>/PicoMite.uf2`. The `.elf` is alongside it (used by SWD flashing).
+After `./buildall.sh`, the HDMI image is `build_all/rp2350HDMI/rp2350HDMI.uf2`. Other targets use `build_all/<TARGET>/PicoMite.uf2`. The `.elf` is alongside it (used by SWD flashing).
+
+**Upgrading HDMI or HDMIUSB firmware?** Back up programs, flash slots and drive A: first. The unified HDMI image uses the DVI WiFi flash layout. See the [migration notes](ports/hdmi_rp2350/README.md).
 
 ## Flashing
 
@@ -117,7 +117,7 @@ See [ports/linux_rp2350/README.md](ports/linux_rp2350/README.md).
 
 ### Pico hardware
 
-Install the [Pico SDK 2.1.1](https://github.com/raspberrypi/pico-sdk) and export `PICO_SDK_PATH`. Then:
+Install `cmake` and `arm-none-eabi-gcc`. Device builds use one stock [Pico SDK](https://github.com/raspberrypi/pico-sdk) version, pinned by version in `tools/pico_sdk_version.txt` and revision in `tools/pico_sdk_commit.txt`, plus the matching picotool. The first configure fetches both into `~/.cache/picomite/`, and a `PICO_SDK_PATH` environment variable is ignored. Then:
 
 ```
 ./buildall.sh

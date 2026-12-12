@@ -1,8 +1,5 @@
-/*
- * ports/hdmi_rp2350/pin_tables.c — PINMAP[] + codemap() for
- * COMPILE=HDMI / HDMIUSB. Same pin layout as RP2350 PicoMite/VGA.
- */
-
+/* HDMI uses the standard RP2350 pin map. HSTX owns GP12-19. The four
+ * CYW43 pins keep their GPIO rows and are reserved only on radio boots. */
 #include <stdint.h>
 #include <stdbool.h>
 
@@ -12,9 +9,6 @@
 
 extern bool rp2350a;
 
-/* rp2350 HDMI — HSTX claims GP12-GP19 for the DVI signal pairs.
- * Pins 16-25 carry the HDMI label block instead of GP12-GP19. The
- * rp2350-extras block is included since this port has no WiFi. */
 const struct s_PinDef PinDef[] = {
     PINDEF_BLOCK_HEADER_AND_GP0_15,
     PINDEF_BLOCK_PINS_16_25_HDMI,

@@ -35,7 +35,7 @@ int esp32_udp_cmd(unsigned char * tp) {
     arg = checkstring(tp, (unsigned char *)"INTERRUPT");
     if (arg) {
         UDPinterrupt = mm_net_udp_parse_interrupt(arg);
-        InterruptUsed = true;
+        IntPollArm();
         UDPreceive = false;
         return 1;
     }

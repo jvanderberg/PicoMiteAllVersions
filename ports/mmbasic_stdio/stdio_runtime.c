@@ -68,6 +68,11 @@ void host_push_back_byte(int c) {
     (void)c; /* no push-back on stdio */
 }
 
+int host_poll_select_key(int key) {
+    (void)key; /* stdin is read only when the program asks for a key */
+    return 0;
+}
+
 /* ------------------------------------------------------------- */
 /*  Framebuffer HAL — every entry is an error.                    */
 /* ------------------------------------------------------------- */

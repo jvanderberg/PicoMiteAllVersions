@@ -12,8 +12,8 @@
  *   - port_error_show_lcd_banner() : draw the LCD error banner on
  *     SPI-LCD panels; no-op on VGA.
  *
- * Links on every device variant (ports/pico_sdk_common/*.c are in
- * PICOMITE_SOURCES). Per-target gates inside the file select the
+ * Links on every device variant (every .c file in ports/pico_sdk_common
+ * is in PICOMITE_SOURCES). Per-target gates inside the file select the
  * right body.
  */
 

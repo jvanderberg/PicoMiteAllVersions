@@ -19,6 +19,7 @@
  * VGA text mode. Override host_native's "MMBasic Anywhere (host)". */
 #undef MMBASIC_BANNER_NAME
 #define MMBASIC_BANNER_NAME "MMBasic Anywhere (pc386)"
+#define HAL_PORT_DEVICE_NAME "PC386"
 
 #undef MMBASIC_BANNER_TRAILER
 #define MMBASIC_BANNER_TRAILER "PC/386 bare-metal REPL.\r\n\r\n"

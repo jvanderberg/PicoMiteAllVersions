@@ -27,7 +27,13 @@ extern int KeyboardlightSlice, KeyboardlightChannel;
 extern void disable_lcdspi(void);
 extern void disable_systemspi(void);
 
+__attribute__((weak)) int port_boot_option(unsigned char * line) {
+    (void)line;
+    return 0;
+}
+
 int MIPS16 port_misc_option_setter(unsigned char * cmdline) {
+    if (port_boot_option(cmdline)) return 1;
     unsigned char * tp;
 
 #ifdef rp2350

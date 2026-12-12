@@ -3,6 +3,9 @@
 #include <string.h>
 
 #include "MMBasic_Includes.h"
+#include "Hardware_Includes.h"
+#include "hal/hal_time.h"
+#include "hal/hal_critical.h"
 #include "MM_Misc.h"
 #include "Memory.h"
 #include "shared/audio/audio_runtime.h"
@@ -13,6 +16,35 @@
 #define MMB_HOT_FUNC(name) name
 #endif
 
+volatile IntReady_t IntReady;
+
+/* Called by an interrupt source (ISR, callback or command) when it has an
+   interrupt ready, so that check_interrupt() scans after the next statement.
+   In RAM: the millisecond timer's interrupt calls it. */
+void __not_in_flash_func(IntSignal)(void) {
+    uint32_t save = hal_critical_enter();
+    if (IntReady.count != 0xFFFF) IntReady.count++;
+    hal_critical_exit(save);
+}
+
+/* check_interrupt() saw IntReady.any set: consume one signal and scan, or scan
+   because a polled source is armed. Returns 0 when only interrupt pins are to
+   be watched (the caller asks its port whether one has moved). Sources only
+   ever add to the count, so this cannot underflow. */
+int MMB_HOT_FUNC(IntTake)(void) {
+    if (IntReady.count) {
+        uint32_t save = hal_critical_enter();
+        IntReady.count--;
+        hal_critical_exit(save);
+        return 1;
+    }
+    return (IntReady.poll & INT_POLL_SCAN) != 0;
+}
+
+/* The depth ON ERROR SKIP's count is used up at, saved with the count while an
+   interrupt runs.  Interrupts do not nest, so one slot holds it. */
+static int saved_error_skip_depth;
+
 void MMB_HOT_FUNC(mmbasic_runtime_interrupt_save_error_state)(
     int * saved_option_error_skip,
     char * saved_error_message,
@@ -22,10 +54,9 @@ void MMB_HOT_FUNC(mmbasic_runtime_interrupt_save_error_state)(
     char * error_message,
     int * errno_value) {
     if (saved_option_error_skip) {
-        *saved_option_error_skip = option_error_skip && *option_error_skip > 0
-                                       ? *option_error_skip
-                                       : 0;
+        *saved_option_error_skip = option_error_skip ? *option_error_skip : 0;
     }
+    saved_error_skip_depth = ErrorSkipDepth;
     if (option_error_skip) *option_error_skip = 0;
     if (saved_error_message && saved_error_message_size && error_message) {
         strncpy(saved_error_message, error_message, saved_error_message_size - 1);
@@ -43,9 +74,11 @@ void MMB_HOT_FUNC(mmbasic_runtime_interrupt_restore_error_state)(
     int * option_error_skip,
     char * error_message,
     int * errno_value) {
+    ErrorSkipDepth = saved_error_skip_depth;
     if (option_error_skip) {
+        /* + 1 for IRETURN itself, where ExecuteProgram counts it */
         *option_error_skip = saved_option_error_skip > 0
-                                 ? saved_option_error_skip + 1
+                                 ? saved_option_error_skip + (ExecDepth <= ErrorSkipDepth ? 1 : 0)
                                  : saved_option_error_skip;
     }
     if (error_message && saved_error_message) strcpy(error_message, saved_error_message);
@@ -63,9 +96,69 @@ void MMB_HOT_FUNC(mmbasic_runtime_interrupt_leave_state)(
         *nextstmt_slot = *interrupt_return_slot;
         *interrupt_return_slot = NULL;
     }
+    IntSignal(); // scan once more: another interrupt may be due, or a level one (COM data left unread) still true
     if (local_index && *local_index && clear_vars) clear_vars((*local_index)--, true);
     if (temp_memory_changed) *temp_memory_changed = true;
     if (current_interrupt_name) *current_interrupt_name = '\0';
+}
+
+/*
+ * Interrupt sources shared by both dispatchers: mmbasic_runtime_check_interrupt
+ * below and the Pico's checkdetailinterrupts (MM_Misc.c). The *_pending
+ * helpers return the target of a due interrupt and re-arm it, or NULL.
+ * mmbasic_runtime_advance_tick_timers is the SETTICK clock for ports without
+ * a millisecond timer interrupt (host builds, ESP32).
+ */
+unsigned char * mmbasic_runtime_pid_interrupt_pending(void) {
+    for (int i = 1; i <= MAXPID; i++) {
+        if (PIDchannels[i].interrupt != NULL && hal_time_us_64() > PIDchannels[i].timenext && PIDchannels[i].active) {
+            PIDchannels[i].timenext = hal_time_us_64() + (PIDchannels[i].PIDparams->T * 1000000);
+            return (unsigned char *)PIDchannels[i].interrupt;
+        }
+    }
+    return NULL;
+}
+
+unsigned char * mmbasic_runtime_onkey_interrupt_pending(void) {
+    // check for an  ON KEY loc  interrupt
+    if (KeyInterrupt != NULL && Keycomplete) {
+        Keycomplete = false;
+        return (unsigned char *)KeyInterrupt;
+    }
+    if (OnKeyGOSUB && kbhitConsole()) return OnKeyGOSUB;
+    return NULL;
+}
+
+unsigned char * mmbasic_runtime_tick_interrupt_pending(void) {
+    // check if one of the tick interrupts is enabled and if it has occured
+    for (int i = 0; i < NBRSETTICKS; i++) {
+        if (TickInt[i] != NULL && TickTimer[i] > TickPeriod[i]) {
+            // reset for the next tick but skip any ticks completely missed
+            while (TickTimer[i] > TickPeriod[i]) TickTimer[i] -= TickPeriod[i];
+            if (TickInt[i]) return TickInt[i];
+        }
+    }
+    return NULL;
+}
+
+void mmbasic_runtime_advance_tick_timers(uint64_t now_ms) {
+    static uint64_t last_ms;
+    if (last_ms == 0 || now_ms < last_ms) {
+        last_ms = now_ms;
+        return;
+    }
+    uint64_t delta_ms = now_ms - last_ms;
+    if (delta_ms == 0) return;
+    last_ms = now_ms;
+    if (delta_ms > 0x10000000ULL) delta_ms = 0x10000000ULL;
+    for (int i = 0; i < NBRSETTICKS; i++) {
+        if (!TickActive[i]) continue;
+        int64_t t = (int64_t)TickTimer[i] + (int64_t)delta_ms;
+        /* the scan fires a tick once TickTimer > TickPeriod, so signal when
+           it first gets there; the scan then winds it back */
+        if (TickTimer[i] <= TickPeriod[i] && t > TickPeriod[i]) IntSignal();
+        TickTimer[i] = t > 0x40000000 ? 0x40000000 : (int)t;
+    }
 }
 
 /*
@@ -81,16 +174,24 @@ void MMB_HOT_FUNC(mmbasic_runtime_interrupt_leave_state)(
  * ESP32 had; the dispatch adapter exposes the slot so any port can
  * plumb a non-blocking pending check alongside the UDPreceive flag.
  */
-int MMB_HOT_FUNC(mmbasic_runtime_check_interrupt)(
+/* The target of a due interrupt, taken (its source re-armed), or NULL. For
+ * check_interrupt below, and for an engine that enters the target itself. */
+unsigned char * MMB_HOT_FUNC(mmbasic_runtime_interrupt_due)(
     const mmbasic_runtime_interrupt_dispatch_adapter * adapter) {
-    if (!adapter) return 0;
+    if (!adapter) return NULL;
     if (adapter->service) adapter->service();
-    if (!InterruptUsed) return 0;
-    if (InterruptReturn != NULL) return 0;
+    if (!IntReady.any) return NULL; // quick exit: nothing signalled and nothing to poll
+    if (InterruptReturn != NULL) return NULL;
+    if (!IntTake()) return NULL;
 
-    unsigned char * intaddr = NULL;
-    if (TCPreceiveInterrupt && (TCPreceived ||
-                                (adapter->tcp_pending && adapter->tcp_pending()))) {
+    /* Same priority order as the Pico checkdetailinterrupts: PID and
+     * ON KEY first, the SETTICK timers last. */
+    unsigned char * intaddr = mmbasic_runtime_pid_interrupt_pending();
+    if (!intaddr) intaddr = mmbasic_runtime_onkey_interrupt_pending();
+    if (intaddr) {
+        /* PID or ON KEY target. */
+    } else if (TCPreceiveInterrupt && (TCPreceived ||
+                                       (adapter->tcp_pending && adapter->tcp_pending()))) {
         intaddr = (unsigned char *)TCPreceiveInterrupt;
         TCPreceived = false;
     } else if (MQTTInterrupt && MQTTComplete) {
@@ -105,9 +206,21 @@ int MMB_HOT_FUNC(mmbasic_runtime_check_interrupt)(
     } else if (audio_interrupt_pending(&intaddr)) {
         /* Audio owns the legacy WAVcomplete/WAVInterrupt state; this just
          * consumes a completed PLAY-file/TONE callback target. */
-    } else {
+    } else if ((intaddr = mmbasic_runtime_tick_interrupt_pending()) != NULL) {
+        /* SETTICK target. */
+    }
+    return intaddr;
+}
+
+int MMB_HOT_FUNC(mmbasic_runtime_check_interrupt)(
+    const mmbasic_runtime_interrupt_dispatch_adapter * adapter) {
+    if (!adapter) return 0;
+    if (CurrentLinePtr == NULL) { // immediate mode: service only
+        if (adapter->service) adapter->service();
         return 0;
     }
+    unsigned char * intaddr = mmbasic_runtime_interrupt_due(adapter);
+    if (!intaddr) return 0;
 
     g_LocalIndex++;
     mmbasic_runtime_interrupt_save_error_state(

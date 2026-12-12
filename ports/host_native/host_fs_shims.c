@@ -253,41 +253,6 @@ FRESULT hal_ff_getcwd(TCHAR * buf, UINT len) {
     return host_f_getcwd(buf, len);
 }
 
-/* POSIX-backed existence check. The Editor's file-load path (EDIT "foo.bas")
- * needs this to return truthful answers — otherwise `edit` leaves its p
- * pointer NULL and dereferences it at Editor.c:511. Also relied on by
- * cmd_run "file", AUTOSAVE recovery, etc. When no --sd-root is configured
- * (host_sd_root == NULL) we fall back to the CWD so the tree-of-.bas files
- * in the repo root just work for direct-run invocations. */
-int ExistsFile(char * fname) {
-    if (!fname || !*fname) return 0;
-    char path[STRINGSIZE];
-    if (host_sd_root) {
-        size_t rl = strlen(host_sd_root);
-        size_t fl = strlen(fname);
-        int need_sep = (fname[0] != '/' && rl > 0 && host_sd_root[rl - 1] != '/');
-        if (fname[0] == '/') {
-            snprintf(path, sizeof(path), "%s", fname);
-        } else if (rl + (need_sep ? 1 : 0) + fl + 1 > sizeof(path)) {
-            return 0;
-        } else {
-            snprintf(path, sizeof(path), "%s%s%s",
-                     host_sd_root, need_sep ? "/" : "", fname);
-        }
-    } else {
-        snprintf(path, sizeof(path), "%s", fname);
-    }
-    struct stat st;
-    return stat(path, &st) == 0 ? 1 : 0;
-}
-
-int ExistsDir(char * p, char * q, int * filesystem) {
-    (void)p;
-    (void)q;
-    (void)filesystem;
-    return 0;
-}
-
 /* =========================================================================
  * Simulated flash operations.
  *
@@ -731,6 +696,12 @@ static void host_options_write_ini(void) {
                                  host_is_runtime_derived_option, NULL,
                                  host_write_ini_line, fp);
     fclose(fp);
+}
+
+/* Start from the host defaults without reading or writing options.ini. */
+void host_options_use_defaults(void) {
+    host_options_ini_enabled = 0;
+    host_options_load_ini();
 }
 
 void host_options_set_executable_path(const char * argv0) {

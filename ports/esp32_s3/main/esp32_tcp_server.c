@@ -917,7 +917,7 @@ int esp32_tcp_cmd(unsigned char * tp) {
     arg = checkstring(tp, (unsigned char *)"INTERRUPT");
     if (arg) {
         TCPreceiveInterrupt = mm_net_tcp_server_parse_interrupt(arg);
-        InterruptUsed = true;
+        IntPollArm();
         TCPreceived = false;
         return 1;
     }

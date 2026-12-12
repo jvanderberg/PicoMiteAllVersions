@@ -62,7 +62,8 @@
 /* Stage-D per-port memory + clock + MMBasic-table values (decascade plan
  * D1). VGA rp2040 differs from VGAUSB rp2040 in FLASH_TARGET_OFFSET (the
  * USB build's flash image is smaller). */
-#define HAL_PORT_HEAP_MEMORY_SIZE (99 * 1024)
+#define HAL_PORT_HEAP_MEMORY_SIZE (119 * 1024) // with the variables' records (see MMBasic.h)
+#define MAX_PROG_SIZE (99 * 1024)              // the flash layout, independent of the heap
 #define HAL_PORT_MAX_CPU 378000
 #define HAL_PORT_MIN_CPU 252000
 #define HAL_PORT_MAX_VARS 480

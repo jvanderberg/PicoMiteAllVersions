@@ -82,8 +82,8 @@ else()
     target_compile_definitions(PicoMite PRIVATE HAL_PORT_DEVICE_NAME="PicoMite")
 endif()
 
-# Optional SDBOOT linker script — relocates firmware so a 256 KB
-# bootloader can sit in the first part of flash.
+# Optional SDBOOT layout (cmake/pico_linker_layout.cmake) — relocates
+# firmware so a 256 KB SD-card bootloader can sit at the start of flash.
 if (SDBOOT STREQUAL "true" AND COMPILE STREQUAL "PICO")
-    pico_set_linker_script(PicoMite ${CMAKE_SOURCE_DIR}/cmake/linker/memmap_default_rp2040.ld)
+    set(PICOMITE_SD_BOOTLOADER_LAYOUT ON)
 endif()

@@ -2,7 +2,8 @@
 # build_picocalc_firmware.sh — Build PicoMite firmware for PicoCalc variants.
 #
 # Mirrors .github/workflows/firmware.yml so local builds exercise the
-# same gate CI enforces on main: same Pico SDK at $PICO_SDK_PATH, same
+# same gate CI enforces on main: same pinned stock Pico SDK (selected by
+# cmake/pico_sdk_pin.cmake), same
 # explicit PORT switching, same artifacts. The SDK is never mutated.
 #
 # Targets:
@@ -15,7 +16,6 @@
 #   ./build_picocalc_firmware.sh                        Build all PicoCalc variants
 #   ./build_picocalc_firmware.sh rp2040                 Build one target
 #   ./build_picocalc_firmware.sh rp2350-wifi            Build one target
-#   PICO_SDK_PATH=... ./build_picocalc_firmware.sh      Override SDK path (default $HOME/pico/pico-sdk)
 #
 # Outputs:
 #   build_picocalc_rp2040/PicoMite.uf2
@@ -28,8 +28,6 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-export PICO_SDK_PATH="${PICO_SDK_PATH:-$HOME/pico/pico-sdk}"
-
 # --- preflight --------------------------------------------------------------
 
 for cmd in arm-none-eabi-gcc cmake make; do
@@ -37,8 +35,6 @@ for cmd in arm-none-eabi-gcc cmake make; do
         || { echo "error: $cmd not on PATH" >&2; exit 2; }
 done
 
-[ -d "$PICO_SDK_PATH" ] \
-    || { echo "error: PICO_SDK_PATH does not exist: $PICO_SDK_PATH" >&2; exit 2; }
 
 # --- target registry --------------------------------------------------------
 
@@ -99,7 +95,7 @@ build_one() {
         mkdir -p "$build_dir"
     fi
 
-    (cd "$build_dir" && cmake -DPICO_SDK_PATH="$PICO_SDK_PATH" -DPORT="$port" ..)
+    (cd "$build_dir" && cmake -DPORT="$port" ..)
     echo "$port" > "$stamp"
 
     jobs=$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)
