@@ -1933,6 +1933,21 @@ static uint8_t source_mm_info_type(const char * args) {
     return source_word_in(word, strs) ? T_STR : T_INT;
 }
 
+/* MULSHR( is the built-in unless the program has a SUB, FUNCTION or array of
+ * that name, as in the interpreter, where the name has no token. */
+static int source_mulshr_is_builtin(BCCompiler * cs, const char * name, int name_len) {
+    if (bc_find_subfun(cs, name, name_len) >= 0) return 0;
+    int li = bc_find_local_any_type(cs, name, name_len);
+    if (li >= 0) return !cs->locals[li].is_array;
+    for (uint16_t i = 0; i < cs->slot_count; i++) {
+        const char * known = cs->slots[i].name;
+        uint8_t suffix;
+        if (bc_name_base(known, (int)strlen(known), &suffix) == name_len && strncasecmp(known, name, name_len) == 0)
+            return !cs->slots[i].is_array;
+    }
+    return 1;
+}
+
 static uint8_t source_parse_primary(BCSourceFrontend * fe, BCCompiler * cs, const char ** pp) {
     const char * p = *pp;
     source_skip_space(&p);
@@ -2445,8 +2460,8 @@ static uint8_t source_parse_primary(BCSourceFrontend * fe, BCCompiler * cs, cons
             return T_INT;
         }
 
-        if (source_name_eq(name, name_len, "MULSHR") && *after_name == '(') {
-            cs->shadow_impure++; /* (only the VM has it) */
+        if (source_name_eq(name, name_len, "MULSHR") && *after_name == '(' &&
+            source_mulshr_is_builtin(cs, name, name_len)) {
             uint32_t a_start, a_end, b_start, b_end;
             p = after_name + 1;
             a_start = cs->code_len;
@@ -4486,8 +4501,8 @@ static int source_try_bridge_expr(BCCompiler * cs, const char * expr, uint8_t ty
  * interpreter evaluate the text it was compiled from and stops the program
  * at the first bit that differs. Not where the text holds a call a second
  * evaluation would make again, with another value or effect (a FUNCTION,
- * RND, TIMER, INKEY$, KEYDOWN, PIN, DATE$, TIME$, MM.INFO), one only the VM
- * has (MULSHR), or a bridge, which the interpreter evaluates already; nor
+ * RND, TIMER, INKEY$, KEYDOWN, PIN, DATE$, TIME$, MM.INFO), or a bridge,
+ * which the interpreter evaluates already; nor
  * in a '!FAST loop, which becomes register code. */
 static int source_shadow_wanted(const BCSourceFrontend * fe, const BCCompiler * cs, const SourceShadowMark * m) {
     return cs->shadow && !cs->has_error && !fe->fast_next_loop && cs->bridges == m->bridges &&

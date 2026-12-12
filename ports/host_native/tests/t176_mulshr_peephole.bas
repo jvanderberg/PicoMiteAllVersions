@@ -1,4 +1,3 @@
-' RUN_ARGS: --vm
 ' Test that (a * b) \ Const_power_of_2 gets fused via constant inlining
 OPTION EXPLICIT
 

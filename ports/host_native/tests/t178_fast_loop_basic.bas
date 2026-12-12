@@ -1,4 +1,3 @@
-' RUN_ARGS: --vm
 ' Basic '!FAST loop tests
 OPTION EXPLICIT
 

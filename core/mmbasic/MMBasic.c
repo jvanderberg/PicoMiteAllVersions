@@ -44,6 +44,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
 #include "Draw.h"
 #include "port_config.h"
 #include "bc_compile_option.h" /* bc_vm_error_line_ptr */
+#include "mm_mulshr.h"
 
 // this is the command table that defines the various tokens for commands in the source code
 // most of them are listed in the .h files so you should not add your own here but instead add
@@ -2552,6 +2553,28 @@ unsigned char MIPS16 MMB_HOT_FUNC (*doexpr)(unsigned char * p, MMFLOAT * fa, int
     }
 }
 
+// MULSHR(a, b, bits) has no token (the function table is full): a six-letter
+// name p, followed by a bracket, is the built-in when it is MULSHR without a
+// suffix and the program has no array (nor FUNCTION, checked before) of that
+// name. Kept out of line: getvalue runs from RAM on some builds.
+static int __attribute__((noinline)) IsBuiltinMulShr(unsigned char * p) {
+    if (strncasecmp((char *)p, "MULSHR", 6) != 0) return 0;
+    return findvar((unsigned char *)"MULSHR()", V_FIND | V_EMPTY_OK | V_NOFIND_NULL) == NULL;
+}
+
+// The value of the built-in MULSHR whose opening bracket is at tp.
+static int64_t __attribute__((noinline)) BuiltinMulShr(unsigned char * tp) {
+    unsigned char * close = getclosebracket(tp);
+    unsigned char * ep = GetTempMemory(STRINGSIZE);
+    memcpy(ep, tp + 1, close - tp - 1);
+    ep[close - tp - 1] = 0;
+    getargs(&ep, 5, (unsigned char *)",");
+    if (argc != 5) error("Argument count");
+    int64_t a = getinteger(argv[0]);
+    int64_t b = getinteger(argv[2]);
+    return mm_mulshr(a, b, (int)getinteger(argv[4]));
+}
+
 // get a value, either from a constant, function or variable
 // also returns the next operator to the right of the value or E_END if no operator
 unsigned char MIPS16 MMB_HOT_FUNC (*getvalue)(unsigned char * p, MMFLOAT * fa, int64_t * ia, unsigned char ** sa, int * oo, int * ta) {
@@ -2672,6 +2695,9 @@ unsigned char MIPS16 MMB_HOT_FUNC (*getvalue)(unsigned char * p, MMFLOAT * fa, i
                 unsigned char * SaveCurrentLinePtr = CurrentLinePtr; // in case the code in DefinedSubFun messes with this
                 DefinedSubFun(true, p, i, &f, &i64, &s, &t);
                 CurrentLinePtr = SaveCurrentLinePtr;
+            } else if (*tp == '(' && tp - p == 6 && IsBuiltinMulShr(p)) {
+                i64 = BuiltinMulShr(tp);
+                t = T_INT;
             } else {
                 s = (unsigned char *)findvar(p, V_FIND); // if it is a string then the string pointer is automatically set
                 // Struct member read: g_StructMemberType was set by the findvar

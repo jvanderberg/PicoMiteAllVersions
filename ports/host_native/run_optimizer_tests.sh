@@ -716,6 +716,40 @@ run_mand_opt_smoke_test() {
     return 0
 }
 
+# RUN under OPTION COMPILE ON compiles the listing of the tokenised program,
+# FRUN "file" the file's text: each must turn a program's '!FAST loops and
+# '!ASM blocks into the same fast loops.
+run_compiled_fast_loop_test() {
+    local name="$1"
+    local testfile="tests/$name.bas"
+    local tmp_frun
+    local tmp_run
+    printf "  %-30s " "fast_loops_compiled:$name"
+    tmp_frun=$(mktemp)
+    tmp_run=$(mktemp)
+    set +e
+    "$BINARY" "$testfile" --vm-disasm > "$tmp_frun" 2>&1
+    local ec_frun=$?
+    "$BINARY" "$testfile" --vm-disasm --run-compiled > "$tmp_run" 2>&1
+    local ec_run=$?
+    set -e
+    local n_frun n_run
+    n_frun=$(grep -c "FAST_LOOP" "$tmp_frun" || true)
+    n_run=$(grep -c "FAST_LOOP" "$tmp_run" || true)
+    if [ $ec_frun -ne 0 ] || [ $ec_run -ne 0 ] || [ "$n_frun" -eq 0 ] || [ "$n_run" -ne "$n_frun" ] ||
+        ! grep -q "^--- Compiled RUN ---" "$tmp_run" || ! grep -q "MM.INFO(COMPILE): VM" "$tmp_run"; then
+        echo "FAIL"
+        FAILED=$((FAILED + 1))
+        ERRORS="${ERRORS}\n--- fast_loops_compiled:$name ---\nFRUN: exit $ec_frun, $n_frun FAST_LOOP; compiled RUN: exit $ec_run, $n_run FAST_LOOP\n$(cat "$tmp_run")\n"
+        rm -f "$tmp_frun" "$tmp_run"
+        return 1
+    fi
+    echo "PASS"
+    PASSED=$((PASSED + 1))
+    rm -f "$tmp_frun" "$tmp_run"
+    return 0
+}
+
 echo "MMBasic VM Optimizer Tests"
 echo "=========================="
 echo ""
@@ -742,6 +776,9 @@ run_mov_var_test || true
 run_mov_var_equiv_test || true
 run_inc_side_effect_equiv_test || true
 run_mand_opt_smoke_test || true
+for t in t178_fast_loop_basic t179_fast_sieve t180_fast_mandelbrot t181_mand_fast t183_asm_mandelbrot; do
+    run_compiled_fast_loop_test "$t" || true
+done
 
 echo ""
 echo "Results: $PASSED passed, $FAILED failed"

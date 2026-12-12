@@ -17,6 +17,7 @@
 #include "bytecode.h"
 #include "bc_alloc.h"
 #include "Functions.h" /* mm_sin and the other shared trig cores */
+#include "mm_mulshr.h"
 #include "bc_compile_option.h"
 #include "hal/hal_time.h"
 #include "hal/hal_gui_controls.h"
@@ -867,11 +868,6 @@ static __attribute__((noinline)) uint8_t * bc_vm_pause(BCVMState * vm, uint8_t *
     return NULL;
 }
 
-static uint64_t bc_vm_uabs64(int64_t v) {
-    if (v >= 0) return (uint64_t)v;
-    return (uint64_t)(-(v + 1)) + 1u;
-}
-
 static int64_t bc_vm_mul_i_wrap(int64_t a, int64_t b) {
     uint64_t product = (uint64_t)a * (uint64_t)b;
     int64_t wrapped;
@@ -883,59 +879,6 @@ static int64_t bc_vm_muldiv_pow2_int(int64_t a, int64_t b, int bits) {
     if (bits < 0 || bits > 62)
         error("Number out of bounds");
     return bc_vm_mul_i_wrap(a, b) / (1LL << bits);
-}
-
-static int64_t bc_vm_mulshr_int(int64_t a, int64_t b, int bits) {
-    uint64_t ua, ub;
-    uint64_t a0, a1, b0, b1;
-    uint64_t p0, p1, p2, p3;
-    uint64_t hi, lo, add, mag;
-    int negative;
-
-    if (bits < 0 || bits > 62)
-        error("Number out of bounds");
-
-    ua = bc_vm_uabs64(a);
-    ub = bc_vm_uabs64(b);
-    negative = ((a < 0) != (b < 0));
-
-    a0 = ua & 0xFFFFFFFFu;
-    a1 = ua >> 32;
-    b0 = ub & 0xFFFFFFFFu;
-    b1 = ub >> 32;
-
-    p0 = a0 * b0;
-    p1 = a0 * b1;
-    p2 = a1 * b0;
-    p3 = a1 * b1;
-
-    lo = p0;
-    hi = p3;
-
-    add = p1 << 32;
-    lo += add;
-    if (lo < add) hi++;
-    hi += p1 >> 32;
-
-    add = p2 << 32;
-    lo += add;
-    if (lo < add) hi++;
-    hi += p2 >> 32;
-
-    if (bits == 0) {
-        if (hi != 0) error("Integer overflow");
-        mag = lo;
-    } else {
-        mag = (hi << (64 - bits)) | (lo >> bits);
-    }
-
-    if (!negative) {
-        if (mag > (uint64_t)INT64_MAX) error("Integer overflow");
-        return (int64_t)mag;
-    }
-
-    if (mag > (uint64_t)INT64_MAX + 1u) error("Integer overflow");
-    return -(int64_t)mag;
 }
 
 static uint16_t bc_vm_read_u16_at(const uint8_t ** pp) {
@@ -4554,7 +4497,7 @@ op_math_mulshr: {
     int bits = (int)POP_NUMERIC_I();
     int64_t b = POP_NUMERIC_I();
     int64_t a = POP_NUMERIC_I();
-    PUSH_I(bc_vm_mulshr_int(a, b, bits));
+    PUSH_I(mm_mulshr(a, b, bits));
     DISPATCH();
 }
 
@@ -4569,7 +4512,7 @@ op_math_muldiv: {
 op_math_sqrshr: {
     int bits = (int)POP_NUMERIC_I();
     int64_t a = POP_NUMERIC_I();
-    PUSH_I(bc_vm_mulshr_int(a, a, bits));
+    PUSH_I(mm_mulshr(a, a, bits));
     DISPATCH();
 }
 
@@ -4585,7 +4528,7 @@ op_math_mulshradd: {
     int bits = (int)POP_NUMERIC_I();
     int64_t b = POP_NUMERIC_I();
     int64_t a = POP_NUMERIC_I();
-    PUSH_I(bc_vm_mulshr_int(a, b, bits) + c);
+    PUSH_I(mm_mulshr(a, b, bits) + c);
     DISPATCH();
 }
 
@@ -5382,17 +5325,17 @@ op_fast_loop: {
         }
         case ROP_SQRSHR: {
             uint8_t d = *rpc++, a = *rpc++, bits = *rpc++;
-            regs[d] = bc_vm_mulshr_int(regs[a], regs[a], (int)regs[bits]);
+            regs[d] = mm_mulshr(regs[a], regs[a], (int)regs[bits]);
             break;
         }
         case ROP_MULSHR: {
             uint8_t d = *rpc++, a = *rpc++, b = *rpc++, bits = *rpc++;
-            regs[d] = bc_vm_mulshr_int(regs[a], regs[b], (int)regs[bits]);
+            regs[d] = mm_mulshr(regs[a], regs[b], (int)regs[bits]);
             break;
         }
         case ROP_MULSHRADD: {
             uint8_t d = *rpc++, a = *rpc++, b = *rpc++, bits = *rpc++, c = *rpc++;
-            regs[d] = bc_vm_mulshr_int(regs[a], regs[b], (int)regs[bits]) + regs[c];
+            regs[d] = mm_mulshr(regs[a], regs[b], (int)regs[bits]) + regs[c];
             break;
         }
 
