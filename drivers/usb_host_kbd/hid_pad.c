@@ -90,7 +90,17 @@ bool hid_pad_parse(HidPad *pad, const uint8_t *desc, unsigned len, uint16_t vid,
                 used++;
             }
             unsigned bit = reports[r].bits;
-            if (!g.width || g.count > (512 - bit) / g.width) return false;
+            // The endpoint limit applies per ID. Remember unsupported IDs
+            // so later fields cannot restart their offsets at zero.
+            if (bit > 512) break;
+            if (!g.width || g.count > (512 - bit) / g.width) {
+                reports[r].bits = UINT16_MAX;
+                if (found && pad->id == g.id) {
+                    memset(pad, 0, sizeof *pad);
+                    found = false;
+                }
+                break;
+            }
             reports[r].bits += g.width * g.count;
             if (app && (v & 7) == 2 && g.width <= 16 && (!found || g.id == pad->id)) {
                 for (unsigned i = 0; i < g.count; i++, bit += g.width) {

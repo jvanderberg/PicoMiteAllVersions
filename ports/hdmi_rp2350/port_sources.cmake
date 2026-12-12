@@ -108,7 +108,14 @@ target_sources(PicoMite PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}/hdmi_options.c)
 include(${CMAKE_CURRENT_LIST_DIR}/heap_layout.cmake)
 
-set_source_files_properties(${CMAKE_SOURCE_DIR}/third_party/cjson/cJSON.c PROPERTIES COMPILE_FLAGS -Os)
+# Keep the flash margin by optimizing setup and HID decoding for size.
+set_source_files_properties(
+    ${CMAKE_SOURCE_DIR}/third_party/cjson/cJSON.c
+    ${CMAKE_CURRENT_LIST_DIR}/hdmi_options.c
+    ${CMAKE_CURRENT_LIST_DIR}/port_defaults.c
+    ${CMAKE_SOURCE_DIR}/drivers/usb_host_kbd/hid_pad.c
+    PROPERTIES COMPILE_FLAGS -Os
+)
 
 # Non-PicoCalc board hooks.
 target_sources(PicoMite PRIVATE

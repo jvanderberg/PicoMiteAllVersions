@@ -4,7 +4,7 @@
  * Linked on any port that exposes a contiguous PSRAM region to
  * MMBasic. Provides:
  *
- *   - psmap[] — page-bitmap for the 6 MB PSRAM heap region (used by
+ *   - psmap[] — page-bitmap for the usable PSRAM heap region (used by
  *     Commands.c's SaveContext / RestoreContext fast-path too).
  *   - SBitsGet / SBitsSet — per-page used / used+last-of-run flag
  *     helpers, identical to Memory.c's MBitsGet / MBitsSet pattern
@@ -23,10 +23,13 @@
 #include "MMBasic_Includes.h"
 #include "Hardware_Includes.h"
 
-#define PSMAP_WORDS (6 * 1024 * 1024 / PAGESIZE / PAGESPERWORD)
+// HDMI reserves its map before late PSRAM detection. Allow a 16 MiB
+// chip minus the 2 MiB context reservation. Static maps retain their budget.
 #ifdef HAL_PORT_PSRAM_MAP_IN_HEAP
+#define PSMAP_WORDS (14 * 1024 * 1024 / PAGESIZE / PAGESPERWORD)
 unsigned int * psmap; /* reserved at boot only when a CS pin is configured */
 #else
+#define PSMAP_WORDS (6 * 1024 * 1024 / PAGESIZE / PAGESPERWORD)
 unsigned int psmap[PSMAP_WORDS];
 #endif
 const unsigned int psmap_size_bytes = PSMAP_WORDS * sizeof(unsigned int);

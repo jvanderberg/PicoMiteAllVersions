@@ -71,6 +71,17 @@ static void require_free_pin(int pin) {
     if (ExtCurrentConfig[pin] != EXT_NOT_CONFIG) error("Pin %/| is in use", pin, pin);
 }
 
+// Mirror the boot drivers' hardware SPI selection. Dedicated bit-bang
+// SD wiring does not own a controller, even on SPI-capable pins.
+static void require_free_spi(int clk, int tx, int rx) {
+    if (!clk || !tx) return;
+    if ((SPI0locked && (PinDef[clk].mode & SPI0SCK) && (PinDef[tx].mode & SPI0TX) &&
+         (!rx || (PinDef[rx].mode & SPI0RX))) ||
+        (SPI1locked && (PinDef[clk].mode & SPI1SCK) && (PinDef[tx].mode & SPI1TX) &&
+         (!rx || (PinDef[rx].mode & SPI1RX))))
+        error("SPI channel already in use");
+}
+
 static void toggle_sd(bool on) {
     unsigned char * saved = &Option.extensions[SD_SAVED];
     if (on == !!Option.SD_CS) return;
@@ -95,6 +106,7 @@ static void toggle_sd(bool on) {
     if (!saved[1]) {
         if (Option.SYSTEM_CLK) error("System SPI in use");
         for (int i = 4; i < 7; i++) require_free_pin(saved[i]);
+        require_free_spi(saved[4], saved[5], saved[6]);
         Option.SYSTEM_CLK = saved[4];
         Option.SYSTEM_MOSI = saved[5];
         Option.SYSTEM_MISO = saved[6];
@@ -125,6 +137,7 @@ static void toggle_audio(bool on) {
     }
     if (!saved[0]) error("Configure AUDIO pins first");
     for (int i = 1; i <= count + 1; i++) require_free_pin(saved[i]);
+    require_free_spi(saved[3], saved[5], 0); // AUDIO_CLK_PIN, AUDIO_MOSI_PIN
     Option.AUDIO_SLICE = saved[0] - 1;
     for (int i = 0; i < count; i++) *pins[i] = saved[i + 1];
     memset(saved, 0, count + 2);

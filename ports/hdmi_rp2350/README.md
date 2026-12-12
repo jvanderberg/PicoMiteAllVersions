@@ -61,17 +61,19 @@ with WiFi enabled because this combination can hard-fault.
 
 `MEMORY` reports the on-chip BASIC heap. Use `? MM.INFO(HEAP)` to
 inspect free space. With this build at 640×480 the heap starts at
-162 KiB with WiFi, USB host and PSRAM active.
+154 KiB with WiFi, USB host and PSRAM active.
 
 | Boot selection | Additional on-chip heap |
 | --- | ---: |
 | WiFi off | 50.75 KiB |
 | USB console instead of host | 4 KiB |
-| PSRAM disabled | 6 KiB |
-| All three defaults | 60.75 KiB |
+| PSRAM disabled | 14 KiB |
+| All three defaults | 68.75 KiB |
 
-The default total is 222.75 KiB. Video modes with larger framebuffers
-leave less space. SD and audio release pins and avoid driver activity.
+The bitmap covers up to 14 MiB of usable PSRAM and is reserved in full
+when a PSRAM pin is configured, even on smaller chips. The default
+total is 222.75 KiB. Video modes with larger framebuffers leave less space.
+SD and audio release pins and avoid driver activity.
 They have no comparable permanent buffer to reclaim. Playback buffers
 are allocated on demand.
 

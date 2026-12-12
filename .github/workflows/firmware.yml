@@ -21,6 +21,9 @@ on:
       - 'tools/check_flash_layout.sh'
       - 'tools/check_ram_baseline.sh'
       - 'tools/pico_sdk_version.txt'
+      - 'tools/pico_sdk_commit.txt'
+      - 'tools/test_sdk_pin.sh'
+      - 'tools/test_hdmi_boot.py'
       - 'tools/setup_pico_sdk.sh'
       - 'tools/ram_baseline_*.txt'
       - '.github/workflows/firmware.yml'
@@ -54,10 +57,18 @@ jobs:
       - name: Fetch pinned Pico SDK
         # Version from tools/pico_sdk_version.txt; same stock checkout as local builds.
         run: tools/setup_pico_sdk.sh
+      - name: Test SDK verification
+        run: bash tools/test_sdk_pin.sh
       - name: Run buildall.sh
         env:
           SKIP_HAL_PURITY: '1'
         run: ./buildall.sh
+
+      - name: Test HDMI firmware in emulation
+        run: |
+          python3 -m venv "$RUNNER_TEMP/hdmi-tests"
+          "$RUNNER_TEMP/hdmi-tests/bin/pip" install unicorn pyelftools
+          "$RUNNER_TEMP/hdmi-tests/bin/python" tools/test_hdmi_boot.py
 
       - name: Stage firmware artifacts
         # Only stage declared targets, even when old build directories exist.

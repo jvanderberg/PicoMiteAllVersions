@@ -16,7 +16,8 @@ with path.open("rb") as file:
 
 
 def addr(name):
-    return symbols[name]["st_value"] & ~1
+    sym = symbols[name]
+    return sym["st_value"] & ~1 if sym["st_info"]["type"] == "STT_FUNC" else sym["st_value"]
 
 
 def word(name):
@@ -66,6 +67,7 @@ for cdc, wifi, psram, video in product((0, 1), (0, 1), (0, 1), (153600, 240000, 
     start = addr("AllMemory") if wifi else addr("__hdmi_wifi_start")
     end = addr("__hdmi_hid_end") if cdc else addr("__hdmi_hid_start")
     if psram:
+        assert word("psmap_size_bytes") == 14 * 1024
         assert word("psmap") == start
         start += word("psmap_size_bytes")
     size = word("heap_memory_size")
@@ -73,7 +75,7 @@ for cdc, wifi, psram, video in product((0, 1), (0, 1), (0, 1), (153600, 240000, 
     assert size <= symbols["mmap"]["st_size"] * 1024
     assert word("FRAMEBUFFER") == start + size + 256
     assert 0 <= end - word("FRAMEBUFFER") - video < 256
-    guard = start - (6144 if psram else 0) - 4
+    guard = start - (word("psmap_size_bytes") if psram else 0) - 4
     cpu.mem_write(guard, b"left")
     cpu.mem_write(word("FRAMEBUFFER"), b"vide")
     if psram:
@@ -81,7 +83,7 @@ for cdc, wifi, psram, video in product((0, 1), (0, 1), (0, 1), (153600, 240000, 
         cpu.mem_write(word("psmap"), b"test")
     call("InitHeap", 1)
     if psram:
-        assert word("psmap") + 6144 == start
+        assert word("psmap") + word("psmap_size_bytes") == start
         assert cpu.mem_read(word("psmap"), 4) == bytes(4)
         put("PSRAMsize", 0)  # exercise the full on-chip allocator below
     ptr = call("TryGetMemory", size - 256)
@@ -101,8 +103,10 @@ def intercept(cpu, address, size, name):
     cpu.reg_write(UC_ARM_REG_PC, cpu.reg_read(UC_ARM_REG_LR) if name == "SaveOptions" else 0x10000001)
 
 
-def option(text, expected, saved=None, pins=None):
+def option(text, expected, saved=None, pins=None, locked=None):
     boot()
+    if locked:
+        cpu.mem_write(addr(locked), b"\1")
     if saved:
         cpu.mem_write(addr("Option") + 104, saved)
     if pins:
@@ -244,4 +248,61 @@ for desc in (dragonrise[:-1], bytes.fromhex("05 01 09 02 a1 01 c0"), b""):
 usb("mount", triggers)
 usb("report_received", bytes([255, 0, 5]))
 assert state() == (128, 128, 128, 128, 0, 255, 192)
+usb("umount")
 print("USB gamepad mount, reports and disconnect passed")
+
+
+def check_psram():
+    for mib in (6, 14):
+        boot()
+        cpu.mem_write(addr("Option") + 243, b"\1")
+        call("port_configure_boot_memory")
+        base = 0x11000000
+        cpu.mem_map(base, mib << 20)
+        put("PSRAMbase", base)
+        put("PSRAMsize", mib << 20)
+        call("InitHeap", 1)
+        heap, size = word("MMHeap"), word("heap_memory_size")
+        before = cpu.mem_read(heap, size)
+        ptr = call("GetPSMemory", 256)
+        assert ptr == base + (mib << 20) - 256
+        assert cpu.mem_read(heap, size) == before, "PSRAM allocation modified on-chip heap"
+        call("FreeMemory", ptr)
+        assert cpu.mem_read(heap, size) == before
+
+
+def check_telnet():
+    for wifi in (0, 1):
+        option("WIFI OFF", b"\1\0", bytes([1, wifi]), {38: b"\xff"*4})
+        assert call("wifi_serial_telnet_configured") == 1 - wifi, "UART suppressed with WiFi off"
+
+
+def check_spi(driver):
+    # VS1053 on GP2/3/0, hardware SD on GP6/7/4, both SPI0.
+    audio = {120: bytes([3]), 154: bytes([4, 5]), 157: bytes([29]), 250: bytes([1, 7, 14, 15])}
+    sd = {110: bytes([12, 10, 6, 9])}
+    original, other = (audio, sd) if driver == "AUDIO" else (sd, audio)
+    option(driver + " OFF", bytes(2), pins=original)
+    other[814] = bytes(cpu.mem_read(addr("Option") + 814, 96))
+    option(driver + " ON", None, pins=other, locked="SPI0locked")
+    option(driver + " ON", bytes(2), pins=other, locked="SPI1locked")
+
+
+def check_report_ids():
+    vendor = bytes.fromhex("85 02 06 00 ff 75 08 95 40 81 02")
+    for desc in (dual[:-1] + vendor + dual[-1:], vendor + dual):
+        usb("mount", desc)
+        assert cpu.mem_read(addr("Current_USB_devices"), 1) == b"\1"
+        usb("report_received", bytes.fromhex("01 80 80 80 80 00 00 fd 00 ff"))
+        assert state()[-1] == 128, "unrelated report rejected gamepad"
+        usb("umount")
+        assert cpu.mem_read(addr("Current_USB_devices"), 1) == b"\0"
+
+
+assert addr("Current_USB_devices") == symbols["Current_USB_devices"]["st_value"]
+check_report_ids()
+check_psram()
+check_telnet()
+check_spi("AUDIO")
+check_spi("SDCARD")
+print("PSRAM bounds, UART fallback, SPI ownership and HID report IDs passed")

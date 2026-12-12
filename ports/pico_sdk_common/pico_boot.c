@@ -56,6 +56,9 @@ static void psram_boot_init(void) {
     PSRAMsize = detected > (2u * 1024u * 1024u)
                     ? detected - (2u * 1024u * 1024u)
                     : detected;
+    // Never expose pages the allocation bitmap cannot describe.
+    const size_t mapped = psmap_size_bytes / sizeof(*psmap) * PAGESPERWORD * PAGESIZE;
+    if (PSRAMsize > mapped) PSRAMsize = mapped;
     /* HAL_PORT_PSRAM_BASE = 0x11000000 on every RP2350 port with PSRAM
      * (XIP cache region). Publish it now that the runtime detect has
      * confirmed a module is present. */
