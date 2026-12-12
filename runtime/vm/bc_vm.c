@@ -760,8 +760,8 @@ static __attribute__((noinline)) uint8_t * bc_vm_interrupt_enter(BCVMState * vm,
     int name_len = 0;
     int sub = bc_bridge_interrupt_target(vm, intaddr, &target, &name, &name_len);
     if (sub < 0 && !target) bc_vm_error(vm, "Cannot find the interrupt routine");
-    if (sub >= 0 && !cs->subfuns[sub].bridged && vm->csp >= VM_MAX_CALL) {
-        if (cs->subfuns[sub].line) vm->current_line = cs->subfuns[sub].line;
+    if ((target || !cs->subfuns[sub].bridged) && vm->csp >= VM_MAX_CALL) {
+        if (!target && cs->subfuns[sub].line) vm->current_line = cs->subfuns[sub].line;
         bc_vm_error(vm, "Too many nested SUB/FUN");
     }
 
@@ -769,16 +769,14 @@ static __attribute__((noinline)) uint8_t * bc_vm_interrupt_enter(BCVMState * vm,
     vm->int_line = vm->current_line;
     vm->int_stmt_next = vm->stmt_next;
     bc_bridge_interrupt_begin(vm, resume, name, name_len);
-    if (target) {
-        vm->int_label_return = resume;
-        return target;
-    }
-    if (cs->subfuns[sub].bridged) {
+    if (!target && cs->subfuns[sub].bridged) {
         bc_bridge_call_cmd(vm, name, (uint16_t)name_len);
         bc_vm_interrupt_leave(vm);
         return resume;
     }
-    BCSubFun * sf = &cs->subfuns[sub];
+    // A label handler has an empty frame. The bridge skips its sentinel
+    // subfun index, while nested calls still expose their own locals.
+    BCSubFun * sf = target ? NULL : &cs->subfuns[sub];
     BCCallFrame * cf = &vm->call_stack[vm->csp];
     cf->return_pc = resume;
     cf->frame_base = vm->frame_base;
@@ -786,11 +784,15 @@ static __attribute__((noinline)) uint8_t * bc_vm_interrupt_enter(BCVMState * vm,
     cf->for_sp = vm->fsp;
     cf->saved_sp = vm->sp;
     cf->stmt_next = vm->stmt_next;
-    cf->nlocals = sf->nlocals;
-    cf->subfun_idx = (uint16_t)sub;
+    cf->nlocals = target ? 0 : sf->nlocals;
+    cf->subfun_idx = target ? UINT16_MAX : (uint16_t)sub;
     cf->is_interrupt = 1;
     vm->csp++;
     vm->frame_base = vm->locals_top;
+    if (target) {
+        vm->int_label_return = resume;
+        return target;
+    }
     return vm->bytecode + sf->entry_addr;
 }
 
@@ -3439,10 +3441,9 @@ op_ireturn: {
         if (vm->csp <= 0 || !vm->call_stack[vm->csp - 1].is_interrupt) bc_vm_error(vm, "Not in interrupt");
         DISPATCH();
     }
-    if (!vm->int_label_return) bc_vm_error(vm, "Not in interrupt");
-    vm->pc = vm->int_label_return;
-    bc_vm_interrupt_leave(vm);
-    DISPATCH();
+    if (!vm->int_label_return || vm->csp <= 0 || !vm->call_stack[vm->csp - 1].is_interrupt)
+        bc_vm_error(vm, "Not in interrupt");
+    goto op_ret_sub;
 }
 
 op_ret_fun: {

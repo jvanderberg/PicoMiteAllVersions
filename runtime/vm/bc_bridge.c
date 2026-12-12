@@ -235,6 +235,7 @@ static void bridge_drop_record(BCVMState * vm, uint16_t i) {
         own->i = 0;
     }
     vm->global_valid[i] = 0;
+    vm->global_str_max[i] = 0;
     slot_to_vartbl[i] = -1;
     bridge_move_slot(vm, i, own);
 }
@@ -750,7 +751,7 @@ static int sync_vm_locals_to_mmbasic(BCVMState * vm, int * local_map, const uint
             namebuf[nlen + 2] = 0;
             findvar(namebuf, action);
             local_map[slot] = g_VarIndex;
-            if (meta->type == T_STR && vm->local_str_max[slot]) VREC(g_VarIndex)->size = vm->local_str_max[slot];
+            if (meta->type == T_STR) VREC(g_VarIndex)->size = (unsigned char)(bc_array_str_stride(arr) - 1);
 
             if (arr->data) {
                 struct s_vartbl * v = VREC(g_VarIndex);
@@ -1412,21 +1413,21 @@ int bc_bridge_site_scan(const BCCompiler * cs, uint16_t offset, int sf, uint16_t
         }
         const uint8_t * w = q;
         while (q < end && isnamechar(*q)) q++;
-        for (const uint8_t * a = w; a < q;) { // each part of a dotted name
-            const uint8_t * b = a;
-            while (b < q && *b != '.') b++;
-            int wl = (int)(b - a);
-            for (int i = 0; i < f->nlocals; i++) {
-                if (slot_name_len_for_vartbl(meta[i].name) != wl || strncasecmp(meta[i].name, (const char *)a, wl) != 0)
-                    continue;
-                int seen = 0;
-                for (int k = 0; k < n && !seen; k++) seen = out[k] == i;
-                if (seen) continue;
-                if (n >= max) return -1;
-                out[n++] = (uint16_t)i;
-            }
-            a = b + 1;
+        // A dot can be part of a local name or a struct member selector.
+        // Prefer the complete name. If ambiguous, expose the whole frame.
+        int wl = (int)(q - w);
+        int matched = 0;
+        for (int i = 0; i < f->nlocals; i++) {
+            if (slot_name_len_for_vartbl(meta[i].name) != wl || strncasecmp(meta[i].name, (const char *)w, wl) != 0)
+                continue;
+            matched = 1;
+            int seen = 0;
+            for (int k = 0; k < n && !seen; k++) seen = out[k] == i;
+            if (seen) continue;
+            if (n >= max) return -1;
+            out[n++] = (uint16_t)i;
         }
+        if (!matched && memchr(w, '.', wl)) return -1;
     }
     return n;
 }

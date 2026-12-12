@@ -9760,6 +9760,11 @@ static void source_compile_statement(BCSourceFrontend * fe, BCCompiler * cs, con
     {
         const char * q = p;
         if (source_keyword(&q, "ERASE")) source_note_erase(cs, q);
+        else if (source_keyword(&q, "CLEAR")) {
+            // Preserve declarations still pending from the forward pass.
+            for (uint16_t i = 0; i < cs->slot_count; i++)
+                if (cs->slots[i].dimmed == 1 && !cs->slots[i].is_const) cs->slots[i].dimmed = 0;
+        }
     }
 
     /* Phase 7 early-bridge: if the statement touches a user sub/fun with a
