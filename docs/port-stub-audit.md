@@ -288,7 +288,7 @@ address-space abstraction to expose.
 | Flash        | `hal_flash_pc386.c` + `pc386_flash.c`                                     |
 | Pin (LPT1)   | `hal_pin_pc386.c` (real LPT1 GPIO via `inb`/`outb`)                       |
 | Keyboard     | `hal_keyboard_pc386.c`                                                    |
-| `cmd_sys`    | Real — installs `MMBASIC.ELF`, `LIMINE.CONF`, `LIMINE-BIOS.SYS` from A: to C: |
+| `cmd_sys`    | Real — installs `MMBASIC.ELF` and `LIMINE.CONF` from A: to C: |
 | `cmd_pin` / `fun_pin` / `cmd_setpin` / `ExtCfg` / `ExtSet` / `ExtInp` | Real over LPT1 |
 
 ### Classification

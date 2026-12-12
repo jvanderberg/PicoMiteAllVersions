@@ -2354,7 +2354,7 @@ static uint8_t source_parse_primary(BCSourceFrontend * fe, BCCompiler * cs, cons
         if ((source_name_eq(name, name_len, "HEX$") ||
              source_name_eq(name, name_len, "OCT$") ||
              source_name_eq(name, name_len, "BIN$")) &&
-            *after_name == '(') {
+            *after_name == '(' && source_top_level_commas(after_name + 1) == 0) {
             uint8_t op = source_name_eq(name, name_len, "HEX$") ? OP_STR_HEX : source_name_eq(name, name_len, "OCT$") ? OP_STR_OCT
                                                                                                                       : OP_STR_BIN;
             p = after_name + 1;

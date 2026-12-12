@@ -2,9 +2,10 @@
  * host_fastgfx.c — host implementations of FASTGFX and FRAMEBUFFER commands.
  *
  * Device uses DMA + dual-core to double-buffer against an LCD; host
- * keeps a back plane in RAM and copies it to host_framebuffer on SWAP.
- * FRAMEBUFFER CREATE/LAYER/WRITE/SYNC/WAIT/COPY/MERGE/CLOSE delegate
- * directly to host_fb.c's layer bookkeeping.
+ * keeps a back plane and copies it to the screen on SWAP. The planes
+ * themselves belong to host_fb.c (host_fb_fastgfx_*), which also does
+ * FRAMEBUFFER CREATE/LAYER/WRITE/SYNC/WAIT/COPY/MERGE/CLOSE; this file
+ * parses the commands and paces the frames.
  */
 
 #include <setjmp.h>
@@ -17,9 +18,10 @@
 #include "host_sim_server.h"
 #include "host_time.h"
 
-/* Host-port resync hook. Native returns the input unchanged; WASM
- * checks the wall clock and skips ahead if the deadline drifted
- * past >2 frames behind real time (GC pause, tab visibility flip).
+/* Host-port resync hook. Native and WASM both check the wall clock and
+ * skip ahead if the deadline drifted past >2 frames behind real time (a
+ * slow frame, the process stopped or swapped out; a GC pause, a tab
+ * visibility flip).
  * Impls in ports/{host_native,host_wasm}/host_fastgfx_resync.c. */
 extern uint64_t host_fastgfx_resync_after_sleep(uint64_t next_sync_us, uint64_t frame_us);
 
@@ -34,18 +36,7 @@ void host_fastgfx_reset_state(void) {
 }
 
 void bc_fastgfx_swap(void) {
-    /* Present the back buffer: copy it into host_framebuffer so local
-     * snapshots stay correct, and emit one BLIT command so browsers
-     * get a single full-frame update. Unlike the per-primitive stream
-     * this is one message per visible frame — browsers never see a
-     * torn or in-progress frame. */
-    host_fb_ensure();
-    if (!host_fastgfx_active || !host_fastgfx_back || !host_framebuffer) return;
-    size_t pixels = (size_t)host_fb_width * (size_t)host_fb_height;
-    memcpy(host_framebuffer, host_fastgfx_back, pixels * sizeof(uint32_t));
-    /* Tell the WASM rAF loop there's a new frame to paint. */
-    host_fb_bump_generation();
-    host_sim_emit_blit(0, 0, host_fb_width, host_fb_height, host_fastgfx_back);
+    host_fb_fastgfx_swap(host_fastgfx_active);
 }
 
 void bc_fastgfx_sync(void) {
@@ -59,42 +50,20 @@ void bc_fastgfx_sync(void) {
 }
 
 void bc_fastgfx_create(void) {
-    host_fb_ensure();
-    size_t pixels = (size_t)host_fb_width * (size_t)host_fb_height;
-    if (!host_fastgfx_back) {
-        host_fastgfx_back = calloc(pixels, sizeof(uint32_t));
-        if (!host_fastgfx_back) error("Not enough memory");
-    }
-    /* Seed the back buffer with the current front contents so existing
-     * text/graphics aren't wiped out at the start of the first frame. */
-    if (host_framebuffer) memcpy(host_fastgfx_back, host_framebuffer, pixels * sizeof(uint32_t));
-    /* Point the graphics WriteBuf at the back buffer so every primitive
-     * draws into it until CLOSE. host_fb_current_target looks at
-     * WriteBuf to decide the destination. */
-    WriteBuf = (unsigned char *)host_fastgfx_back;
+    host_fb_fastgfx_create();
     host_fastgfx_active = 1;
     host_fastgfx_next_sync_us = 0;
 }
 
 void bc_fastgfx_close(void) {
     if (!host_fastgfx_active) error("FASTGFX not active");
-    /* Flip the final back contents out to the front so the last frame
-     * the game drew stays visible after CLOSE. */
-    if (host_fastgfx_back && host_framebuffer) {
-        size_t pixels = (size_t)host_fb_width * (size_t)host_fb_height;
-        memcpy(host_framebuffer, host_fastgfx_back, pixels * sizeof(uint32_t));
-    }
-    free(host_fastgfx_back);
-    host_fastgfx_back = NULL;
-    WriteBuf = NULL;
+    host_fb_fastgfx_close();
     host_fastgfx_active = 0;
     host_fastgfx_next_sync_us = 0;
 }
 
 void bc_fastgfx_reset(void) {
-    free(host_fastgfx_back);
-    host_fastgfx_back = NULL;
-    WriteBuf = NULL;
+    host_fb_fastgfx_release();
     host_fastgfx_active = 0;
     host_fastgfx_next_sync_us = 0;
 }

@@ -7,6 +7,12 @@ extern "C" {
 
 void host_raw_mode_enter(void);
 int host_raw_mode_is_active(void);
+/* Console input is read byte by byte (host_read_byte_nonblock): the
+ * terminal is in raw mode, or keys are injected from elsewhere. */
+int host_input_is_raw(void);
+/* Queue bytes for the console as if they had been typed: keys from a
+ * window, as the terminal would send them (escape sequences and all). */
+void host_terminal_inject(const char * bytes, int n);
 int host_read_byte_nonblock(void);
 int host_read_byte_blocking_ms(int ms);
 void host_push_back_byte(int c);

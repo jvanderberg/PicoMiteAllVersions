@@ -37,6 +37,7 @@
 #endif
 
 extern jmp_buf ErrNext;
+extern bool port_terminal_handle_cls(void);
 extern int OptionErrorSkip;
 extern int ExecDepth, ErrorSkipDepth;
 extern int TraceOn;
@@ -1196,6 +1197,9 @@ static void bc_vm_execute_syscall(BCVMState * vm, uint16_t sysid, uint8_t argc,
             arg.ctx = &scalar_ctx;
             arg.get_int = vm_cls_get_int;
         }
+        /* As the interpreter's cmd_cls: a serial-terminal port clears its
+         * terminal, and may say that is all there is to do. */
+        if (port_terminal_handle_cls()) return;
         bc_vm_require_display(vm);
         hal_gui_controls_hide_all();
         ops.ctx = vm;

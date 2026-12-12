@@ -56,6 +56,8 @@ int host_fs_getcwd(char * out, int out_cap);
  * load it into the simulated flash option block before LoadOptions(). */
 void host_options_set_executable_path(const char * argv0);
 void host_options_use_defaults(void);
+/* Keep saved options in `path` instead of beside the executable. */
+void host_options_set_ini_path(const char * path);
 
 #ifdef __cplusplus
 }

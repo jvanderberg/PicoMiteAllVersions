@@ -135,7 +135,7 @@ BC_SRCS = runtime/vm/bc_alloc.c runtime/vm/bc_bridge.c runtime/vm/vm_host_fat.c 
 # the WASM-specific trio that replaces host_terminal.c / host_main.c
 # and adds the JS-facing canvas bridge.
 HOST_PORTABLE_SRCS = host_runtime.c host_fastgfx.c host_fs_shims.c \
-                     host_peripheral_stubs.c host_fs.c \
+                     host_peripheral_stubs.c host_pins_sim.c host_fs.c \
                      host_sim_emit_stub.c \
                      host_time.c host_fb.c host_keys.c host_bc_runtime_noop.c \
                      hal_flash_host.c hal_time_host.c hal_random_host.c hal_pin_host.c hal_pwm_host.c hal_storage_host.c hal_filesystem_host.c \
@@ -145,7 +145,7 @@ HOST_WASM_SRCS = host_wasm_main.c host_wasm_console.c host_wasm_canvas.c \
                  host_wasm_audio.c host_wasm_web.c host_sim_slowdown.c \
                  host_fastgfx_resync.c host_wasm_mode.c
 
-HAL_GENERIC_SRCS = hal_watchdog_noop.c
+HAL_GENERIC_SRCS = hal_watchdog_noop.c hal_display_accel_noop.c
 RUNTIME_SRCS = runtime_boot.c runtime_program.c runtime_console.c runtime_console_putchar.c runtime_console_printstring.c runtime_console_adapter.c runtime_console_input_noop.c runtime_console_escdecode.c runtime_getline.c runtime_terminal_hooks_noop.c runtime_abort.c runtime_interrupt.c runtime_filesystem_defaults.c runtime_cmd_load_post_cleanup.c calendar_bare.c
 
 SRCS = $(HOST_PORTABLE_SRCS) $(HOST_WASM_SRCS) $(CORE_SRCS) $(BC_SRCS) $(HAL_GENERIC_SRCS) $(RUNTIME_SRCS)

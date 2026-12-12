@@ -523,6 +523,59 @@ void host_framebuffer_service(void) {
 }
 
 /* ------------------------------------------------------------------------
+ * FASTGFX's back plane (host_fastgfx.c keeps the timing and the state).
+ * ------------------------------------------------------------------------ */
+
+void host_fb_fastgfx_swap(int active) {
+    /* Present the back buffer: copy it into host_framebuffer so local
+     * snapshots stay correct, and emit one BLIT command so browsers
+     * get a single full-frame update. Unlike the per-primitive stream
+     * this is one message per visible frame — browsers never see a
+     * torn or in-progress frame. */
+    host_fb_ensure();
+    if (!active || !host_fastgfx_back || !host_framebuffer) return;
+    size_t pixels = (size_t)host_fb_width * (size_t)host_fb_height;
+    memcpy(host_framebuffer, host_fastgfx_back, pixels * sizeof(uint32_t));
+    /* Tell the WASM rAF loop there's a new frame to paint. */
+    host_fb_bump_generation();
+    host_sim_emit_blit(0, 0, host_fb_width, host_fb_height, host_fastgfx_back);
+}
+
+void host_fb_fastgfx_create(void) {
+    host_fb_ensure();
+    size_t pixels = (size_t)host_fb_width * (size_t)host_fb_height;
+    if (!host_fastgfx_back) {
+        host_fastgfx_back = calloc(pixels, sizeof(uint32_t));
+        if (!host_fastgfx_back) error("Not enough memory");
+    }
+    /* Seed the back buffer with the current front contents so existing
+     * text/graphics aren't wiped out at the start of the first frame. */
+    if (host_framebuffer) memcpy(host_fastgfx_back, host_framebuffer, pixels * sizeof(uint32_t));
+    /* Point the graphics WriteBuf at the back buffer so every primitive
+     * draws into it until CLOSE. host_fb_current_target looks at
+     * WriteBuf to decide the destination. */
+    WriteBuf = (unsigned char *)host_fastgfx_back;
+}
+
+void host_fb_fastgfx_close(void) {
+    /* Flip the final back contents out to the front so the last frame
+     * the game drew stays visible after CLOSE. */
+    if (host_fastgfx_back && host_framebuffer) {
+        size_t pixels = (size_t)host_fb_width * (size_t)host_fb_height;
+        memcpy(host_framebuffer, host_fastgfx_back, pixels * sizeof(uint32_t));
+    }
+    free(host_fastgfx_back);
+    host_fastgfx_back = NULL;
+    WriteBuf = NULL;
+}
+
+void host_fb_fastgfx_release(void) {
+    free(host_fastgfx_back);
+    host_fastgfx_back = NULL;
+    WriteBuf = NULL;
+}
+
+/* ------------------------------------------------------------------------
  * Test harness + simulator-server accessors.
  * ------------------------------------------------------------------------ */
 

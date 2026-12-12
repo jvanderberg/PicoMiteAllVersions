@@ -104,7 +104,7 @@ BC_SRCS = runtime/vm/bc_alloc.c runtime/vm/bc_bridge.c runtime/vm/vm_host_fat.c 
 # host_native sources reused wholesale. Omit host_main.c (we supply our
 # own entry); host_fastgfx.c ships the cmd_fastgfx / cmd_framebuffer /
 # bc_fastgfx_* syscalls, so it has to link.
-NATIVE_SRCS = host_runtime.c host_stack.c host_fastgfx.c host_fastgfx_resync.c host_fs_shims.c host_peripheral_stubs.c \
+NATIVE_SRCS = host_runtime.c host_stack.c host_fastgfx.c host_fastgfx_resync.c host_fs_shims.c host_peripheral_stubs.c host_pins_sim.c \
               $(HOST_TERMINAL_SRC) host_fs.c host_keyrepeat.c host_sim_audio.c host_sim_slowdown.c host_sim_emit_stub.c host_time.c \
               host_fb.c host_keys.c host_bc_runtime_noop.c \
               host_web_stubs.c \
@@ -113,7 +113,7 @@ NATIVE_SRCS = host_runtime.c host_stack.c host_fastgfx.c host_fastgfx_resync.c h
 
 PORT_SRCS = ansi_main.c ansi_terminal.c ansi_display.c ansi_mode.c $(ANSI_RESIZE_SRC)
 RUNTIME_SRCS = runtime_boot.c runtime_program.c runtime_console.c runtime_console_putchar.c runtime_console_printstring.c runtime_console_adapter.c runtime_console_input_noop.c runtime_console_escdecode.c runtime_getline.c runtime_abort.c runtime_interrupt.c runtime_filesystem_defaults.c runtime_cmd_load_post_cleanup.c calendar_bare.c
-HAL_GENERIC_SRCS = hal_watchdog_noop.c
+HAL_GENERIC_SRCS = hal_watchdog_noop.c hal_display_accel_noop.c
 
 SRCS = $(PORT_SRCS) $(NATIVE_SRCS) $(CORE_SRCS) $(BC_SRCS) $(RUNTIME_SRCS) $(HAL_GENERIC_SRCS)
 OBJS = $(addprefix $(BUILD_DIR)/,$(SRCS:.c=.o))

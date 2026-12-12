@@ -22,6 +22,7 @@
 #include "SPI-LCD.h"
 #include "OptionCommands.h"
 #include "bc_compile_option.h"
+#include "hal/hal_pwm.h"
 
 /* host_parse_pin_arg converts a GPn textual pin argument (or a raw pin
  * number) to the VM's internal pin index. Used by cmd_setpin / fun_pin. */
@@ -82,7 +83,6 @@ void cmd_option(void) {
     error("Option not supported on this port");
 }
 void cmd_out(void) {}
-void cmd_pin(void) {}
 void cmd_pio(void) {}
 void cmd_PIOline(void) {}
 void cmd_port(void) {}
@@ -172,24 +172,23 @@ void cmd_setpin(void) {
         mode = VM_PIN_MODE_SPI1TX;
     else if (checkstring(argv[2], (unsigned char *)"SPI1SCK"))
         mode = VM_PIN_MODE_SPI1SCK;
-#ifdef rp2350
-    else if (checkstring(argv[2], (unsigned char *)"PWM8A"))
+    /* Extra PWM slices exist only when the PWM HAL exposes them. */
+    else if (hal_pwm_channels() > 8 && checkstring(argv[2], (unsigned char *)"PWM8A"))
         mode = VM_PIN_MODE_PWM8A;
-    else if (checkstring(argv[2], (unsigned char *)"PWM8B"))
+    else if (hal_pwm_channels() > 8 && checkstring(argv[2], (unsigned char *)"PWM8B"))
         mode = VM_PIN_MODE_PWM8B;
-    else if (checkstring(argv[2], (unsigned char *)"PWM9A"))
+    else if (hal_pwm_channels() > 9 && checkstring(argv[2], (unsigned char *)"PWM9A"))
         mode = VM_PIN_MODE_PWM9A;
-    else if (checkstring(argv[2], (unsigned char *)"PWM9B"))
+    else if (hal_pwm_channels() > 9 && checkstring(argv[2], (unsigned char *)"PWM9B"))
         mode = VM_PIN_MODE_PWM9B;
-    else if (checkstring(argv[2], (unsigned char *)"PWM10A"))
+    else if (hal_pwm_channels() > 10 && checkstring(argv[2], (unsigned char *)"PWM10A"))
         mode = VM_PIN_MODE_PWM10A;
-    else if (checkstring(argv[2], (unsigned char *)"PWM10B"))
+    else if (hal_pwm_channels() > 10 && checkstring(argv[2], (unsigned char *)"PWM10B"))
         mode = VM_PIN_MODE_PWM10B;
-    else if (checkstring(argv[2], (unsigned char *)"PWM11A"))
+    else if (hal_pwm_channels() > 11 && checkstring(argv[2], (unsigned char *)"PWM11A"))
         mode = VM_PIN_MODE_PWM11A;
-    else if (checkstring(argv[2], (unsigned char *)"PWM11B"))
+    else if (hal_pwm_channels() > 11 && checkstring(argv[2], (unsigned char *)"PWM11B"))
         mode = VM_PIN_MODE_PWM11B;
-#endif
     else
         error("Unsupported SETPIN mode");
 
@@ -573,10 +572,6 @@ void TM_EXTI_Handler_5(char * buf, uint32_t events) {
 int KeypadCheck(void) {
     return 0;
 }
-int codemap(int pin) {
-    (void)pin;
-    return 0;
-}
 int getslice(int pin) {
     (void)pin;
     return 0;
@@ -625,12 +620,6 @@ const struct Displays display_details[1] = {{.ref = 0, .name = {0}, .speed = 0, 
  * pulls in drivers/psram_heap/hal_psram_stub.c which provides no-op
  * bodies for hal_psram_save_settings / _restore_settings and the
  * cache_sync / nocache_alias entry points. */
-
-/* RP2350 chip-variant flag. On every device build PicoMite.c defines this
- * (true=RP2350A or RP2040, false=RP2350B); host has no chip so default to
- * the RP2040-equivalent value (true) — code paths that branch on this
- * pick the larger-pin-count behaviour, which is what RP2040 already used. */
-bool rp2350a = true;
 
 /* Per-port factory-default Option setup. Real implementations live in
  * ports/<board>/port_defaults.c; host doesn't pre-set hardware-tied pins

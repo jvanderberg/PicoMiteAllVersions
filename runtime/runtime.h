@@ -85,6 +85,9 @@ typedef struct mm_runtime_console_adapter {
     void (*telnet_putc)(int c, int flush);
     void (*stdout_flush)(void);
     void (*raw_write)(const char * text, int len);
+    /* About to block waiting for input (the REPL reading stdin when it is
+     * not a terminal): a chance to show anything still pending. */
+    void (*before_wait)(void);
 } mm_runtime_console_adapter;
 
 #define MM_RUNTIME_CONSOLE_FLAG_KEEP_STDIN_LF (1u << 0)

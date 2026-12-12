@@ -103,6 +103,18 @@ cd web && python3 serve.py
 
 Open http://localhost:8000.
 
+### RP2350 Linux
+
+A console program for [rp2350-native-linux](https://github.com/jvanderberg/rp2350-native-linux),
+with the pins through Linux's GPIO, PWM and ADC drivers, and graphics in an
+X window (the board's HDMI display, or another X server over `ssh -Y`):
+
+```
+cd ports/linux_rp2350 && ./build.sh
+```
+
+See [ports/linux_rp2350/README.md](ports/linux_rp2350/README.md).
+
 ### Pico hardware
 
 Install `cmake` and `arm-none-eabi-gcc`. Device builds use one stock [Pico SDK](https://github.com/raspberrypi/pico-sdk) version, pinned in `tools/pico_sdk_version.txt`, plus the matching picotool. The first configure fetches both into `~/.cache/picomite/`, and a `PICO_SDK_PATH` environment variable is ignored. Then:

@@ -239,7 +239,7 @@ COREDRV_C_OBJS := $(addprefix $(BUILD_DIR)/coredrv/,$(CORE_DRV_SRCS:.c=.o))
 
 # Shared no-op HAL impls (linked across host_native, mmbasic_stdio,
 # esp32, pc386 — anything without real hardware for that surface).
-HAL_GENERIC_SRCS = hal_watchdog_noop.c
+HAL_GENERIC_SRCS = hal_watchdog_noop.c hal_display_accel_noop.c
 
 # Drivers live under $(REPO_ROOT)/drivers/<name>/<file>.c per project
 # convention. List them as <name>/<file> pairs so the rule below can
