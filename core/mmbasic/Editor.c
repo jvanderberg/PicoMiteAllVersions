@@ -452,6 +452,10 @@ void edit(unsigned char * cmdline, bool cmdfile) {
 /*  @endcond */
 void cmd_edit(void) {
     edit(cmdline, true);
+    // Only F2/Ctrl-W returns here. edit cleared tknbuf, so this is a
+    // bare RUN of the saved program, including OPTION COMPILE handling.
+    cmdline = tknbuf;
+    cmd_run();
 }
 void cmd_editfile(void) {
     edit(cmdline, FALSE);
@@ -920,16 +924,8 @@ void FullScreenEditor(int xx, int yy, char * fname, int edit_buff_size, bool cmd
                     do_end(false);
                     longjmp(mark, 1); // jump back to the input prompt
                 }
-                // this must be save, exit and run.  We have done the first two, now do the run part.
-                ClearRuntime(true);
-                //                            WatchdogSet = false;
-                PrepareProgram(true);
-                // Create a global constant MM.CMDLINE$ containing the empty string.
-                //                            (void) findvar((unsigned char *)"MM.CMDLINE$", V_FIND | V_DIM_VAR | T_CONST);
-                if (Option.LIBRARY_FLASH_SIZE == MAX_PROG_SIZE) ExecuteProgram(LibMemory); // run anything that might be in the library
-                if (*ProgMemory != T_NEWLINE) return;                                      // no program to run
-                cleanserver();
-                nextstmt = ProgMemory;
+                // F2/Ctrl-W: return to cmd_edit so the editor releases its
+                // console hooks and stack frame before the VM can run.
                 hal_keyboard_clear_repeat_state();
                 return;
             }

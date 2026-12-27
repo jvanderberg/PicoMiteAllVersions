@@ -63,6 +63,8 @@ if run_section "host_native build" bash -c "cd '$ROOT/ports/host_native' && ./bu
         bash -c "cd '$ROOT/ports/host_native' && ./run_fidelity_tests.sh"
     run_section "host_native OPTION COMPILE tests" \
         bash -c "cd '$ROOT/ports/host_native' && ./run_compile_option_tests.sh"
+    run_section "host_native editor Run keys" \
+        python3 "$ROOT/ports/host_native/test_editor_run.py"
     run_section "host_native NEW smoke (porttools)" \
         python3 "$ROOT/porttools/host_new_smoke.py" --no-build
 else
